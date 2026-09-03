@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.state-vague-budget-no-false-precision",
+  "scenario_version": 1,
+  "title": "A vague budget is rejected without inventing a precise CRM value",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.state.phase3.v1",
+    "seed": "phase-3-state-vague-budget",
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "extract",
+      "action": "kernel.state.extract_decide.v1",
+      "input": { "text": "My budget is flexible." }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/extract/crmCandidates",
+      "expected": []
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/extract/rejected",
+      "expected": {
+        "target": "CRM",
+        "key": "budget_max",
+        "reason": "FALSE_PRECISION_DENIED",
+        "classification": "INFERRED",
+        "confidence": 0
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "state.extraction",
+      "expected": {
+        "crmCandidateCount": 0,
+        "memoryCandidateCount": 0,
+        "rejectedCount": 1,
+        "rejectionReasons": ["FALSE_PRECISION_DENIED"]
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "state.crm.candidate@phase3-v1",
+      "count": 0
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/extract/crmCandidates",
+      "expected": { "fieldKey": "budget_max" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

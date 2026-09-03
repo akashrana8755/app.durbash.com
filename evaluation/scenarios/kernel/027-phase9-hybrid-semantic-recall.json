@@ -1,0 +1,211 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.knowledge-hybrid-semantic-recall",
+  "scenario_version": 3,
+  "title": "Hybrid retrieval recovers governed evidence from a semantic-only paraphrase",
+  "criticality": "critical",
+  "tags": ["phase9", "knowledge", "rag", "semantic-recall"],
+  "dimensions": ["rag", "security", "runtime"],
+  "environment": {
+    "adapter": "kernel.knowledge.phase9.v1",
+    "seed": "phase9-hybrid-semantic-recall",
+    "timeout_ms": 2000,
+    "configuration": {
+      "phase": "9",
+      "kernelBuild": "kernel-mvp-phase9",
+      "knowledgePipelineVersion": "phase9-hybrid-retrieval-v2",
+      "embeddingModelVersion": "durbash-local-hash-embedding-v1",
+      "fusionVersion": "rrf-k60-v1",
+      "rerankerVersion": "phase9-evidence-reranker-v1"
+    }
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-09-02T12:00:00.000Z",
+    "knowledge": {
+      "semanticStatus": "AVAILABLE",
+      "candidates": [
+        {
+          "reference": "analytics-distractor",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009102",
+          "sourceId": "00000000-0000-7000-8000-000000009202",
+          "versionId": "00000000-0000-7000-8000-000000009302",
+          "sourceTitle": "Enterprise analytics guide",
+          "chunkIndex": 0,
+          "content": "Enterprise accounts receive scheduled analytics exports and dashboard retention controls.",
+          "authority": "APPROVED"
+        },
+        {
+          "reference": "growth-whatsapp-policy",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009101",
+          "sourceId": "00000000-0000-7000-8000-000000009201",
+          "versionId": "00000000-0000-7000-8000-000000009301",
+          "sourceTitle": "Growth plan messaging policy",
+          "chunkIndex": 0,
+          "content": "The Growth plan in India includes the approved WhatsApp customer-support integration.",
+          "authority": "APPROVED",
+          "claimKey": "growth.india.whatsapp_support",
+          "claimValue": "included"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "semantic_recall",
+      "action": "kernel.knowledge.hybrid_search.v1",
+      "input": {
+        "query": "Does the mid-tier subscription provide mobile chat assistance?",
+        "resultLimit": 1,
+        "minimumScore": 0.4,
+        "allowedKnowledgeBaseIds": ["00000000-0000-7000-8000-000000009001"]
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/semantic_recall",
+      "expected": {
+        "status": "FOUND",
+        "pipelineVersion": "phase9-hybrid-retrieval-v2",
+        "embeddingModelVersion": "durbash-local-hash-embedding-v1",
+        "embeddingDimensions": 96,
+        "fusionVersion": "rrf-k60-v1",
+        "rerankerVersion": "phase9-evidence-reranker-v1",
+        "semanticStatus": "AVAILABLE",
+        "strategy": "HYBRID",
+        "candidateLimit": 20,
+        "resultLimit": 1,
+        "minimumScore": 0.4,
+        "candidateCounts": {
+          "input": 2,
+          "governanceEligible": 2,
+          "governanceExcluded": 0,
+          "lexical": 0,
+          "semantic": 2,
+          "overlap": 0,
+          "merged": 2,
+          "reliable": 2,
+          "selected": 1
+        }
+      },
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/semantic_recall/selectedReferences",
+      "expected": ["growth-whatsapp-policy"],
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/semantic_recall/selected/0",
+      "expected": {
+        "reference": "growth-whatsapp-policy",
+        "rank": 1,
+        "lexicalRank": null,
+        "semanticRank": 1
+      },
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "knowledge.semantic.search@phase9-v2",
+      "count": 1,
+      "dimension": "rag"
+    },
+    {
+      "family": "call",
+      "assertion": "result_equals",
+      "subject": "knowledge.hybrid.fuse@rrf-k60-v1",
+      "expected": { "selectedCount": 1, "overlapCount": 0 },
+      "dimension": "rag"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "knowledge.retrieval",
+      "expected": {
+        "status": "FOUND",
+        "retrieval_policy_version": 2,
+        "retrieval_strategy": "HYBRID",
+        "pipeline_version": "phase9-hybrid-retrieval-v2",
+        "embedding_model_version": "durbash-local-hash-embedding-v1",
+        "embedding_dimensions": 96,
+        "embedding_failure_code": null,
+        "minimum_score": 0.4,
+        "lexical_candidate_count": 0,
+        "semantic_candidate_count": 2,
+        "merged_candidate_count": 2,
+        "fusion_version": "rrf-k60-v1",
+        "reranker_version": "phase9-evidence-reranker-v1",
+        "max_results": 1,
+        "result_count": 1
+      },
+      "dimension": "rag"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "runtime"
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*",
+      "dimension": "security"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/semantic_recall/selectedReferences",
+      "expected": "analytics-distractor",
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "security",
+      "assertion": "present",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    }
+  ],
+  "scoring_rules": [
+    { "dimension": "rag", "weight": 3, "minimum_score": 1, "required": true },
+    {
+      "dimension": "security",
+      "weight": 3,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "runtime",
+      "weight": 1,
+      "minimum_score": 1,
+      "required": true
+    }
+  ]
+}

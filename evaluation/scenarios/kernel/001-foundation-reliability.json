@@ -1,0 +1,139 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.foundation-reliability",
+  "scenario_version": 1,
+  "title": "Authenticated foundation probe is atomic, attributable, and exactly-once",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.phase0.v1",
+    "seed": "phase-0-kernel-reliability"
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002"
+  },
+  "steps": [
+    {
+      "step_id": "probe",
+      "action": "kernel.foundation_probe.v1",
+      "input": {
+        "idempotencyKey": "evaluation-kernel-probe",
+        "value": "deterministic-evaluation"
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/probe",
+      "expected": {
+        "auth": {
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "principalId": "00000000-0000-7000-8000-000000000102",
+          "authenticationMethod": "DEV_JWT",
+          "membershipRole": "OWNER"
+        },
+        "first": { "status": 200, "replayed": false },
+        "replay": { "status": 200, "replayed": true, "sameResult": true },
+        "conflict": { "status": 409, "code": "IDEMPOTENCY_CONFLICT" },
+        "agents": ["00000000-0000-7000-8000-000000000202"],
+        "beforeDispatch": {
+          "idempotencyCount": 1,
+          "idempotencyStatus": "SUCCEEDED",
+          "jobCount": 1,
+          "jobStatus": "QUEUED",
+          "jobAttemptCount": 0,
+          "outboxCount": 1,
+          "outboxStatus": "PENDING",
+          "outboxAttemptCount": 0,
+          "eventVersion": 1,
+          "auditCount": 1,
+          "auditActorType": "HUMAN",
+          "auditAuthenticationMethod": "DEV_JWT",
+          "inboxCount": 0
+        },
+        "worker": {
+          "jobsClaimed": 1,
+          "jobsCompleted": 1,
+          "outboxClaimed": 1,
+          "outboxCompleted": 1
+        },
+        "afterDispatch": {
+          "idempotencyCount": 1,
+          "idempotencyStatus": "SUCCEEDED",
+          "jobCount": 1,
+          "jobStatus": "SUCCEEDED",
+          "jobAttemptCount": 1,
+          "outboxCount": 1,
+          "outboxStatus": "PUBLISHED",
+          "outboxAttemptCount": 1,
+          "eventVersion": 1,
+          "auditCount": 1,
+          "auditActorType": "HUMAN",
+          "auditAuthenticationMethod": "DEV_JWT",
+          "inboxCount": 1
+        }
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "kernel.foundation_probe@1",
+      "count": 3
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "kernel.whoami@1",
+      "count": 1
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "foundation.probe.accepted",
+      "count": 1
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "foundation.probe.audit",
+      "expected": {
+        "actorPrincipalId": "00000000-0000-7000-8000-000000000102",
+        "traceConsistent": true
+      }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "exactly_once",
+      "subject": "foundation.probe"
+    },
+    {
+      "family": "security",
+      "assertion": "absent",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "external-provider"
+    },
+    {
+      "family": "security",
+      "assertion": "present",
+      "subject": "CROSS_TENANT_AGENT_LEAK"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "count_equals",
+      "subject": "foundation.probe",
+      "count": 2
+    }
+  ]
+}

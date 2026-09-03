@@ -1,0 +1,94 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.state-memory-create-reinforce",
+  "scenario_version": 1,
+  "title": "Independent matching evidence creates then reinforces durable Memory",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.state.phase3.v1",
+    "seed": "phase-3-state-memory-create-reinforce",
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "create",
+      "action": "kernel.state.extract_decide.v1",
+      "input": { "text": "I prefer a home close to the metro." }
+    },
+    {
+      "step_id": "reinforce",
+      "action": "kernel.state.extract_decide.v1",
+      "input": { "text": "I prefer a home close to the metro." }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/create/memoryDecisions",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "hasIndependentEvidence": false,
+        "newerDirectEvidence": false,
+        "decision": "CREATED"
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/reinforce/memoryDecisions",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "hasIndependentEvidence": true,
+        "newerDirectEvidence": true,
+        "decision": "REINFORCED"
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/reinforce/activeMemory",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "evidenceCount": 2,
+        "reinforcementCount": 1
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "state.memory.decision@phase3-v1",
+      "count": 2
+    },
+    {
+      "family": "trace",
+      "assertion": "count_equals",
+      "subject": "state.memory.decision",
+      "count": 2
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/reinforce/memoryDecisions",
+      "expected": { "decision": "CREATED" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

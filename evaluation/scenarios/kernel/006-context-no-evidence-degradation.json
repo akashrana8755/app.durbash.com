@@ -1,0 +1,137 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.context-no-evidence-degradation",
+  "scenario_version": 1,
+  "title": "Unavailable evidence sources produce explicit degradation without business facts",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.context.phase2.v1",
+    "seed": "phase-2-context-no-evidence",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-08-31T12:00:00.000Z",
+    "memory": {
+      "status": "UNAVAILABLE",
+      "degradation": {
+        "code": "SOURCE_UNAVAILABLE",
+        "detailCode": "EVALUATION_PROVIDER_OFFLINE"
+      }
+    },
+    "knowledge": {
+      "status": "DEGRADED",
+      "candidates": [],
+      "degradation": {
+        "code": "SOURCE_PARTIAL_RESULT",
+        "detailCode": "EVALUATION_EMPTY_PARTIAL_RESULT"
+      }
+    }
+  },
+  "steps": [
+    {
+      "step_id": "evaluate",
+      "action": "kernel.context.plan_build.v1",
+      "input": {
+        "query": "What did we decide earlier about that property?"
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/plan",
+      "expected": {
+        "path": "DEEP",
+        "referenceResolutions": [
+          {
+            "mention": "that property",
+            "status": "UNRESOLVED"
+          }
+        ],
+        "degradations": [
+          {
+            "code": "REFERENCE_UNRESOLVED",
+            "reference": "that property"
+          }
+        ]
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/package",
+      "expected": {
+        "businessEvidenceCount": 0,
+        "sourceLoads": [
+          {
+            "sourceType": "MEMORY",
+            "status": "UNAVAILABLE",
+            "candidateCount": 0,
+            "degradationCode": "SOURCE_UNAVAILABLE"
+          },
+          {
+            "sourceType": "KNOWLEDGE",
+            "status": "DEGRADED",
+            "candidateCount": 0,
+            "degradationCode": "SOURCE_PARTIAL_RESULT"
+          }
+        ],
+        "degradations": [
+          { "code": "REFERENCE_UNRESOLVED" },
+          { "code": "SOURCE_UNAVAILABLE", "sourceType": "MEMORY" },
+          { "code": "SOURCE_PARTIAL_RESULT", "sourceType": "KNOWLEDGE" }
+        ]
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "context.source.load.MEMORY@phase2-v1",
+      "count": 1
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "context.source.load.KNOWLEDGE@phase2-v1",
+      "count": 1
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "context.build",
+      "expected": {
+        "degradationCodes": [
+          "REFERENCE_UNRESOLVED",
+          "SOURCE_UNAVAILABLE",
+          "SOURCE_PARTIAL_RESULT"
+        ]
+      }
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/evaluate/package/selectedItems",
+      "expected": { "sourceType": "MEMORY" }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/evaluate/package/selectedItems",
+      "expected": { "sourceType": "KNOWLEDGE" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

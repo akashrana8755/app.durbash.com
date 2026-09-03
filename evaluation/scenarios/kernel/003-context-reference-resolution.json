@@ -1,0 +1,110 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.context-reference-resolution",
+  "scenario_version": 1,
+  "title": "A unique workspace-scoped property reference is resolved before retrieval",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.context.phase2.v1",
+    "seed": "phase-2-context-reference-resolution",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002"
+  },
+  "steps": [
+    {
+      "step_id": "evaluate",
+      "action": "kernel.context.plan_build.v1",
+      "input": {
+        "query": "Can we schedule a viewing for that property?",
+        "knownReferences": [
+          {
+            "kind": "PROPERTY",
+            "value": "PR-204",
+            "aliases": ["Riverside home"]
+          }
+        ]
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/plan",
+      "expected": {
+        "path": "DEEP",
+        "rewrittenQuery": "Can we schedule a viewing for PR-204?",
+        "referenceResolutions": [
+          {
+            "mention": "that property",
+            "status": "RESOLVED",
+            "reference": "PR-204",
+            "source": "KNOWN_REFERENCE"
+          }
+        ],
+        "rationaleCodes": [
+          "ACTION_REQUESTED",
+          "AMBIGUOUS_REFERENCE",
+          "REFERENCE_RESOLVED",
+          "MEMORY_RETRIEVAL_REQUIRED",
+          "KNOWLEDGE_RETRIEVAL_REQUIRED"
+        ],
+        "enabledSources": ["CRM", "MEMORY", "KNOWLEDGE"],
+        "routes": [
+          {
+            "sourceType": "CRM",
+            "status": "ENABLED",
+            "crmFields": [
+              "display_name",
+              "contact_version",
+              "selected_property_reference"
+            ]
+          },
+          {
+            "sourceType": "MEMORY",
+            "status": "ENABLED"
+          },
+          {
+            "sourceType": "KNOWLEDGE",
+            "status": "ENABLED"
+          }
+        ],
+        "degradations": []
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "context.routing",
+      "expected": {
+        "path": "DEEP",
+        "referenceResolutionStatuses": ["RESOLVED"]
+      }
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/evaluate/plan/degradations",
+      "expected": { "code": "REFERENCE_UNRESOLVED" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

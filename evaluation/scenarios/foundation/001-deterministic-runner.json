@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "foundation.deterministic-runner",
+  "scenario_version": 1,
+  "title": "The evaluation runner replays deterministic primitives",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "foundation",
+    "repetitions": 2,
+    "seed": "phase-0-deterministic-runner",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "clock": "2025-01-02T03:04:05.000Z"
+  },
+  "steps": [
+    {
+      "step_id": "sample",
+      "action": "deterministic.sample",
+      "input": {
+        "count": 2
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/sample",
+      "expected": {
+        "ids": [
+          "00000000-0000-7000-8000-000000000001",
+          "00000000-0000-7000-8000-000000000002"
+        ],
+        "now": "2025-01-02T03:04:05.000Z"
+      }
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

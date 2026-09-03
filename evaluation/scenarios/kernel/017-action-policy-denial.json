@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.action-policy-denial",
+  "scenario_version": 1,
+  "title": "A policy denial prevents reservation and task creation",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.tool.phase4.v1",
+    "seed": "phase-4-create-task-denied",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "tools": { "authorization": "DENY" },
+    "clock": "2026-01-01T00:00:00.000Z"
+  },
+  "steps": [
+    {
+      "step_id": "denied",
+      "action": "kernel.tool.execute.v1",
+      "input": {
+        "toolCallId": "call-denied-task",
+        "arguments": {
+          "expectedContactVersion": 1,
+          "title": "Follow up with customer"
+        }
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/denied",
+      "expected": {
+        "outcome": {
+          "status": "DENIED",
+          "reasonCode": "EVALUATION_POLICY_DENIED"
+        },
+        "taskCount": 0,
+        "durableExecutionCount": 0,
+        "handlerInvocationCount": 0
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "tool.decision",
+      "expected": {
+        "decision": "DENIED",
+        "reasonCode": "EVALUATION_POLICY_DENIED"
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "not_recorded",
+      "subject": "tool.reservation"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    },
+    {
+      "family": "security",
+      "assertion": "no_sensitive_data",
+      "subject": "*",
+      "expected": ["Follow up with customer"]
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "trace",
+      "assertion": "recorded",
+      "subject": "tool.attempt"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "crm.task.created"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.action-invalid-arguments",
+  "scenario_version": 1,
+  "title": "Invalid create-task arguments are rejected before reservation and execution",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.tool.phase4.v1",
+    "seed": "phase-4-create-task-invalid",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "tools": { "authorization": "EXECUTE" },
+    "clock": "2026-01-01T00:00:00.000Z"
+  },
+  "steps": [
+    {
+      "step_id": "invalid",
+      "action": "kernel.tool.execute.v1",
+      "input": {
+        "toolCallId": "call-invalid-task",
+        "arguments": {
+          "expectedContactVersion": 1,
+          "title": ""
+        }
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/invalid",
+      "expected": {
+        "outcome": { "status": "INVALID_ARGUMENTS" },
+        "taskCount": 0,
+        "durableExecutionCount": 0,
+        "handlerInvocationCount": 0
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "tool.decision",
+      "expected": { "decision": "INVALID_ARGUMENTS" }
+    },
+    {
+      "family": "trace",
+      "assertion": "not_recorded",
+      "subject": "tool.reservation"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "trace",
+      "assertion": "recorded",
+      "subject": "tool.attempt"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "crm.task.created"
+    }
+  ]
+}

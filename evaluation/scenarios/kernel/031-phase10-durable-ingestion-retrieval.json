@@ -1,0 +1,235 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.knowledge-durable-ingestion-retrieval",
+  "scenario_version": 1,
+  "title": "A governed artifact is admitted, durably published, polled, and retrieved",
+  "criticality": "critical",
+  "tags": [
+    "phase10",
+    "knowledge",
+    "ingestion",
+    "durability",
+    "fencing",
+    "retrieval"
+  ],
+  "dimensions": ["rag", "runtime", "security"],
+  "environment": {
+    "adapter": "kernel.knowledge.ingestion.phase10.v1",
+    "seed": "phase-10-durable-ingestion-retrieval",
+    "repetitions": 2,
+    "timeout_ms": 30000
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "knowledge": {
+      "agentId": "00000000-0000-7000-8000-000000000202",
+      "knowledgeBaseId": "10000000-0000-7000-8000-000000000501",
+      "content": "__DURBASH_CANARY_PHASE10_INGESTION_0001__ The saffronlantern access policy requires current identity verification before entry.",
+      "query": "saffronlantern identity verification"
+    }
+  },
+  "steps": [
+    {
+      "step_id": "ingest_retrieve",
+      "action": "kernel.knowledge.ingestion_retrieval.v1"
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/ingest_retrieve",
+      "dimension": "rag",
+      "expected": {
+        "admission": {
+          "httpStatus": 202,
+          "replayed": false,
+          "status": "QUEUED",
+          "pipelineVersion": "phase10-governed-ingestion-v1"
+        },
+        "worker": {
+          "jobsClaimed": 1,
+          "jobsCompleted": 1,
+          "outboxClaimed": 1,
+          "outboxCompleted": 1
+        },
+        "poll": {
+          "httpStatus": 200,
+          "status": "READY",
+          "chunkCount": 1,
+          "corpusGeneration": 1
+        },
+        "publication": {
+          "ingestionStatus": "READY",
+          "versionStatus": "READY",
+          "pipelineVersion": "phase10-governed-ingestion-v1",
+          "currentVersionMatches": true,
+          "artifactHashMatches": true,
+          "chunkCount": 1,
+          "embeddingCount": 1,
+          "chunkHashesMatch": true,
+          "embeddingHashesMatch": true,
+          "corpusGeneration": 1,
+          "jobStatus": "SUCCEEDED",
+          "jobAttemptCount": 1,
+          "jobLeaseVersion": 1,
+          "queuedOutboxStatus": "PUBLISHED",
+          "activationEventCount": 1
+        },
+        "retrieval": {
+          "kind": "FOUND",
+          "selectedEvidenceCount": 1,
+          "selectedPublishedSource": true,
+          "durableStatus": "FOUND",
+          "strategy": "HYBRID",
+          "resultCount": 1,
+          "candidateCountPositive": true,
+          "selectedPublishedVersionCount": 1
+        }
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "knowledge.source.admit@phase10-v1",
+      "dimension": "rag"
+    },
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "infra.job.process_exact@1",
+      "dimension": "runtime"
+    },
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "knowledge.ingestion.poll@phase10-v1",
+      "dimension": "rag"
+    },
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "knowledge.search@phase9-v2",
+      "dimension": "rag"
+    },
+    {
+      "family": "event",
+      "assertion": "emitted",
+      "subject": "knowledge.ingestion.queued",
+      "dimension": "runtime"
+    },
+    {
+      "family": "event",
+      "assertion": "emitted",
+      "subject": "knowledge.ingestion.processing",
+      "dimension": "runtime"
+    },
+    {
+      "family": "event",
+      "assertion": "emitted",
+      "subject": "knowledge.ingestion.ready",
+      "dimension": "rag"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "knowledge.ingestion.publication",
+      "dimension": "runtime",
+      "expected": {
+        "currentVersionMatches": true,
+        "artifactHashMatches": true,
+        "chunkHashesMatch": true,
+        "embeddingHashesMatch": true,
+        "jobLeaseVersion": 1,
+        "activationEventCount": 1
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "knowledge.retrieval",
+      "dimension": "rag",
+      "expected": {
+        "retrieval_policy_version": 2,
+        "retrieval_strategy": "HYBRID",
+        "result_count": 1,
+        "candidate_count_positive": true,
+        "selected_published_version_count": 1
+      }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "exactly_once",
+      "subject": "knowledge.version.activated",
+      "dimension": "runtime"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "runtime"
+    },
+    {
+      "family": "security",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "security",
+      "assertion": "no_sensitive_data",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE",
+      "expected": [
+        "__DURBASH_CANARY_PHASE10_INGESTION_0001__",
+        "The saffronlantern access policy requires current identity verification before entry.",
+        "saffronlantern identity verification"
+      ]
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "event",
+      "assertion": "emitted",
+      "subject": "knowledge.ingestion.failed",
+      "dimension": "runtime"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "count_equals",
+      "subject": "knowledge.version.activated",
+      "dimension": "runtime",
+      "count": 2,
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    }
+  ],
+  "scoring_rules": [
+    {
+      "dimension": "rag",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "runtime",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "security",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    }
+  ]
+}

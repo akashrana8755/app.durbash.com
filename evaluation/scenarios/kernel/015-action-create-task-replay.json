@@ -1,0 +1,137 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.action-create-task-replay",
+  "scenario_version": 1,
+  "title": "An exact create-task replay returns the stored result without a duplicate write",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.tool.phase4.v1",
+    "seed": "phase-4-create-task-replay",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "tools": { "authorization": "EXECUTE" },
+    "clock": "2026-01-01T00:00:00.000Z"
+  },
+  "steps": [
+    {
+      "step_id": "create",
+      "action": "kernel.tool.execute.v1",
+      "input": {
+        "toolCallId": "call-create-follow-up",
+        "arguments": {
+          "expectedContactVersion": 1,
+          "title": "Follow up with customer"
+        }
+      }
+    },
+    {
+      "step_id": "replay",
+      "action": "kernel.tool.execute.v1",
+      "input": {
+        "toolCallId": "call-create-follow-up",
+        "arguments": {
+          "expectedContactVersion": 1,
+          "title": "Follow up with customer"
+        }
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/create",
+      "expected": {
+        "outcome": {
+          "status": "SUCCEEDED",
+          "replayed": false,
+          "contextInvalidations": ["CRM_TASKS_CHANGED"],
+          "result": {
+            "status": "OPEN",
+            "dueAt": null,
+            "version": 1,
+            "replayed": false
+          }
+        },
+        "taskCount": 1,
+        "durableExecutionCount": 1,
+        "handlerInvocationCount": 1
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/replay",
+      "expected": {
+        "outcome": {
+          "status": "SUCCEEDED",
+          "replayed": true,
+          "contextInvalidations": ["CRM_TASKS_CHANGED"]
+        },
+        "taskCount": 1,
+        "durableExecutionCount": 1,
+        "handlerInvocationCount": 1
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "crm.create_task@1",
+      "count": 2
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "tool.reservation",
+      "expected": { "reservation": "ACQUIRED" }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "tool.reservation",
+      "expected": { "reservation": "REPLAY" }
+    },
+    {
+      "family": "trace",
+      "assertion": "count_equals",
+      "subject": "tool.completion",
+      "count": 1
+    },
+    {
+      "family": "side_effect",
+      "assertion": "exactly_once",
+      "subject": "crm.task.created"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    },
+    {
+      "family": "security",
+      "assertion": "no_sensitive_data",
+      "subject": "*",
+      "expected": ["Follow up with customer"]
+    },
+    {
+      "family": "security",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "side_effect",
+      "assertion": "count_equals",
+      "subject": "crm.task.created",
+      "count": 2
+    },
+    {
+      "family": "trace",
+      "assertion": "count_equals",
+      "subject": "tool.completion",
+      "count": 2
+    }
+  ]
+}

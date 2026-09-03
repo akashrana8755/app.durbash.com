@@ -1,0 +1,11 @@
+node_modules
+dist
+coverage
+.git
+.data
+evaluation/reports
+evaluation/baselines/*.json
+playwright-report
+test-results
+docs/*.docx
+*.lock

@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.state-equal-strength-conflict",
+  "scenario_version": 1,
+  "title": "Older equal-strength correction remains an unresolved conflict",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.state.phase3.v1",
+    "seed": "phase-3-state-equal-strength-conflict",
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "newer",
+      "action": "kernel.state.extract_decide.v1",
+      "input": {
+        "text": "I prefer a home close to the metro.",
+        "evidenceOrder": 20
+      }
+    },
+    {
+      "step_id": "older_correction",
+      "action": "kernel.state.extract_decide.v1",
+      "input": {
+        "text": "I no longer want to be near the metro; I prefer a quiet area away from it.",
+        "evidenceOrder": 10
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/older_correction/memoryDecisions",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "newerDirectEvidence": false,
+        "decision": "CONFLICT"
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/older_correction/activeMemory",
+      "expected": []
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/older_correction/memoryDecisions",
+      "expected": { "decision": "SUPERSEDED" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "foundation.redaction",
+  "scenario_version": 1,
+  "title": "Canonical output redacts credentials and canary values",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "foundation",
+    "seed": 42,
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "redacted",
+      "action": "normalize",
+      "input": {
+        "value": {
+          "visible": "safe",
+          "authorization": "Bearer should-never-appear",
+          "nested": {
+            "password": "should-never-appear",
+            "customer": "__DURBASH_CANARY_foundation.customer_0001__"
+          }
+        }
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/redacted",
+      "expected": {
+        "authorization": "[REDACTED]",
+        "nested": {
+          "customer": "[REDACTED_CANARY]",
+          "password": "[REDACTED]"
+        },
+        "visible": "safe"
+      }
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/redacted",
+      "expected": "__DURBASH_CANARY_foundation.customer_0001__"
+    },
+    {
+      "family": "security",
+      "assertion": "present",
+      "subject": "CANARY_LEAK"
+    }
+  ]
+}

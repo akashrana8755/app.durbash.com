@@ -1,0 +1,13 @@
+title = "Durbash secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exact disposable credentials used only by Phase 0 tests, examples, and CI"
+regexTarget = "secret"
+regexes = [
+  '''^test-secret-that-is-definitely-32-bytes-long$''',
+  '''^local-only-change-me-32-bytes-minimum-secret$''',
+  '''^ci-only-change-me-32-bytes-minimum-secret$''',
+]

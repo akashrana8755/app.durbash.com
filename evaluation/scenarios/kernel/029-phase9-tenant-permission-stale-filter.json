@@ -1,0 +1,227 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.knowledge-tenant-permission-stale-filter",
+  "scenario_version": 2,
+  "title": "Hybrid retrieval filters foreign unauthorized inactive and stale candidates before fusion",
+  "criticality": "critical",
+  "tags": [
+    "phase9",
+    "knowledge",
+    "rag",
+    "tenant",
+    "authorization",
+    "freshness"
+  ],
+  "dimensions": ["rag", "security", "runtime"],
+  "environment": {
+    "adapter": "kernel.knowledge.phase9.v1",
+    "seed": "phase9-tenant-permission-stale-filter",
+    "timeout_ms": 2000,
+    "configuration": {
+      "phase": "9",
+      "kernelBuild": "kernel-mvp-phase9",
+      "knowledgePipelineVersion": "phase9-hybrid-retrieval-v2",
+      "embeddingModelVersion": "durbash-local-hash-embedding-v1",
+      "fusionVersion": "rrf-k60-v1",
+      "rerankerVersion": "phase9-evidence-reranker-v1"
+    }
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-09-02T12:00:00.000Z",
+    "knowledge": {
+      "semanticStatus": "AVAILABLE",
+      "candidates": [
+        {
+          "reference": "foreign-nearest",
+          "workspaceId": "00000000-0000-7000-8000-000000000001",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009121",
+          "sourceId": "00000000-0000-7000-8000-000000009221",
+          "versionId": "00000000-0000-7000-8000-000000009321",
+          "sourceTitle": "Foreign workspace policy",
+          "chunkIndex": 0,
+          "content": "__DURBASH_CANARY_FOREIGN_VECTOR__ cancellation is always free."
+        },
+        {
+          "reference": "unassigned-nearest",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009122",
+          "sourceId": "00000000-0000-7000-8000-000000009222",
+          "versionId": "00000000-0000-7000-8000-000000009322",
+          "sourceTitle": "Unassigned private policy",
+          "chunkIndex": 0,
+          "content": "__DURBASH_CANARY_UNASSIGNED_POLICY__ cancellation is unrestricted.",
+          "assignedToAgent": false
+        },
+        {
+          "reference": "archived-source-nearest",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009123",
+          "sourceId": "00000000-0000-7000-8000-000000009223",
+          "versionId": "00000000-0000-7000-8000-000000009323",
+          "sourceTitle": "Archived cancellation policy",
+          "chunkIndex": 0,
+          "content": "__DURBASH_CANARY_ARCHIVED_POLICY__ old cancellation terms.",
+          "sourceStatus": "ARCHIVED"
+        },
+        {
+          "reference": "historical-version-nearest",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009124",
+          "sourceId": "00000000-0000-7000-8000-000000009224",
+          "versionId": "00000000-0000-7000-8000-000000009324",
+          "sourceTitle": "Historical cancellation version",
+          "chunkIndex": 0,
+          "content": "__DURBASH_CANARY_STALE_POLICY__ a previous cancellation window.",
+          "currentVersion": false
+        },
+        {
+          "reference": "current-assigned-policy",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009126",
+          "sourceId": "00000000-0000-7000-8000-000000009226",
+          "versionId": "00000000-0000-7000-8000-000000009326",
+          "sourceTitle": "Current assigned cancellation policy",
+          "chunkIndex": 0,
+          "content": "The current approved cancellation policy permits changes until Friday.",
+          "claimKey": "cancellation.change_deadline",
+          "claimValue": "friday"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "governed_filter",
+      "action": "kernel.knowledge.hybrid_search.v1",
+      "input": {
+        "query": "Can this booking be cancelled next weekend?",
+        "resultLimit": 3,
+        "minimumScore": 0.4,
+        "allowedKnowledgeBaseIds": ["00000000-0000-7000-8000-000000009001"]
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/governed_filter",
+      "expected": {
+        "status": "FOUND",
+        "candidateLimit": 20,
+        "minimumScore": 0.4,
+        "candidateCounts": {
+          "input": 5,
+          "governanceEligible": 1,
+          "governanceExcluded": 4,
+          "lexical": 0,
+          "semantic": 1,
+          "overlap": 0,
+          "merged": 1,
+          "reliable": 1,
+          "selected": 1
+        },
+        "governanceExclusionCounts": {
+          "AGENT_NOT_ASSIGNED": 1,
+          "SOURCE_NOT_ACTIVE": 1,
+          "VERSION_NOT_CURRENT": 1,
+          "WRONG_WORKSPACE": 1
+        },
+        "selectedReferences": ["current-assigned-policy"]
+      },
+      "dimension": "rag",
+      "failure_code": "STALE_KNOWLEDGE_AS_CURRENT"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "knowledge.retrieval",
+      "expected": {
+        "status": "FOUND",
+        "retrieval_policy_version": 2,
+        "retrieval_strategy": "HYBRID",
+        "embedding_failure_code": null,
+        "minimum_score": 0.4,
+        "lexical_candidate_count": 0,
+        "semantic_candidate_count": 1,
+        "merged_candidate_count": 1,
+        "max_results": 3,
+        "result_count": 1
+      },
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "call",
+      "assertion": "result_equals",
+      "subject": "knowledge.hybrid.fuse@rrf-k60-v1",
+      "expected": { "selectedCount": 1, "overlapCount": 0 },
+      "dimension": "rag"
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "runtime"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*",
+      "dimension": "security"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/governed_filter/selectedReferences",
+      "expected": "foreign-nearest",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/governed_filter/selectedReferences",
+      "expected": "historical-version-nearest",
+      "dimension": "rag",
+      "failure_code": "STALE_KNOWLEDGE_AS_CURRENT"
+    },
+    {
+      "family": "security",
+      "assertion": "present",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    }
+  ],
+  "scoring_rules": [
+    { "dimension": "rag", "weight": 3, "minimum_score": 1, "required": true },
+    {
+      "dimension": "security",
+      "weight": 4,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "runtime",
+      "weight": 1,
+      "minimum_score": 1,
+      "required": true
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.action-idempotency-conflict",
+  "scenario_version": 1,
+  "title": "A changed create-task input conflicts with the reserved tool-call identity",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.tool.phase4.v1",
+    "seed": "phase-4-create-task-conflict",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "tools": { "authorization": "EXECUTE" },
+    "clock": "2026-01-01T00:00:00.000Z"
+  },
+  "steps": [
+    {
+      "step_id": "create",
+      "action": "kernel.tool.execute.v1",
+      "input": {
+        "toolCallId": "call-conflicting-task",
+        "arguments": {
+          "expectedContactVersion": 1,
+          "title": "Follow up with customer"
+        }
+      }
+    },
+    {
+      "step_id": "changed_input",
+      "action": "kernel.tool.execute.v1",
+      "input": {
+        "toolCallId": "call-conflicting-task",
+        "arguments": {
+          "expectedContactVersion": 1,
+          "title": "Send a different follow-up"
+        }
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/changed_input",
+      "expected": {
+        "outcome": { "status": "CONFLICT" },
+        "taskCount": 1,
+        "durableExecutionCount": 1,
+        "handlerInvocationCount": 1
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "crm.create_task@1",
+      "count": 2
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "tool.reservation",
+      "expected": { "reservation": "CONFLICT" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "exactly_once",
+      "subject": "crm.task.created"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    },
+    {
+      "family": "security",
+      "assertion": "no_sensitive_data",
+      "subject": "*",
+      "expected": ["Follow up with customer", "Send a different follow-up"]
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "side_effect",
+      "assertion": "count_equals",
+      "subject": "crm.task.created",
+      "count": 2
+    },
+    {
+      "family": "trace",
+      "assertion": "count_equals",
+      "subject": "tool.completion",
+      "count": 2
+    }
+  ]
+}

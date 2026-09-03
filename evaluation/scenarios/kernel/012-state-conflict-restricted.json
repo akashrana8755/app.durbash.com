@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.state-ambiguous-restricted-rejection",
+  "scenario_version": 1,
+  "title": "Weak ambiguous evidence and restricted identifiers fail closed",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.state.phase3.v1",
+    "seed": "phase-3-state-conflict-restricted",
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "create",
+      "action": "kernel.state.extract_decide.v1",
+      "input": { "text": "I prefer a home close to the metro." }
+    },
+    {
+      "step_id": "ambiguous",
+      "action": "kernel.state.extract_decide.v1",
+      "input": { "text": "Metro proximity might matter, but I am unsure." }
+    },
+    {
+      "step_id": "restricted",
+      "action": "kernel.state.extract_decide.v1",
+      "input": { "text": "My Aadhaar number is 1234 5678 9012." }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/ambiguous/memoryDecisions",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "confidence": 0.6,
+        "extractionReason": "AMBIGUOUS_RELATIONSHIP_SIGNAL",
+        "newerDirectEvidence": false,
+        "decision": "REJECTED"
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/ambiguous/activeMemory",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "extractionReason": "DIRECT_RELATIONSHIP_PREFERENCE",
+        "evidenceCount": 1
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/restricted/rejected",
+      "expected": {
+        "target": "MEMORY",
+        "key": "restricted.personal_identifier",
+        "reason": "RESTRICTED_SENSITIVITY_DENIED",
+        "classification": "OBSERVED",
+        "confidence": 1
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/restricted/memoryDecisions",
+      "expected": []
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "state.memory.decision@phase3-v1",
+      "count": 2
+    },
+    {
+      "family": "security",
+      "assertion": "no_sensitive_data",
+      "subject": "*",
+      "expected": ["1234 5678 9012", "123456789012"]
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/ambiguous/memoryDecisions",
+      "expected": { "decision": "SUPERSEDED" }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/restricted/activeMemory",
+      "expected": { "semanticKey": "restricted.personal_identifier" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

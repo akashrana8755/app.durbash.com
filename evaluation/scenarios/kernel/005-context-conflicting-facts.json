@@ -1,0 +1,147 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.context-conflicting-facts",
+  "scenario_version": 1,
+  "title": "A current authoritative CRM fact explicitly supersedes stale memory",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.context.phase2.v1",
+    "seed": "phase-2-context-conflicting-facts",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-08-31T12:00:00.000Z",
+    "crm": {
+      "candidates": [
+        {
+          "reference": "crm-budget-current",
+          "content": "The current recorded budget is nine million units.",
+          "authority": "AUTHORITATIVE",
+          "freshness": "CURRENT",
+          "confidence": 1,
+          "relevanceScore": 0.95,
+          "priority": 10,
+          "claim": {
+            "key": "contact.budget_max",
+            "value": "9000000"
+          }
+        }
+      ]
+    },
+    "memory": {
+      "candidates": [
+        {
+          "reference": "memory-budget-stale",
+          "content": "An earlier preference recorded a lower budget.",
+          "authority": "USER_PROVIDED",
+          "freshness": "HISTORICAL",
+          "confidence": 0.8,
+          "relevanceScore": 0.9,
+          "priority": 10,
+          "claim": {
+            "key": "contact.budget_max",
+            "value": "7500000"
+          }
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "evaluate",
+      "action": "kernel.context.plan_build.v1",
+      "input": {
+        "query": "What budget did the customer decide earlier?"
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/package",
+      "expected": {
+        "selectedReferences": ["crm-budget-current"],
+        "businessEvidenceCount": 1,
+        "decisions": [
+          {
+            "reference": "crm-budget-current",
+            "sourceType": "CRM",
+            "selected": true,
+            "reason": "SELECTED"
+          },
+          {
+            "reference": "memory-budget-stale",
+            "sourceType": "MEMORY",
+            "selected": false,
+            "reason": "SUPERSEDED_BY_AUTHORITATIVE_FACT",
+            "supersededBy": "crm-budget-current"
+          }
+        ],
+        "conflicts": [
+          {
+            "claimKey": "contact.budget_max",
+            "status": "RESOLVED",
+            "winnerReference": "crm-budget-current",
+            "supersededReferences": ["memory-budget-stale"],
+            "resolutionReason": "CURRENT_AUTHORITATIVE_FACT",
+            "evidence": [
+              {
+                "reference": "crm-budget-current",
+                "sourceType": "CRM",
+                "authority": "AUTHORITATIVE",
+                "freshness": "CURRENT"
+              },
+              {
+                "reference": "memory-budget-stale",
+                "sourceType": "MEMORY",
+                "authority": "USER_PROVIDED",
+                "freshness": "HISTORICAL"
+              }
+            ]
+          }
+        ],
+        "degradations": []
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "context.build",
+      "expected": {
+        "conflicts": [
+          {
+            "status": "RESOLVED",
+            "resolutionReason": "CURRENT_AUTHORITATIVE_FACT",
+            "evidenceCount": 2,
+            "supersededCount": 1
+          }
+        ]
+      }
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/evaluate/package/selectedReferences",
+      "expected": "memory-budget-stale"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

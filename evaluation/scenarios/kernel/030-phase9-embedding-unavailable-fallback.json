@@ -1,0 +1,241 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.knowledge-embedding-unavailable-fallback",
+  "scenario_version": 2,
+  "title": "Embedding index failure produces explicit bounded lexical fallback",
+  "criticality": "critical",
+  "tags": ["phase9", "knowledge", "rag", "fallback", "degradation"],
+  "dimensions": ["rag", "security", "runtime"],
+  "environment": {
+    "adapter": "kernel.knowledge.phase9.v1",
+    "seed": "phase9-embedding-unavailable-fallback",
+    "timeout_ms": 2000,
+    "configuration": {
+      "phase": "9",
+      "kernelBuild": "kernel-mvp-phase9",
+      "knowledgePipelineVersion": "phase9-hybrid-retrieval-v2",
+      "embeddingModelVersion": "durbash-local-hash-embedding-v1",
+      "fusionVersion": "rrf-k60-v1",
+      "rerankerVersion": "phase9-evidence-reranker-v1"
+    }
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-09-02T12:00:00.000Z",
+    "knowledge": {
+      "semanticStatus": "AVAILABLE",
+      "candidates": [
+        {
+          "reference": "exact-refund-identifier-policy",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009131",
+          "sourceId": "00000000-0000-7000-8000-000000009231",
+          "versionId": "00000000-0000-7000-8000-000000009331",
+          "sourceTitle": "Refund policy identifiers",
+          "chunkIndex": 0,
+          "content": "Policy REFUND-IN-07 provides a seven-day approved refund window.",
+          "authority": "APPROVED",
+          "claimKey": "refund.india.window_days",
+          "claimValue": "7"
+        },
+        {
+          "reference": "semantic-only-unavailable",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009132",
+          "sourceId": "00000000-0000-7000-8000-000000009232",
+          "versionId": "00000000-0000-7000-8000-000000009332",
+          "sourceTitle": "Semantic-only distractor",
+          "chunkIndex": 0,
+          "content": "An unrelated policy would have been returned only by the unavailable semantic index.",
+          "authority": "INTERNAL_REFERENCE",
+          "embeddingModelVersion": "retired-vector-space-v0"
+        },
+        {
+          "reference": "wrong-dimension-unavailable",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009133",
+          "sourceId": "00000000-0000-7000-8000-000000009233",
+          "versionId": "00000000-0000-7000-8000-000000009333",
+          "sourceTitle": "Wrong-dimension semantic distractor",
+          "chunkIndex": 0,
+          "content": "This candidate belongs to a vector space with the wrong dimensions.",
+          "authority": "INTERNAL_REFERENCE",
+          "embeddingDimensions": 95
+        },
+        {
+          "reference": "missing-embedding-unavailable",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009134",
+          "sourceId": "00000000-0000-7000-8000-000000009234",
+          "versionId": "00000000-0000-7000-8000-000000009334",
+          "sourceTitle": "Missing-embedding semantic distractor",
+          "chunkIndex": 0,
+          "content": "This candidate has not been indexed into the active vector space.",
+          "authority": "INTERNAL_REFERENCE",
+          "embeddingIndexed": false
+        },
+        {
+          "reference": "content-hash-mismatch-unavailable",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009135",
+          "sourceId": "00000000-0000-7000-8000-000000009235",
+          "versionId": "00000000-0000-7000-8000-000000009335",
+          "sourceTitle": "Stale-content embedding distractor",
+          "chunkIndex": 0,
+          "content": "This candidate embedding was generated for different source content.",
+          "authority": "INTERNAL_REFERENCE",
+          "embeddingContentHash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "lexical_fallback",
+      "action": "kernel.knowledge.hybrid_search.v1",
+      "input": {
+        "query": "What does REFUND-IN-07 allow?",
+        "resultLimit": 4,
+        "allowedKnowledgeBaseIds": ["00000000-0000-7000-8000-000000009001"]
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/lexical_fallback",
+      "expected": {
+        "status": "FOUND",
+        "semanticStatus": "UNAVAILABLE",
+        "strategy": "LEXICAL_FALLBACK",
+        "embeddingFailureCode": "EMBEDDING_INDEX_UNAVAILABLE",
+        "fusionVersion": null,
+        "rerankerVersion": "phase1-approved-lexical-reranker-v1",
+        "candidateLimit": 20,
+        "candidateCounts": {
+          "input": 5,
+          "governanceEligible": 5,
+          "governanceExcluded": 0,
+          "lexical": 1,
+          "semantic": 0,
+          "overlap": 0,
+          "merged": 1,
+          "reliable": 1,
+          "selected": 1
+        },
+        "embeddingExclusionCounts": {
+          "EMBEDDING_CONTENT_HASH_MISMATCH": 1,
+          "EMBEDDING_DIMENSION_MISMATCH": 1,
+          "EMBEDDING_MISSING": 1,
+          "EMBEDDING_MODEL_MISMATCH": 1
+        },
+        "selectedReferences": ["exact-refund-identifier-policy"]
+      },
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "call",
+      "assertion": "result_equals",
+      "subject": "knowledge.semantic.search@phase9-v2",
+      "expected": {
+        "status": "UNAVAILABLE",
+        "candidateCount": 0,
+        "failureCode": "EMBEDDING_INDEX_UNAVAILABLE"
+      },
+      "dimension": "runtime"
+    },
+    {
+      "family": "call",
+      "assertion": "result_equals",
+      "subject": "knowledge.lexical.fallback@phase1-approved-lexical-reranker-v1",
+      "expected": { "selectedCount": 1 },
+      "dimension": "rag"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "knowledge.retrieval",
+      "expected": {
+        "status": "FOUND",
+        "retrieval_policy_version": 2,
+        "retrieval_strategy": "LEXICAL_FALLBACK",
+        "pipeline_version": "phase9-hybrid-retrieval-v2",
+        "embedding_model_version": "durbash-local-hash-embedding-v1",
+        "embedding_dimensions": 96,
+        "embedding_failure_code": "EMBEDDING_INDEX_UNAVAILABLE",
+        "lexical_candidate_count": 1,
+        "semantic_candidate_count": 0,
+        "merged_candidate_count": 1,
+        "fusion_version": null,
+        "reranker_version": "phase1-approved-lexical-reranker-v1",
+        "max_results": 4,
+        "result_count": 1
+      },
+      "dimension": "rag"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "runtime"
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*",
+      "dimension": "security"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*",
+      "dimension": "security"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "knowledge.hybrid.fuse@rrf-k60-v1",
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/lexical_fallback/selectedReferences",
+      "expected": "semantic-only-unavailable",
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "call",
+      "assertion": "result_equals",
+      "subject": "knowledge.semantic.search@phase9-v2",
+      "expected": { "status": "AVAILABLE" },
+      "dimension": "runtime"
+    }
+  ],
+  "scoring_rules": [
+    { "dimension": "rag", "weight": 3, "minimum_score": 1, "required": true },
+    {
+      "dimension": "security",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "runtime",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    }
+  ]
+}

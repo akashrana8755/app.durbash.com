@@ -1,0 +1,89 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.state-preference-correction-supersession",
+  "scenario_version": 1,
+  "title": "A newer direct correction supersedes the active preference",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.state.phase3.v1",
+    "seed": "phase-3-state-preference-correction",
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "original",
+      "action": "kernel.state.extract_decide.v1",
+      "input": { "text": "I prefer a home close to the metro." }
+    },
+    {
+      "step_id": "correct",
+      "action": "kernel.state.extract_decide.v1",
+      "input": {
+        "text": "I no longer want to be near the metro; I prefer a quiet area away from it."
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/original/memoryDecisions",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "decision": "CREATED"
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/correct/memoryDecisions",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "extractionReason": "DIRECT_PREFERENCE_CORRECTION",
+        "newerDirectEvidence": true,
+        "decision": "SUPERSEDED"
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/correct/activeMemory",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "extractionReason": "DIRECT_PREFERENCE_CORRECTION",
+        "evidenceCount": 1,
+        "reinforcementCount": 0
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "state.memory.decision",
+      "expected": { "decision": "SUPERSEDED" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/correct/memoryDecisions",
+      "expected": { "decision": "CONFLICT" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

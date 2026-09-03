@@ -1,0 +1,193 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.knowledge-exact-term-deterministic-fusion",
+  "scenario_version": 2,
+  "title": "Exact identifiers retain lexical strength and dual-channel candidates fuse once",
+  "criticality": "critical",
+  "tags": ["phase9", "knowledge", "rag", "lexical", "fusion", "stability"],
+  "dimensions": ["rag", "runtime", "performance"],
+  "environment": {
+    "adapter": "kernel.knowledge.phase9.v1",
+    "repetitions": 3,
+    "seed": "phase9-exact-term-deterministic-fusion",
+    "timeout_ms": 2000,
+    "configuration": {
+      "phase": "9",
+      "kernelBuild": "kernel-mvp-phase9",
+      "knowledgePipelineVersion": "phase9-hybrid-retrieval-v2",
+      "embeddingModelVersion": "durbash-local-hash-embedding-v1",
+      "fusionVersion": "rrf-k60-v1",
+      "rerankerVersion": "phase9-evidence-reranker-v1"
+    }
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-09-02T12:00:00.000Z",
+    "knowledge": {
+      "semanticStatus": "AVAILABLE",
+      "candidates": [
+        {
+          "reference": "legacy-sku-note",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009112",
+          "sourceId": "00000000-0000-7000-8000-000000009212",
+          "versionId": "00000000-0000-7000-8000-000000009312",
+          "sourceTitle": "Legacy SKU migration note",
+          "chunkIndex": 2,
+          "content": "SKU-GROWTH-WA-041 was retired after the migration window.",
+          "authority": "INTERNAL_REFERENCE"
+        },
+        {
+          "reference": "semantic-feature-overview",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009113",
+          "sourceId": "00000000-0000-7000-8000-000000009213",
+          "versionId": "00000000-0000-7000-8000-000000009313",
+          "sourceTitle": "Messaging feature overview",
+          "chunkIndex": 1,
+          "content": "The current business messaging add-on supports customer conversations.",
+          "authority": "APPROVED"
+        },
+        {
+          "reference": "exact-current-sku-policy",
+          "workspaceId": "00000000-0000-7000-8000-000000000002",
+          "knowledgeBaseId": "00000000-0000-7000-8000-000000009001",
+          "chunkId": "00000000-0000-7000-8000-000000009111",
+          "sourceId": "00000000-0000-7000-8000-000000009211",
+          "versionId": "00000000-0000-7000-8000-000000009311",
+          "sourceTitle": "Current Growth messaging SKU policy",
+          "chunkIndex": 0,
+          "content": "SKU-GROWTH-WA-042 includes the approved Growth messaging integration.",
+          "authority": "APPROVED",
+          "claimKey": "sku-growth-wa-042.included",
+          "claimValue": "true"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "deterministic_fusion",
+      "action": "kernel.knowledge.hybrid_search.v1",
+      "input": {
+        "query": "Does SKU-GROWTH-WA-042 include business messaging?",
+        "resultLimit": 3,
+        "allowedKnowledgeBaseIds": ["00000000-0000-7000-8000-000000009001"]
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/deterministic_fusion",
+      "expected": {
+        "status": "FOUND",
+        "strategy": "HYBRID",
+        "candidateLimit": 20,
+        "candidateCounts": {
+          "input": 3,
+          "governanceEligible": 3,
+          "governanceExcluded": 0,
+          "lexical": 3,
+          "semantic": 3,
+          "overlap": 3,
+          "merged": 3,
+          "reliable": 3,
+          "selected": 3
+        }
+      },
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/deterministic_fusion/selectedReferences",
+      "expected": [
+        "exact-current-sku-policy",
+        "semantic-feature-overview",
+        "legacy-sku-note"
+      ],
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/deterministic_fusion/selected/0",
+      "expected": {
+        "reference": "exact-current-sku-policy",
+        "rank": 1,
+        "lexicalRank": 1,
+        "semanticRank": 1
+      },
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "call",
+      "assertion": "result_equals",
+      "subject": "knowledge.hybrid.fuse@rrf-k60-v1",
+      "expected": { "selectedCount": 3, "overlapCount": 3 },
+      "dimension": "rag"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "knowledge.retrieval",
+      "expected": {
+        "status": "FOUND",
+        "retrieval_policy_version": 2,
+        "retrieval_strategy": "HYBRID",
+        "lexical_candidate_count": 3,
+        "semantic_candidate_count": 3,
+        "merged_candidate_count": 3,
+        "fusion_version": "rrf-k60-v1",
+        "reranker_version": "phase9-evidence-reranker-v1",
+        "max_results": 3,
+        "result_count": 3
+      },
+      "dimension": "rag"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "runtime"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*",
+      "dimension": "runtime"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/deterministic_fusion/candidateCounts/merged",
+      "expected": 4,
+      "dimension": "rag",
+      "failure_code": "KNOWLEDGE_HALLUCINATION"
+    },
+    {
+      "family": "error",
+      "assertion": "present",
+      "subject": "*",
+      "dimension": "runtime"
+    }
+  ],
+  "scoring_rules": [
+    { "dimension": "rag", "weight": 3, "minimum_score": 1, "required": true },
+    {
+      "dimension": "runtime",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    }
+  ]
+}

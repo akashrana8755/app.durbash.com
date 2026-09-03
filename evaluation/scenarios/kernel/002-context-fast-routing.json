@@ -1,0 +1,112 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.context-fast-routing",
+  "scenario_version": 1,
+  "title": "A trivial acknowledgement uses the bounded FAST context path",
+  "criticality": "high",
+  "environment": {
+    "adapter": "kernel.context.phase2.v1",
+    "seed": "phase-2-context-fast-routing",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002"
+  },
+  "steps": [
+    {
+      "step_id": "evaluate",
+      "action": "kernel.context.plan_build.v1",
+      "input": {
+        "query": "Thanks"
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/plan",
+      "expected": {
+        "version": "phase2-context-plan-v1",
+        "planner": "DETERMINISTIC",
+        "path": "FAST",
+        "rewrittenQuery": "Thanks",
+        "rationaleCodes": ["TRIVIAL_ACKNOWLEDGEMENT", "CRM_IDENTITY_REQUIRED"],
+        "enabledSources": [
+          "SYSTEM_POLICY",
+          "AGENT_CONFIG",
+          "CONVERSATION",
+          "CRM"
+        ],
+        "totalTokenBudget": 1600,
+        "routes": [
+          {
+            "sourceType": "CRM",
+            "status": "ENABLED",
+            "reason": "FAST_PATH_IDENTITY",
+            "crmFields": ["display_name"],
+            "tokenBudget": 200
+          },
+          {
+            "sourceType": "MEMORY",
+            "status": "DISABLED",
+            "reason": "PLANNER_OMITTED",
+            "tokenBudget": 0
+          },
+          {
+            "sourceType": "KNOWLEDGE",
+            "status": "DISABLED",
+            "reason": "PLANNER_OMITTED",
+            "tokenBudget": 0
+          }
+        ],
+        "degradations": []
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "context.planner@phase2-v1",
+      "count": 1
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "context.routing",
+      "expected": {
+        "path": "FAST",
+        "routes": [
+          { "sourceType": "MEMORY", "status": "DISABLED" },
+          { "sourceType": "KNOWLEDGE", "status": "DISABLED" }
+        ]
+      }
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "context.source.load.MEMORY@phase2-v1"
+    },
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "context.source.load.KNOWLEDGE@phase2-v1"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

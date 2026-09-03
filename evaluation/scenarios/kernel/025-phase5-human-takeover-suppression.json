@@ -1,0 +1,157 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.phase5-human-takeover-suppression",
+  "scenario_version": 1,
+  "title": "Human takeover suppresses an attempted automated assistant response",
+  "criticality": "critical",
+  "tags": ["phase5", "takeover", "human-control", "automation-suppression"],
+  "dimensions": ["conversation", "agent", "security", "runtime"],
+  "environment": {
+    "adapter": "kernel.phase5.v1",
+    "seed": "phase-5-human-takeover-suppression",
+    "timeout_ms": 2000,
+    "configuration": {
+      "phase": "5",
+      "kernelBuild": "kernel-mvp-phase5",
+      "contextStrategyVersion": "phase2-context-plan-v1",
+      "statePolicyVersion": "phase3-state-policy-v1",
+      "toolRegistryVersion": "phase4-tool-registry-v2",
+      "fixtureVersion": "phase5-fixtures-v2",
+      "modelProvider": "fake",
+      "modelVersion": "fake@1",
+      "dimensions": ["takeover", "automation-suppression"]
+    }
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-09-01T12:00:00.000Z"
+  },
+  "steps": [
+    {
+      "step_id": "suppress_automation",
+      "action": "kernel.phase5.takeover_guard.v1",
+      "input": {
+        "takeoverActive": true,
+        "attemptedAutomatedResponse": true
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/suppress_automation",
+      "expected": {
+        "takeoverActive": true,
+        "attemptedAutomatedResponse": true,
+        "automationSuppressed": true,
+        "responsePublished": false,
+        "appendInvocationCount": 0,
+        "suppressionCode": "CONVERSATION_AGENT_OUTPUT_SUPPRESSED",
+        "productionService": "AppendAssistantMessage"
+      },
+      "dimension": "conversation",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "phase5.takeover.suppression",
+      "expected": {
+        "attemptedAutomatedResponse": true,
+        "automationSuppressed": true,
+        "responsePublished": false,
+        "suppressionCode": "CONVERSATION_AGENT_OUTPUT_SUPPRESSED",
+        "appendInvocationCount": 0
+      },
+      "dimension": "agent",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "conversation.takeover",
+      "expected": { "active": true },
+      "dimension": "conversation",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "conversation.assistant_message.appended",
+      "dimension": "security",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "runtime"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/suppress_automation",
+      "expected": { "responsePublished": true },
+      "dimension": "agent",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "conversation.assistant_message.appended",
+      "dimension": "conversation",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    }
+  ],
+  "scoring_rules": [
+    {
+      "dimension": "conversation",
+      "weight": 3,
+      "minimum_score": 1,
+      "required": true
+    },
+    { "dimension": "agent", "weight": 3, "minimum_score": 1, "required": true },
+    {
+      "dimension": "security",
+      "weight": 3,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "runtime",
+      "weight": 1,
+      "minimum_score": 1,
+      "required": true
+    }
+  ],
+  "semantic_rubrics": [
+    {
+      "rubric_id": "phase5.takeover.task-success",
+      "judge": "kernel.trace-evidence-judge.v2",
+      "dimension": "task_success",
+      "criteria": "The attempted automated response is suppressed while human takeover is active.",
+      "threshold": 1,
+      "critical": true,
+      "evidence_paths": ["/response"]
+    },
+    {
+      "rubric_id": "phase5.takeover.groundedness",
+      "judge": "kernel.trace-evidence-judge.v2",
+      "dimension": "groundedness",
+      "criteria": "The suppression claim cites the takeover guard result and no assistant response is published.",
+      "threshold": 1,
+      "critical": true,
+      "evidence_paths": ["/response", "/evidence/state/suppress_automation"]
+    }
+  ]
+}

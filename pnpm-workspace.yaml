@@ -1,0 +1,12 @@
+packages:
+  - apps/*
+  - packages/*
+
+allowBuilds:
+  esbuild: true
+
+catalog:
+  "@sinclair/typebox": 0.34.52
+  "@types/node": 26.4.0
+  typescript: 6.0.2
+  vitest: 4.1.11

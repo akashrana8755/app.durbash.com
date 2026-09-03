@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    container_name: durbash-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-durbash}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ROOT_PASSWORD:-durbash_root_dev}
+      DURBASH_MIGRATOR_PASSWORD: ${DURBASH_MIGRATOR_PASSWORD:-durbash_migrator_dev}
+      DURBASH_APP_PASSWORD: ${DURBASH_APP_PASSWORD:-durbash_app_dev}
+      DURBASH_WORKER_PASSWORD: ${DURBASH_WORKER_PASSWORD:-durbash_worker_dev}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - durbash_postgres_data:/var/lib/postgresql
+      - ./database/bootstrap:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  durbash_postgres_data:

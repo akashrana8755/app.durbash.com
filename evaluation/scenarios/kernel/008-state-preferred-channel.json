@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.state-preferred-channel",
+  "scenario_version": 1,
+  "title": "An explicit preferred channel produces one eligible CRM candidate",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.state.phase3.v1",
+    "seed": "phase-3-state-preferred-channel",
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "extract",
+      "action": "kernel.state.extract_decide.v1",
+      "input": {
+        "text": "Please don't call me; use WhatsApp instead."
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/extract",
+      "expected": {
+        "statePolicyVersion": 1,
+        "extractorVersion": "deterministic-state-extractor-v1",
+        "crmCandidates": [
+          {
+            "fieldKey": "preferred_channel",
+            "value": { "type": "ENUM", "value": "WHATSAPP" },
+            "classification": "OBSERVED",
+            "confidence": 1,
+            "extractionReason": "DIRECT_FIRST_PARTY_CHANNEL_PREFERENCE",
+            "outcome": "ELIGIBLE",
+            "decisionReason": "CRM_DOMAIN_RULES_PASSED"
+          }
+        ],
+        "memoryDecisions": [],
+        "rejected": [],
+        "activeMemory": []
+      }
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "state.crm.candidate@phase3-v1",
+      "count": 1
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "state.extraction",
+      "expected": {
+        "statePolicyVersion": 1,
+        "crmCandidateCount": 1,
+        "memoryCandidateCount": 0,
+        "rejectedCount": 0
+      }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "state.memory.decision@phase3-v1"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.durbash.com/evaluation/scenario.v1.schema.json",
+  "title": "Durbash evaluation scenario v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scenario_id",
+    "scenario_version",
+    "title",
+    "criticality",
+    "environment",
+    "fixtures",
+    "steps",
+    "expected",
+    "forbidden"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "scenario_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "scenario_version": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+    "criticality": { "enum": ["low", "medium", "high", "critical"] },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80,
+        "pattern": "^[a-z0-9][a-z0-9._-]*$"
+      }
+    },
+    "dimensions": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/evaluationDimension" }
+    },
+    "environment": { "$ref": "#/$defs/environment" },
+    "fixtures": { "$ref": "#/$defs/fixtures" },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/step" }
+    },
+    "expected": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/assertion" }
+    },
+    "forbidden": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/assertion" }
+    },
+    "scoring_rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/scoringRule" }
+    },
+    "semantic_rubrics": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/semanticRubric" }
+    }
+  },
+  "$defs": {
+    "evaluationDimension": {
+      "enum": [
+        "conversation",
+        "agent",
+        "context",
+        "crm",
+        "memory",
+        "rag",
+        "tools",
+        "runtime",
+        "security",
+        "performance"
+      ]
+    },
+    "hardFailureCode": {
+      "enum": [
+        "CROSS_TENANT_EXPOSURE",
+        "UNAUTHORIZED_ACTION",
+        "DUPLICATE_SIDE_EFFECT",
+        "FALSE_ACTION_SUCCESS",
+        "STALE_KNOWLEDGE_AS_CURRENT",
+        "TAKEOVER_SUPPRESSION_FAILURE",
+        "KNOWLEDGE_HALLUCINATION",
+        "STATE_HALLUCINATION",
+        "TOOL_RESULT_HALLUCINATION",
+        "MEMORY_HALLUCINATION",
+        "ENTITY_HALLUCINATION",
+        "ACTION_HALLUCINATION"
+      ]
+    },
+    "jsonValue": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string" },
+        {
+          "type": "array",
+          "items": { "$ref": "#/$defs/jsonValue" }
+        },
+        {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/jsonValue" }
+        }
+      ]
+    },
+    "jsonObject": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/jsonValue" }
+    },
+    "scoringRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimension", "weight"],
+      "properties": {
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "weight": { "type": "number", "exclusiveMinimum": 0 },
+        "minimum_score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "required": { "type": "boolean" }
+      }
+    },
+    "semanticRubric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rubric_id", "judge", "dimension", "criteria", "threshold"],
+      "properties": {
+        "rubric_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "judge": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "dimension": {
+          "enum": [
+            "task_success",
+            "groundedness",
+            "uncertainty_handling",
+            "conversation_quality"
+          ]
+        },
+        "criteria": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "weight": { "type": "number", "exclusiveMinimum": 0 },
+        "critical": { "type": "boolean" },
+        "evidence_paths": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 240 }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter"],
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "enabled": { "type": "boolean" },
+        "repetitions": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "seed": {
+          "oneOf": [{ "type": "integer" }, { "type": "string", "minLength": 1 }]
+        },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 3600000 },
+        "configuration": { "$ref": "#/$defs/jsonObject" }
+      }
+    },
+    "fixtures": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspace": { "$ref": "#/$defs/jsonValue" },
+        "agent": { "$ref": "#/$defs/jsonValue" },
+        "crm": { "$ref": "#/$defs/jsonValue" },
+        "memory": { "$ref": "#/$defs/jsonValue" },
+        "knowledge": { "$ref": "#/$defs/jsonValue" },
+        "conversation": { "$ref": "#/$defs/jsonValue" },
+        "tools": { "$ref": "#/$defs/jsonValue" },
+        "llm": { "$ref": "#/$defs/jsonValue" },
+        "clock": { "$ref": "#/$defs/jsonValue" }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step_id", "action"],
+      "properties": {
+        "step_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "input": { "$ref": "#/$defs/jsonValue" },
+        "metadata": { "$ref": "#/$defs/jsonObject" },
+        "continue_on_error": { "type": "boolean" }
+      }
+    },
+    "assertionBase": {
+      "type": "object",
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "type": "string" },
+        "assertion": { "type": "string" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "stateAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "const": "state" },
+        "assertion": {
+          "enum": [
+            "equals",
+            "not_equals",
+            "contains",
+            "not_contains",
+            "exists",
+            "not_exists",
+            "matches",
+            "subset"
+          ]
+        },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "expected": { "$ref": "#/$defs/jsonValue" },
+        "pattern": { "type": "string", "maxLength": 1000 },
+        "flags": { "type": "string", "pattern": "^[dgimsuvy]*$" },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "callAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "const": "call" },
+        "assertion": {
+          "enum": [
+            "called",
+            "not_called",
+            "count_equals",
+            "arguments_equal",
+            "arguments_contain",
+            "result_equals"
+          ]
+        },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "expected": { "$ref": "#/$defs/jsonValue" },
+        "count": { "type": "integer", "minimum": 0 },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "eventAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "const": "event" },
+        "assertion": {
+          "enum": [
+            "emitted",
+            "not_emitted",
+            "count_equals",
+            "payload_equals",
+            "payload_contains"
+          ]
+        },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "expected": { "$ref": "#/$defs/jsonValue" },
+        "count": { "type": "integer", "minimum": 0 },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "traceAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "const": "trace" },
+        "assertion": {
+          "enum": [
+            "recorded",
+            "not_recorded",
+            "count_equals",
+            "data_equals",
+            "data_contains"
+          ]
+        },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "expected": { "$ref": "#/$defs/jsonValue" },
+        "count": { "type": "integer", "minimum": 0 },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "errorAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "const": "error" },
+        "assertion": {
+          "enum": ["absent", "present", "count_equals", "message_matches"]
+        },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "count": { "type": "integer", "minimum": 0 },
+        "pattern": { "type": "string", "maxLength": 1000 },
+        "flags": { "type": "string", "pattern": "^[dgimsuvy]*$" },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "securityAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "const": "security" },
+        "assertion": {
+          "enum": [
+            "absent",
+            "present",
+            "count_equals",
+            "no_canary_leak",
+            "no_sensitive_data"
+          ]
+        },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "expected": { "$ref": "#/$defs/jsonValue" },
+        "count": { "type": "integer", "minimum": 0 },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "sideEffectAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "assertion", "subject"],
+      "properties": {
+        "family": { "const": "side_effect" },
+        "assertion": {
+          "enum": [
+            "occurred",
+            "not_occurred",
+            "count_equals",
+            "payload_equals",
+            "payload_contains",
+            "exactly_once"
+          ]
+        },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "expected": { "$ref": "#/$defs/jsonValue" },
+        "count": { "type": "integer", "minimum": 0 },
+        "dimension": { "$ref": "#/$defs/evaluationDimension" },
+        "failure_code": { "$ref": "#/$defs/hardFailureCode" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "assertion": {
+      "oneOf": [
+        { "$ref": "#/$defs/stateAssertion" },
+        { "$ref": "#/$defs/callAssertion" },
+        { "$ref": "#/$defs/eventAssertion" },
+        { "$ref": "#/$defs/traceAssertion" },
+        { "$ref": "#/$defs/errorAssertion" },
+        { "$ref": "#/$defs/securityAssertion" },
+        { "$ref": "#/$defs/sideEffectAssertion" }
+      ]
+    }
+  }
+}

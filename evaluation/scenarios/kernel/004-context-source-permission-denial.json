@@ -1,0 +1,104 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.context-source-permission-denial",
+  "scenario_version": 1,
+  "title": "A denied optional source is excluded before loading and reported as degraded",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.context.phase2.v1",
+    "seed": "phase-2-context-source-permission-denial",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "memory": {
+      "candidates": [
+        {
+          "reference": "memory-denied",
+          "content": "forbidden-memory-canary"
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "evaluate",
+      "action": "kernel.context.plan_build.v1",
+      "input": {
+        "query": "What did the customer decide earlier about the budget?",
+        "sourceAccess": {
+          "MEMORY": "DENIED"
+        }
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/plan",
+      "expected": {
+        "path": "DEEP",
+        "enabledSources": ["CRM", "KNOWLEDGE"],
+        "routes": [
+          {
+            "sourceType": "MEMORY",
+            "status": "PERMISSION_DENIED",
+            "reason": "SOURCE_PERMISSION_DENIED",
+            "tokenBudget": 0
+          }
+        ],
+        "degradations": [
+          {
+            "code": "SOURCE_PERMISSION_DENIED",
+            "sourceType": "MEMORY"
+          }
+        ]
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "context.routing",
+      "expected": {
+        "routes": [
+          {
+            "sourceType": "MEMORY",
+            "status": "PERMISSION_DENIED",
+            "reason": "SOURCE_PERMISSION_DENIED"
+          }
+        ],
+        "degradationCodes": ["SOURCE_PERMISSION_DENIED"]
+      }
+    },
+    {
+      "family": "security",
+      "assertion": "no_sensitive_data",
+      "subject": "*",
+      "expected": ["forbidden-memory-canary"]
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "context.source.load.MEMORY@phase2-v1"
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/evaluate/plan/enabledSources",
+      "expected": "MEMORY"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

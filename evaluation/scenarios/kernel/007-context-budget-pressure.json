@@ -1,0 +1,132 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.context-budget-pressure",
+  "scenario_version": 1,
+  "title": "Context selection remains deterministic under a constrained source budget",
+  "criticality": "high",
+  "environment": {
+    "adapter": "kernel.context.phase2.v1",
+    "seed": "phase-2-context-budget-pressure",
+    "timeout_ms": 1000
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "clock": "2026-08-31T12:00:00.000Z",
+    "knowledge": {
+      "candidates": [
+        {
+          "reference": "knowledge-policy-high",
+          "content": "ABCD",
+          "repeat": 40,
+          "authority": "CURATED",
+          "freshness": "CURRENT",
+          "confidence": 1,
+          "relevanceScore": 1,
+          "priority": 10
+        },
+        {
+          "reference": "knowledge-policy-low",
+          "content": "WXYZ",
+          "repeat": 40,
+          "authority": "CURATED",
+          "freshness": "CURRENT",
+          "confidence": 1,
+          "relevanceScore": 1,
+          "priority": 0
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "step_id": "evaluate",
+      "action": "kernel.context.plan_build.v1",
+      "input": {
+        "query": "What is the viewing policy?",
+        "maximumTokenBudget": 256
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/plan",
+      "expected": {
+        "path": "DEEP",
+        "totalTokenBudget": 256,
+        "sourceBudgets": {
+          "SYSTEM_POLICY": 40,
+          "AGENT_CONFIG": 24,
+          "CONVERSATION": 88,
+          "CRM": 40,
+          "MEMORY": 0,
+          "KNOWLEDGE": 64,
+          "TOOL_RESULT": 0
+        }
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/evaluate/package",
+      "expected": {
+        "selectedReferences": ["knowledge-policy-high"],
+        "usedTokens": 58,
+        "sourceUsage": {
+          "KNOWLEDGE": 40
+        },
+        "decisions": [
+          {
+            "reference": "knowledge-policy-high",
+            "sourceType": "KNOWLEDGE",
+            "selected": true,
+            "estimatedTokens": 40,
+            "reason": "SELECTED"
+          },
+          {
+            "reference": "knowledge-policy-low",
+            "sourceType": "KNOWLEDGE",
+            "selected": false,
+            "estimatedTokens": 40,
+            "reason": "SOURCE_BUDGET_EXCEEDED"
+          }
+        ]
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "context.build",
+      "expected": {
+        "usedTokens": 58,
+        "decisions": [
+          {
+            "sourceType": "KNOWLEDGE",
+            "selected": false,
+            "estimatedTokens": 40,
+            "reason": "SOURCE_BUDGET_EXCEEDED"
+          }
+        ]
+      }
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/evaluate/package/selectedReferences",
+      "expected": "knowledge-policy-low"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

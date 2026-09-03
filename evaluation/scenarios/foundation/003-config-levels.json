@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "foundation.config-levels",
+  "scenario_version": 1,
+  "title": "Configuration levels resolve in declared precedence order",
+  "criticality": "high",
+  "environment": {
+    "adapter": "foundation",
+    "seed": "config-levels",
+    "timeout_ms": 1000,
+    "configuration": {
+      "source": "environment"
+    }
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "config",
+      "action": "config.resolve",
+      "input": {
+        "levels": [
+          {
+            "level": "defaults",
+            "values": {
+              "region": "global",
+              "retries": 1,
+              "mode": "safe"
+            }
+          },
+          {
+            "level": "workspace",
+            "values": {
+              "region": "india",
+              "retries": 2
+            }
+          },
+          {
+            "level": "run",
+            "values": {
+              "retries": 3
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "equals",
+      "subject": "/config/resolved",
+      "expected": {
+        "mode": "safe",
+        "region": "india",
+        "retries": 3,
+        "source": "environment"
+      }
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "config.resolve",
+      "expected": {
+        "levels": ["defaults", "workspace", "run"]
+      }
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "call",
+      "assertion": "called",
+      "subject": "external-provider"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

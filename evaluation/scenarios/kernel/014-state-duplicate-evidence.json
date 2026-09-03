@@ -1,0 +1,76 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.state-duplicate-evidence",
+  "scenario_version": 1,
+  "title": "Repeated evidence is a duplicate rather than reinforcement",
+  "criticality": "critical",
+  "environment": {
+    "adapter": "kernel.state.phase3.v1",
+    "seed": "phase-3-state-duplicate-evidence",
+    "timeout_ms": 1000
+  },
+  "fixtures": {},
+  "steps": [
+    {
+      "step_id": "create",
+      "action": "kernel.state.extract_decide.v1",
+      "input": {
+        "text": "I prefer a home close to the metro.",
+        "evidenceReference": "same-message"
+      }
+    },
+    {
+      "step_id": "duplicate",
+      "action": "kernel.state.extract_decide.v1",
+      "input": {
+        "text": "I prefer a home close to the metro.",
+        "evidenceReference": "same-message"
+      }
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/duplicate/memoryDecisions",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "hasIndependentEvidence": false,
+        "decision": "DUPLICATE"
+      }
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/duplicate/activeMemory",
+      "expected": {
+        "semanticKey": "relationship.preference.transit",
+        "evidenceCount": 1,
+        "reinforcementCount": 0
+      }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "not_occurred",
+      "subject": "*"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*"
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/duplicate/memoryDecisions",
+      "expected": { "decision": "REINFORCED" }
+    },
+    {
+      "family": "side_effect",
+      "assertion": "occurred",
+      "subject": "*"
+    }
+  ]
+}

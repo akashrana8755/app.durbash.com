@@ -1,0 +1,53 @@
+{
+  "name": "durbash-kernel",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.23.0",
+  "engines": {
+    "node": ">=24 <27"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n kernel,harness -c cyan,magenta \"pnpm dev:kernel\" \"pnpm dev:harness\"",
+    "dev:kernel": "pnpm --filter @durbash/kernel dev",
+    "dev:harness": "pnpm --filter @durbash/harness dev",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "architecture:check": "depcruise --config dependency-cruiser.cjs apps/kernel/src packages --output-type err && node scripts/verify-architecture-checker.mjs",
+    "test": "pnpm -r --if-present test",
+    "test:unit": "pnpm -r --if-present test:unit",
+    "test:integration": "pnpm --filter @durbash/kernel test:integration",
+    "test:security": "pnpm --filter @durbash/kernel test:security",
+    "eval:smoke": "pnpm --filter @durbash/evaluation eval:smoke && pnpm --filter @durbash/kernel eval:smoke",
+    "eval:live:model": "pnpm --filter @durbash/kernel eval:live:model",
+    "eval:baseline:update": "pnpm --filter @durbash/kernel eval:baseline:update",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:down": "docker compose down",
+    "db:migrate": "pnpm --filter @durbash/kernel db:migrate",
+    "db:seed": "pnpm --filter @durbash/kernel db:seed",
+    "db:knowledge:index": "pnpm --filter @durbash/kernel db:knowledge:index",
+    "db:audit": "pnpm --filter @durbash/kernel db:audit",
+    "db:reset": "pnpm --filter @durbash/kernel db:reset",
+    "agent:model:publish": "pnpm --filter @durbash/kernel agent:model:publish",
+    "agent:model:restore-fake": "pnpm --filter @durbash/kernel agent:model:restore-fake",
+    "auth:token": "pnpm --filter @durbash/kernel auth:token",
+    "ci": "pnpm format:check && pnpm lint && pnpm architecture:check && pnpm typecheck && pnpm test && pnpm eval:smoke && pnpm build"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.4.0",
+    "@vitest/coverage-v8": "4.1.11",
+    "concurrently": "10.0.5",
+    "dependency-cruiser": "18.2.0",
+    "eslint": "10.0.2",
+    "prettier": "3.9.6",
+    "tsx": "4.23.13",
+    "tsup": "8.5.1",
+    "typescript": "6.0.2",
+    "typescript-eslint": "8.68.0",
+    "vitest": "4.1.11"
+  }
+}

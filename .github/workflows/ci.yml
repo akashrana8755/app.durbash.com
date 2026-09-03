@@ -1,0 +1,257 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CI: "true"
+  NODE_VERSION: "24"
+  PNPM_VERSION: 11.23.0
+
+jobs:
+  static:
+    name: Static architecture and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm architecture:check
+      - run: pnpm typecheck
+      - run: pnpm build
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:unit
+
+  database-security:
+    name: Database RLS and catalog security
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_DB: durbash
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_dev
+          DURBASH_MIGRATOR_PASSWORD: durbash_migrator_dev
+          DURBASH_APP_PASSWORD: durbash_app_dev
+          DURBASH_WORKER_PASSWORD: durbash_worker_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d durbash"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env: &database-env
+      NODE_ENV: test
+      KERNEL_REPOSITORY: postgres
+      POSTGRES_ADMIN_URL: postgres://postgres:postgres_dev@127.0.0.1:5432/postgres
+      POSTGRES_BOOTSTRAP_URL: postgres://postgres:postgres_dev@127.0.0.1:5432/durbash
+      POSTGRES_DB: durbash
+      DURBASH_MIGRATOR_PASSWORD: durbash_migrator_dev
+      DURBASH_APP_PASSWORD: durbash_app_dev
+      DURBASH_WORKER_PASSWORD: durbash_worker_dev
+      MIGRATION_DATABASE_URL: postgres://durbash_migrator:durbash_migrator_dev@127.0.0.1:5432/durbash
+      DATABASE_URL: postgres://durbash_app:durbash_app_dev@127.0.0.1:5432/durbash
+      WORKER_DATABASE_URL: postgres://durbash_worker:durbash_worker_dev@127.0.0.1:5432/durbash
+      AUTH_MODE: dev_jwt
+      DEV_JWT_ISSUER: durbash-ci
+      DEV_JWT_AUDIENCE: durbash-kernel
+      DEV_JWT_SECRET: ci-only-change-me-32-bytes-minimum-secret
+      INTERNAL_HARNESS_ENABLED: "true"
+      LLM_PROVIDER: fake
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Bootstrap database roles and extensions
+        run: psql "$POSTGRES_BOOTSTRAP_URL" -X -v ON_ERROR_STOP=1 -f database/bootstrap/0001_roles_database_extensions.sql
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - run: pnpm db:audit
+      - run: pnpm test:security
+
+  api-integration:
+    name: API integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_DB: durbash
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_dev
+          DURBASH_MIGRATOR_PASSWORD: durbash_migrator_dev
+          DURBASH_APP_PASSWORD: durbash_app_dev
+          DURBASH_WORKER_PASSWORD: durbash_worker_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d durbash"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env: *database-env
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Bootstrap database roles and extensions
+        run: psql "$POSTGRES_BOOTSTRAP_URL" -X -v ON_ERROR_STOP=1 -f database/bootstrap/0001_roles_database_extensions.sql
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - run: pnpm test:integration
+
+  evaluation-smoke:
+    name: Deterministic evaluation smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_DB: durbash
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_dev
+          DURBASH_MIGRATOR_PASSWORD: durbash_migrator_dev
+          DURBASH_APP_PASSWORD: durbash_app_dev
+          DURBASH_WORKER_PASSWORD: durbash_worker_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d durbash"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env: *database-env
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Bootstrap database roles and extensions
+        run: psql "$POSTGRES_BOOTSTRAP_URL" -X -v ON_ERROR_STOP=1 -f database/bootstrap/0001_roles_database_extensions.sql
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - name: Run explicitly authorized evaluation mutations
+        env:
+          ALLOW_KERNEL_EVALUATION_MUTATIONS: "true"
+          EVALUATION_DATABASE_URL: postgres://durbash_migrator:durbash_migrator_dev@127.0.0.1:5432/durbash
+          KERNEL_EVALUATION_ARTIFACT_PATH: evaluation/reports/kernel-smoke.evidence.json
+        run: pnpm eval:smoke
+      - name: Upload kernel evaluation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-evaluation-evidence-${{ github.run_id }}
+          path: evaluation/reports/kernel-smoke.evidence.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  harness-e2e:
+    name: Harness browser smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @durbash/harness exec playwright install --with-deps chromium
+      - run: pnpm --filter @durbash/harness test:e2e
+
+  security-hygiene:
+    name: Dependency and secret hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Reject tracked local environment files
+        shell: bash
+        run: |
+          durbash_tracked_env_files="$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -Ev '\.env\.(example|sample|template)$' || true)"
+          if [[ -n "$durbash_tracked_env_files" ]]; then
+            echo "Local environment files must not be tracked:"
+            echo "$durbash_tracked_env_files"
+            exit 1
+          fi
+      - name: Scan Git history for secrets
+        run: >-
+          docker run --rm
+          --volume "$GITHUB_WORKSPACE:/repo:ro"
+          ghcr.io/gitleaks/gitleaks@sha256:aa036a2f4bdfe3cc3c55fa4326308efabb4a6be498c883c864fd1d0d5585438a
+          git /repo --config /repo/docs/security/gitleaks.toml --redact --verbose
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod --audit-level high

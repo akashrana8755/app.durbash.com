@@ -22,6 +22,7 @@ import {
 } from "@durbash/shared";
 
 import type { IdentityAuthenticator } from "../auth/index.js";
+import type { SignedTwilioWebhookService } from "../channel/index.js";
 import type { KernelConfig } from "../config/index.js";
 import type { KnowledgeHttpService } from "../knowledge/index.js";
 import { createLogger } from "../observability/index.js";
@@ -42,6 +43,7 @@ import { attachRequestContext } from "./request-context.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerInternalRoutes } from "./routes/internal.js";
 import { registerKnowledgeV1Routes } from "./routes/knowledge.js";
+import { registerChannelWebhookRoutes } from "./routes/channel-webhooks.js";
 import { registerOperationalRoutes } from "./routes/operations.js";
 import {
   registerPhase1Routes,
@@ -63,6 +65,7 @@ export interface HttpDependencies {
   readonly executeFoundationProbe: ExecuteFoundationProbe;
   readonly phase1Service?: Phase1HttpService;
   readonly knowledgeService?: KnowledgeHttpService;
+  readonly channelWebhookService?: SignedTwilioWebhookService;
 }
 
 export async function createHttpServer(
@@ -183,6 +186,21 @@ export async function createHttpServer(
 
   installErrorHandler(app);
   registerHealthRoutes(app, dependencies);
+  if (dependencies.config.channel.provider === "twilio_sms") {
+    if (dependencies.channelWebhookService === undefined) {
+      throw new Error(
+        "The Twilio channel is enabled but its webhook service is absent",
+      );
+    }
+    registerChannelWebhookRoutes(app, {
+      service: dependencies.channelWebhookService,
+      bodyLimitBytes: Math.min(dependencies.config.http.bodyLimitBytes, 65_536),
+    });
+  } else if (dependencies.channelWebhookService !== undefined) {
+    throw new Error(
+      "A channel webhook service was supplied while the channel is disabled",
+    );
+  }
   registerInternalRoutes(app, {
     config: dependencies.config,
     authenticate,

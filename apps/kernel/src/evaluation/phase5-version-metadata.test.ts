@@ -100,10 +100,10 @@ describe("Phase 5 version metadata", () => {
       "postgresql:18.6 (Homebrew)+pgvector:0.8.6",
     );
     expect(metadata).toMatchObject({
-      kernel_build: "kernel-mvp-phase11+0123456789abcdef-dirty",
+      kernel_build: "kernel-mvp-phase12+0123456789abcdef-dirty",
       source_revision: "0123456789abcdef-dirty",
       database_engine_version: "postgresql:18.6 (Homebrew)+pgvector:0.8.6",
-      evaluation_fixture_version: "phase10-governed-ingestion-fixtures-v1",
+      evaluation_fixture_version: "phase12-twilio-sms-fixtures-v1",
       agent_prompt_version: "agent-config-v7",
       knowledge_pipeline_version: "phase9-hybrid-retrieval-v2",
       embedding_model_version: "durbash-local-hash-embedding-v1",

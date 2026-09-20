@@ -10,6 +10,7 @@ import type {
 import type {
   AutomationMode,
   Conversation,
+  ConversationChannel,
   ConversationExecutionState,
   ConversationMessage,
   ConversationOwnership,
@@ -18,6 +19,10 @@ import type {
 
 export interface CreateConversationInput {
   readonly conversationId: ConversationId;
+  readonly channel: ConversationChannel;
+  readonly channelBindingId: string | null;
+  readonly contactChannelAddressId: string | null;
+  readonly channelThreadKey: string | null;
   readonly contactId: ContactId;
   readonly agentId: AgentId;
   readonly ownership: ConversationOwnership;

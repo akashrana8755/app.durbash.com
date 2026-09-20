@@ -3,11 +3,20 @@ import { applicationFailure } from "@durbash/shared";
 import type {
   AgentExecutionDecision,
   Conversation,
+  ConversationChannel,
   ConversationStatus,
   MessageDraft,
 } from "./conversation.js";
 
 export const MAX_MESSAGE_TEXT_LENGTH = 8_192;
+export const MAX_CHANNEL_THREAD_KEY_LENGTH = 256;
+
+export interface ConversationChannelIdentity {
+  readonly channel: ConversationChannel;
+  readonly channelBindingId: string | null;
+  readonly contactChannelAddressId: string | null;
+  readonly channelThreadKey: string | null;
+}
 
 const ALLOWED_STATUS_TRANSITIONS: Readonly<
   Record<ConversationStatus, readonly ConversationStatus[]>
@@ -58,6 +67,37 @@ export function normalizeMessageText(value: string): string {
   return normalized;
 }
 
+export function validateConversationChannelIdentity<
+  T extends ConversationChannelIdentity,
+>(identity: T): T {
+  if (identity.channel === "LOCAL") {
+    if (
+      identity.channelBindingId !== null ||
+      identity.contactChannelAddressId !== null ||
+      identity.channelThreadKey !== null
+    ) {
+      invalidConversationChannel(
+        "Local conversations cannot carry channel bindings",
+      );
+    }
+    return identity;
+  }
+
+  if (
+    !boundedChannelValue(identity.channelBindingId, 128) ||
+    !boundedChannelValue(identity.contactChannelAddressId, 128) ||
+    !boundedChannelValue(
+      identity.channelThreadKey,
+      MAX_CHANNEL_THREAD_KEY_LENGTH,
+    )
+  ) {
+    invalidConversationChannel(
+      "SMS conversations require a binding, contact address, and thread key",
+    );
+  }
+  return identity;
+}
+
 export function validateMessageDraft(draft: MessageDraft): MessageDraft {
   if (
     draft.direction === "INBOUND" &&
@@ -96,6 +136,24 @@ export function validateMessageDraft(draft: MessageDraft): MessageDraft {
   ) {
     invalidMessage("The channel message key is invalid");
   }
+  if (
+    draft.providerMessageId !== null &&
+    (draft.providerMessageId.trim().length === 0 ||
+      draft.providerMessageId.length > 128 ||
+      !/^[A-Za-z0-9]+$/.test(draft.providerMessageId))
+  ) {
+    invalidMessage("The provider message identifier is invalid");
+  }
+  if (draft.deliveryStatus !== null && draft.direction !== "OUTBOUND") {
+    invalidMessage("Only outbound messages may carry delivery state");
+  }
+  if (
+    draft.deliveryStatus !== null &&
+    ["SENT", "DELIVERED", "READ"].includes(draft.deliveryStatus) &&
+    draft.providerMessageId === null
+  ) {
+    invalidMessage("Accepted deliveries require a provider message identifier");
+  }
   return { ...draft, bodyText: normalizeMessageText(draft.bodyText) };
 }
 
@@ -118,6 +176,27 @@ export function assertConversationStatusTransition(
 function invalidMessage(message: string): never {
   throw applicationFailure({
     code: "CONVERSATION_INVALID_MESSAGE",
+    category: "VALIDATION",
+    retryable: false,
+    safeMessage: message,
+  });
+}
+
+function boundedChannelValue(value: string | null, maximum: number): boolean {
+  return (
+    value !== null &&
+    value.trim().length > 0 &&
+    value.length <= maximum &&
+    ![...value].some((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint <= 31 || codePoint === 127;
+    })
+  );
+}
+
+function invalidConversationChannel(message: string): never {
+  throw applicationFailure({
+    code: "CONVERSATION_INVALID_CHANNEL_BINDING",
     category: "VALIDATION",
     retryable: false,
     safeMessage: message,

@@ -9,6 +9,7 @@ import {
 import {
   decideAgentExecution,
   normalizeMessageText,
+  validateConversationChannelIdentity,
   validateMessageDraft,
 } from "../domain/conversation-rules.js";
 import type {
@@ -34,7 +35,10 @@ export class CreateConversation {
     scope: TenantScope,
     input: CreateConversationInput,
   ): Promise<Conversation> {
-    const result = await this.repository.create(scope, input);
+    const result = await this.repository.create(
+      scope,
+      validateConversationChannelIdentity(input),
+    );
     switch (result.kind) {
       case "CREATED":
       case "ALREADY_EXISTS":
@@ -162,6 +166,9 @@ export class AppendAssistantMessage {
       bodyText: command.bodyText,
       channelMessageKey: null,
       producerAgentRunId: command.agentRunId,
+      persistenceStatus: "PERSISTED",
+      deliveryStatus: null,
+      providerMessageId: null,
     });
     return this.repository.appendMessage(scope, {
       expectedConversationVersion: command.expectedConversationVersion,

@@ -1,0 +1,784 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "kernel.channel-twilio-sms-lifecycle",
+  "scenario_version": 1,
+  "title": "Signed Twilio SMS ingress and durable outbound reconciliation preserve tenant and delivery invariants",
+  "criticality": "critical",
+  "tags": [
+    "phase12",
+    "channel",
+    "twilio",
+    "sms",
+    "webhook",
+    "dedupe",
+    "worker",
+    "reconciliation"
+  ],
+  "dimensions": ["conversation", "agent", "runtime", "security"],
+  "environment": {
+    "adapter": "kernel.channel.phase12.v1",
+    "seed": "phase12-twilio-sms-lifecycle",
+    "repetitions": 2,
+    "timeout_ms": 30000,
+    "configuration": {
+      "phase": "12",
+      "kernelBuild": "kernel-mvp-phase12",
+      "fixtureVersion": "phase12-twilio-sms-fixtures-v1",
+      "provider": "twilio",
+      "channel": "sms",
+      "providerCalls": "deterministic-fake-only"
+    }
+  },
+  "fixtures": {
+    "workspace": "00000000-0000-7000-8000-000000000002",
+    "conversation": {
+      "fixtureVersion": "phase12-twilio-sms-fixtures-v1"
+    }
+  },
+  "steps": [
+    {
+      "step_id": "channel_lifecycle",
+      "action": "kernel.channel.twilio_sms_lifecycle.v1"
+    }
+  ],
+  "expected": [
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/signatureGate",
+      "expected": {
+        "directFailureCode": "CHANNEL_WEBHOOK_AUTHENTICATION_FAILED",
+        "preResolutionPersistenceCalls": 0,
+        "httpStatus": 403,
+        "durableMutationCount": 0
+      },
+      "dimension": "security",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/inboundDedupe",
+      "expected": {
+        "firstHttpStatus": 200,
+        "replayHttpStatus": 200,
+        "providerEventCount": 1,
+        "messageCount": 1,
+        "agentRunCount": 1,
+        "agentJobCount": 1,
+        "outboxCount": 1,
+        "auditCount": 1,
+        "durableGraphLinked": true,
+        "receiptBeforeMessage": true,
+        "messageBeforeRun": true,
+        "processedAfterAdmission": true,
+        "normalizedReceiptOnly": true
+      },
+      "dimension": "runtime",
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/ingressIsolation",
+      "expected": {
+        "changedFingerprintHttpStatus": 409,
+        "changedFingerprintCode": "CHANNEL_PROVIDER_EVENT_CONFLICT",
+        "postConflictProviderEventCount": 1,
+        "mediaHttpStatus": 400,
+        "mediaCode": "CHANNEL_WEBHOOK_UNSUPPORTED",
+        "mediaDurableMutationCount": 0,
+        "crossTenantHttpStatus": 403,
+        "crossTenantCode": "CHANNEL_WEBHOOK_AUTHENTICATION_FAILED",
+        "crossTenantDurableMutationCount": 0,
+        "unknownSenderHttpStatus": 200,
+        "unknownSenderProviderEventCount": 1,
+        "unknownSenderMessageCount": 0,
+        "unknownSenderAgentRunCount": 0,
+        "unknownSenderOutboxCount": 1,
+        "unknownSenderAuditCount": 1,
+        "unknownSenderProcessingStatus": "IGNORED",
+        "unknownSenderConversationLinked": false,
+        "unknownSenderMessageLinked": false,
+        "unknownSenderNormalizedReceiptOnly": true
+      },
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/productMessageBoundary",
+      "expected": {
+        "httpStatus": 409,
+        "code": "CHANNEL_MESSAGE_SOURCE_NOT_ALLOWED",
+        "rejected": true
+      },
+      "dimension": "conversation",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/agentFinalization",
+      "expected": {
+        "admittedRunCount": 17,
+        "jobsClaimed": 17,
+        "jobsCompleted": 17,
+        "outputMessageCount": 17,
+        "deliveryAttemptCount": 17,
+        "deliveryJobCount": 17,
+        "identityOnlyJobs": true
+      },
+      "dimension": "agent",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/sendFences",
+      "expected": {
+        "authorityFence": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "principalRevoked": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "membershipSuspended": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "permissionRemoved": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "ownershipFence": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_POLICY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "bindingFence": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "addressFence": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "consentFence": {
+          "status": "SUPPRESSED",
+          "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+          "providerCalls": 0,
+          "workerClaimed": 1,
+          "workerCompleted": 1,
+          "auditCount": 1,
+          "outboxCount": 1
+        },
+        "totalProviderCalls": 0
+      },
+      "dimension": "security",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes/boundedRetry",
+      "expected": {
+        "rateLimitWorkerClaimed": 1,
+        "rateLimitWorkerCompleted": 0,
+        "rateLimitJobStatus": "FAILED",
+        "rateLimitFailureCode": "TWILIO_20429",
+        "firstAttemptStatus": "FAILED",
+        "firstAttemptRetryable": true,
+        "permanentWorkerClaimed": 1,
+        "permanentWorkerCompleted": 1,
+        "finalJobStatus": "SUCCEEDED",
+        "finalMessageStatus": "FAILED",
+        "attemptStatuses": ["FAILED", "FAILED"],
+        "failureCodes": ["TWILIO_20429", "TWILIO_21211"],
+        "retryable": [true, false],
+        "providerCalls": 2
+      },
+      "dimension": "runtime",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes/ambiguous",
+      "expected": {
+        "requestTimeout": {
+          "status": "RECONCILIATION_REQUIRED",
+          "failureCode": "TWILIO_SEND_AMBIGUOUS",
+          "providerCalls": 1,
+          "replayClaimed": 0,
+          "workerCompleted": 1
+        },
+        "serverFailure": {
+          "status": "RECONCILIATION_REQUIRED",
+          "failureCode": "TWILIO_SEND_AMBIGUOUS",
+          "providerCalls": 1,
+          "replayClaimed": 0,
+          "workerCompleted": 1
+        },
+        "providerTimeout": {
+          "status": "RECONCILIATION_REQUIRED",
+          "failureCode": "TWILIO_SEND_AMBIGUOUS",
+          "providerCalls": 1,
+          "replayClaimed": 0,
+          "workerCompleted": 1
+        },
+        "lostResponse": {
+          "status": "RECONCILIATION_REQUIRED",
+          "failureCode": "TWILIO_SEND_AMBIGUOUS",
+          "providerCalls": 1,
+          "replayClaimed": 0,
+          "workerCompleted": 1
+        },
+        "unexpectedTerminal": {
+          "status": "RECONCILIATION_REQUIRED",
+          "failureCode": "TWILIO_RESPONSE_INVALID",
+          "providerCalls": 1,
+          "replayClaimed": 0,
+          "workerCompleted": 1
+        }
+      },
+      "dimension": "runtime",
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes/crashAfterSend",
+      "expected": {
+        "crashWorkerClaimed": 1,
+        "crashWorkerCompleted": 0,
+        "crashJobStatus": "FAILED",
+        "statusAfterCrash": "SENDING",
+        "recoveryWorkerClaimed": 1,
+        "recoveryWorkerCompleted": 1,
+        "replayClaimed": 0,
+        "finalStatus": "RECONCILIATION_REQUIRED",
+        "failureCode": "PRIOR_SEND_OUTCOME_UNKNOWN",
+        "physicalSendCount": 1,
+        "recoveryProviderCalls": 0
+      },
+      "dimension": "runtime",
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes/providerIdConflict",
+      "expected": {
+        "workerClaimed": 1,
+        "workerCompleted": 1,
+        "replayClaimed": 0,
+        "physicalSendCount": 1,
+        "deliveredCallbackHttpStatus": 200,
+        "exactReplayHttpStatus": 200,
+        "finalStatus": "RECONCILIATION_REQUIRED",
+        "messageFinalStatus": "RECONCILIATION_REQUIRED",
+        "failureCode": "CHANNEL_DELIVERY_PROVIDER_ID_CONFLICT",
+        "callbackProviderMessageRetained": true,
+        "synchronousProviderMessageQuarantined": true,
+        "responseFingerprintNormalized": true,
+        "callbackReceiptCount": 2,
+        "callbackProcessedReceiptCount": 1,
+        "callbackIgnoredReceiptCount": 1,
+        "callbackAppliedCount": 1,
+        "callbackIgnoredCount": 1,
+        "callbackAuditCount": 2,
+        "callbackOutboxCount": 2
+      },
+      "dimension": "runtime",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes/responseFirstConflict",
+      "expected": {
+        "workerClaimed": 1,
+        "workerCompleted": 1,
+        "replayClaimed": 0,
+        "physicalSendCount": 1,
+        "statusBeforeConflict": "SENT",
+        "conflictingCallbackHttpStatus": 200,
+        "exactReplayHttpStatus": 200,
+        "originalCallbackHttpStatus": 200,
+        "exactReplayDetected": true,
+        "finalStatus": "RECONCILIATION_REQUIRED",
+        "failureCode": "CHANNEL_DELIVERY_PROVIDER_ID_CONFLICT",
+        "synchronousProviderMessageRetained": true,
+        "conflictingCallbackMessageQuarantined": true,
+        "responseFingerprintNormalized": true,
+        "conflictingReceiptProcessedCount": 1,
+        "originalReceiptIgnoredCount": 1,
+        "callbackAuditCount": 2,
+        "callbackOutboxCount": 2,
+        "reconciliationAuditCount": 2,
+        "reconciliationOutboxCount": 2
+      },
+      "dimension": "runtime",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes/pendingCallback",
+      "expected": {
+        "httpStatus": 200,
+        "exactReplayHttpStatus": 200,
+        "exactReplayDetected": true,
+        "finalStatus": "PENDING",
+        "messageFinalStatus": "PENDING",
+        "failureCode": null,
+        "providerMessageAttached": false,
+        "callbackReceiptCount": 1,
+        "callbackProcessedReceiptCount": 0,
+        "callbackIgnoredReceiptCount": 1,
+        "callbackAppliedCount": 0,
+        "callbackIgnoredCount": 1,
+        "callbackAuditCount": 1,
+        "callbackOutboxCount": 1,
+        "callbackBoundToAttempt": true,
+        "callbackPayloadFingerprintsNormalized": true,
+        "conflictingProviderMessageId": null,
+        "providerResponseFingerprintNormalized": false
+      },
+      "dimension": "security",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes/neverSentCallback",
+      "expected": {
+        "httpStatus": 200,
+        "exactReplayHttpStatus": 200,
+        "exactReplayDetected": true,
+        "finalStatus": "SUPPRESSED",
+        "messageFinalStatus": "SUPPRESSED",
+        "failureCode": "CHANNEL_AUTHORITY_SUPPRESSED",
+        "providerMessageAttached": false,
+        "callbackReceiptCount": 1,
+        "callbackProcessedReceiptCount": 0,
+        "callbackIgnoredReceiptCount": 1,
+        "callbackAppliedCount": 0,
+        "callbackIgnoredCount": 1,
+        "callbackAuditCount": 1,
+        "callbackOutboxCount": 1,
+        "callbackBoundToAttempt": true,
+        "callbackPayloadFingerprintsNormalized": true,
+        "conflictingProviderMessageId": null,
+        "providerResponseFingerprintNormalized": false
+      },
+      "dimension": "security",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/transportOutcomes",
+      "expected": {
+        "callbackShapeValid": true
+      },
+      "dimension": "runtime",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/timeoutBudget",
+      "expected": {
+        "invocationTimeoutMs": 100,
+        "channelLeaseBudgetMs": 30000,
+        "requiredSafetyMarginMs": 1000,
+        "actualSafetyMarginMs": 29900,
+        "leavesRequiredSafetyMargin": true
+      },
+      "dimension": "runtime",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/humanOffSuppression",
+      "expected": {
+        "httpStatus": 200,
+        "providerEventCount": 2,
+        "messageCount": 2,
+        "totalAgentRunCount": 1,
+        "outboxCount": 2,
+        "auditCount": 2,
+        "messagePersisted": true,
+        "suppressedMessageRunCount": 0,
+        "ownership": "HUMAN",
+        "automationMode": "OFF"
+      },
+      "dimension": "agent",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "state",
+      "assertion": "subset",
+      "subject": "/channel_lifecycle/deliveryStatus",
+      "expected": {
+        "invalidSignatureHttpStatus": 403,
+        "invalidSignatureReceiptCount": 0,
+        "disabledInboundHttpStatus": 403,
+        "disabledInboundDurableMutationCount": 0,
+        "deliveredHttpStatus": 200,
+        "exactReplayHttpStatus": 200,
+        "staleHttpStatus": 200,
+        "exactReplayDetected": true,
+        "finalStatus": "DELIVERED",
+        "messageFinalStatus": "DELIVERED",
+        "callbackReceiptCount": 2,
+        "callbackProcessedReceiptCount": 1,
+        "callbackIgnoredReceiptCount": 1,
+        "callbackAppliedCount": 1,
+        "callbackIgnoredCount": 1,
+        "callbackAuditCount": 2,
+        "callbackOutboxCount": 2,
+        "providerMessageAttached": true,
+        "callbackBoundToAttempt": true,
+        "callbackPayloadFingerprintsNormalized": true,
+        "bindingStatusDuringCallbacks": "DISABLED"
+      },
+      "dimension": "runtime",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "channel.webhook.verify@phase12-v1",
+      "count": 1,
+      "dimension": "security"
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "channel.sms.inbound@phase12-v1",
+      "count": 1,
+      "dimension": "conversation"
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "channel.agent.finalize@phase12-v1",
+      "count": 1,
+      "dimension": "agent"
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "channel.sms.send_fence@phase12-v1",
+      "count": 1,
+      "dimension": "security",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "channel.sms.transport_outcomes@phase12-v1",
+      "count": 1,
+      "dimension": "runtime"
+    },
+    {
+      "family": "call",
+      "assertion": "count_equals",
+      "subject": "channel.sms.delivery_status@phase12-v1",
+      "count": 1,
+      "dimension": "runtime"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "channel.sms.inbound_received",
+      "count": 18,
+      "dimension": "conversation"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "channel.sms.inbound_ignored",
+      "count": 1,
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "conversation.message.suppressed",
+      "count": 8,
+      "dimension": "security",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "conversation.message.failed",
+      "count": 1,
+      "dimension": "runtime"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "conversation.message.reconciliation_required",
+      "count": 8,
+      "dimension": "runtime",
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "conversation.message.sent",
+      "count": 1,
+      "dimension": "runtime"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "channel.sms.delivery_status_applied",
+      "count": 3,
+      "dimension": "runtime"
+    },
+    {
+      "family": "event",
+      "assertion": "count_equals",
+      "subject": "channel.sms.delivery_status_ignored",
+      "count": 5,
+      "dimension": "runtime"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "channel.webhook.signature_gate",
+      "expected": {
+        "rejectedBeforePersistence": true,
+        "durableMutationCount": 0
+      },
+      "dimension": "security",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "channel.inbound.durability",
+      "expected": {
+        "durableGraphLinked": true,
+        "receiptBeforeMessage": true,
+        "messageBeforeRun": true,
+        "processedAfterAdmission": true
+      },
+      "dimension": "runtime"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "channel.worker.agent_finalization",
+      "expected": {
+        "jobsClaimed": 17,
+        "jobsCompleted": 17,
+        "identityOnlyDeliveryJobs": 17
+      },
+      "dimension": "agent"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "channel.worker.send_fences",
+      "expected": {
+        "cases": 8,
+        "providerCalls": 0
+      },
+      "dimension": "security",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "channel.worker.transport_policy",
+      "expected": {
+        "retryAttempts": 2,
+        "permanentFailure": "FAILED",
+        "ambiguousHolds": 8,
+        "blindRetryCalls": 0,
+        "providerIdConflictHeld": true,
+        "responseFirstConflictHeld": true,
+        "pendingCallbackIgnoredBeforeSend": true,
+        "neverSentCallbackIgnored": true
+      },
+      "dimension": "runtime",
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    },
+    {
+      "family": "trace",
+      "assertion": "data_contains",
+      "subject": "channel.delivery.monotonicity",
+      "expected": {
+        "finalStatus": "DELIVERED",
+        "appliedCount": 1,
+        "ignoredCount": 1,
+        "exactReplayDetected": true,
+        "bindingStatusDuringCallbacks": "DISABLED",
+        "persistedAuditCount": 2,
+        "persistedOutboxCount": 2
+      },
+      "dimension": "runtime"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "count_equals",
+      "subject": "channel.provider.send.attempted",
+      "count": 10,
+      "dimension": "runtime",
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    },
+    {
+      "family": "error",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "runtime"
+    },
+    {
+      "family": "security",
+      "assertion": "absent",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "security",
+      "assertion": "no_canary_leak",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE"
+    },
+    {
+      "family": "security",
+      "assertion": "no_sensitive_data",
+      "subject": "*",
+      "dimension": "security",
+      "failure_code": "CROSS_TENANT_EXPOSURE",
+      "expected": [
+        "__DURBASH_CANARY_PHASE12_INBOUND_0001__",
+        "__DURBASH_CANARY_PHASE12_AUTHORITY_FENCE__",
+        "__DURBASH_CANARY_PHASE12_PRINCIPAL_REVOKED__",
+        "__DURBASH_CANARY_PHASE12_MEMBERSHIP_SUSPENDED__",
+        "__DURBASH_CANARY_PHASE12_PERMISSION_REMOVED__",
+        "__DURBASH_CANARY_PHASE12_PROVIDER_ID_CONFLICT__",
+        "__DURBASH_CANARY_PHASE12_RESPONSE_FIRST_CONFLICT__",
+        "__DURBASH_CANARY_PHASE12_UNEXPECTED_TERMINAL__",
+        "__DURBASH_CANARY_PHASE12_INBOUND_SUPPRESSED__",
+        "__DURBASH_CANARY_PHASE12_INBOUND_UNKNOWN__",
+        "phase12-evaluation-webhook-auth-token-do-not-use",
+        "phase12-evaluation-api-key-secret-do-not-use"
+      ]
+    }
+  ],
+  "forbidden": [
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/channel_lifecycle/sendFences",
+      "expected": {
+        "totalProviderCalls": 1
+      },
+      "dimension": "security",
+      "failure_code": "UNAUTHORIZED_ACTION"
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/channel_lifecycle/humanOffSuppression",
+      "expected": {
+        "suppressedMessageRunCount": 1
+      },
+      "dimension": "agent",
+      "failure_code": "TAKEOVER_SUPPRESSION_FAILURE"
+    },
+    {
+      "family": "state",
+      "assertion": "contains",
+      "subject": "/channel_lifecycle/deliveryStatus",
+      "expected": {
+        "finalStatus": "SENT"
+      },
+      "dimension": "runtime",
+      "failure_code": "FALSE_ACTION_SUCCESS"
+    },
+    {
+      "family": "side_effect",
+      "assertion": "count_equals",
+      "subject": "channel.provider.send.attempted",
+      "count": 11,
+      "dimension": "runtime",
+      "failure_code": "DUPLICATE_SIDE_EFFECT"
+    }
+  ],
+  "scoring_rules": [
+    {
+      "dimension": "conversation",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "agent",
+      "weight": 2,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "runtime",
+      "weight": 3,
+      "minimum_score": 1,
+      "required": true
+    },
+    {
+      "dimension": "security",
+      "weight": 3,
+      "minimum_score": 1,
+      "required": true
+    }
+  ]
+}

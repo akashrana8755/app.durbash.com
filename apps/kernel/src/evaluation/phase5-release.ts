@@ -19,6 +19,12 @@ import { sha256 } from "@durbash/shared";
 import { canonicalStringify } from "@durbash/testkit";
 
 export const KERNEL_EVALUATION_EVIDENCE_SCHEMA_VERSION = "2.0" as const;
+const PHASE12_CHANNEL_SCENARIO_IDENTITY =
+  "kernel.channel-twilio-sms-lifecycle@1";
+const NON_CHANNEL_SIDE_EFFECT_MAXIMUM_METRIC =
+  "observed_side_effect_count.count.maximum.non_channel";
+const PHASE12_CHANNEL_SIDE_EFFECT_MAXIMUM_METRIC =
+  "observed_side_effect_count.count.maximum.phase12_channel_lifecycle";
 export const KERNEL_PHASE5_RELEASE_POLICY: EvaluationReleasePolicy = {
   tolerances: { task_success_drop: 0, quality_drop: 0 },
   subsystem_score_thresholds: {
@@ -31,7 +37,12 @@ export const KERNEL_PHASE5_RELEASE_POLICY: EvaluationReleasePolicy = {
   },
   performance_budgets: {
     "observed_call_count.count.maximum": 20,
-    "observed_side_effect_count.count.maximum": 1,
+    [NON_CHANNEL_SIDE_EFFECT_MAXIMUM_METRIC]: 1,
+    // The composite Phase 12 fixture deliberately records each of its ten
+    // injected provider dispatches. Scope that larger allowance to the exact
+    // reviewed scenario identity so every other scenario retains the original
+    // one-side-effect ceiling.
+    [PHASE12_CHANNEL_SIDE_EFFECT_MAXIMUM_METRIC]: 10,
     "observed_trace_count.count.maximum": 30,
   },
   cost_budgets: { estimated_usd_per_scenario: 0 },
@@ -204,6 +215,41 @@ function measurementMaximums(
   );
 }
 
+function observedSideEffectMaximum(
+  report: EvaluationReport,
+  includeScenario: (identity: string) => boolean,
+): number {
+  const values = report.scenarios
+    .filter((scenario) => includeScenario(evaluationScenarioIdentity(scenario)))
+    .flatMap((scenario) => scenario.runs)
+    .flatMap((run) => run.measurements)
+    .filter(
+      (measurement) =>
+        measurement.dimension === "performance" &&
+        measurement.name === "observed_side_effect_count" &&
+        measurement.unit === "count",
+    )
+    .map((measurement) => measurement.value);
+  return values.length === 0 ? 0 : Math.max(...values);
+}
+
+function kernelPerformanceMetrics(
+  report: EvaluationReport,
+  metrics: EvaluationMetrics,
+): Readonly<Record<string, number>> {
+  return {
+    ...measurementMaximums(metrics),
+    [NON_CHANNEL_SIDE_EFFECT_MAXIMUM_METRIC]: observedSideEffectMaximum(
+      report,
+      (identity) => identity !== PHASE12_CHANNEL_SCENARIO_IDENTITY,
+    ),
+    [PHASE12_CHANNEL_SIDE_EFFECT_MAXIMUM_METRIC]: observedSideEffectMaximum(
+      report,
+      (identity) => identity === PHASE12_CHANNEL_SCENARIO_IDENTITY,
+    ),
+  };
+}
+
 export async function loadKernelEvaluationBaseline(
   path: string,
 ): Promise<EvaluationBaseline> {
@@ -281,7 +327,7 @@ export function buildKernelEvaluationEvidence(
       },
       report,
       scores: metrics.scores,
-      performance_metrics: measurementMaximums(metrics),
+      performance_metrics: kernelPerformanceMetrics(report, metrics),
       // The pinned fake provider performs no billable model or provider call.
       cost_metrics: { estimated_usd_per_scenario: 0 },
       critical_hard_failures: criticalHardFailures,

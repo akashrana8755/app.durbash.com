@@ -67,6 +67,31 @@ const openAiCredentialEnvironmentNames = [
 
 const apiUnusedCredentialNames = openAiCredentialEnvironmentNames;
 
+const twilioCredentialEnvironmentNames = [
+  "TWILIO_WEBHOOK_AUTH_TOKEN",
+  "TWILIO_API_KEY_SID",
+  "TWILIO_API_KEY_SECRET",
+  "TWILIO_SERVICE_PRINCIPAL_ID",
+] as const;
+
+// These conventional aliases could silently grant broader Twilio authority to
+// a helper library. Phase 12 accepts only the explicitly partitioned names.
+const forbiddenTwilioCredentialEnvironmentNames = [
+  "TWILIO_AUTH_TOKEN",
+  "TWILIO_API_KEY",
+  "TWILIO_API_SECRET",
+] as const;
+
+const twilioApiUnusedCredentialNames = [
+  "TWILIO_API_KEY_SID",
+  "TWILIO_API_KEY_SECRET",
+  "TWILIO_SERVICE_PRINCIPAL_ID",
+] as const;
+
+const twilioWorkerUnusedCredentialNames = [
+  "TWILIO_WEBHOOK_AUTH_TOKEN",
+] as const;
+
 const localCursorSecret = "local-only-cursor-signing-secret-change-me";
 
 function findRepositoryRoot(): string {
@@ -118,6 +143,18 @@ function requiredOpaqueIdentifier(
     );
   }
   return value;
+}
+
+function requiredUuidIdentifier(env: NodeJS.ProcessEnv, name: string): string {
+  const value = required(env, name);
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(
+      value,
+    )
+  ) {
+    throw configFailure(`${name} must be a UUID`);
+  }
+  return value.toLowerCase();
 }
 
 function integer(
@@ -195,6 +232,48 @@ function requireHttpsUrl(value: string, name: string): string {
     throw configFailure(
       `${name} must not contain credentials, a query, or a fragment`,
     );
+  }
+  return value;
+}
+
+function requireCanonicalHttpsBaseUrl(value: string, name: string): string {
+  if (value !== value.trim()) {
+    throw configFailure(`${name} must not contain surrounding whitespace`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw configFailure(`${name} must be a valid HTTPS URL`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw configFailure(`${name} must use the https scheme`);
+  }
+  if (
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    value.includes("?") ||
+    value.includes("#")
+  ) {
+    throw configFailure(
+      `${name} must not contain credentials, a query, or a fragment`,
+    );
+  }
+
+  parsed.pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+  const canonical = parsed.toString();
+  return canonical.endsWith("/") ? canonical.slice(0, -1) : canonical;
+}
+
+function requiredTwilioSid(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  prefix: "AC" | "SK",
+): string {
+  const value = required(env, name);
+  const pattern = new RegExp(`^${prefix}[0-9A-Fa-f]{32}$`, "u");
+  if (!pattern.test(value)) {
+    throw configFailure(`${name} must be ${prefix} followed by 32 hex digits`);
   }
   return value;
 }
@@ -367,6 +446,57 @@ function llmConfig(env: NodeJS.ProcessEnv, processMode: string): object {
   };
 }
 
+function channelConfig(env: NodeJS.ProcessEnv, processMode: string): object {
+  const provider = env["CHANNEL_PROVIDER"] ?? "disabled";
+  if (provider === "disabled") return { provider };
+  if (provider !== "twilio_sms") return { provider };
+
+  if (processMode === "all") {
+    throw configFailure(
+      "CHANNEL_PROVIDER=twilio_sms requires isolated api and worker process modes",
+    );
+  }
+  if (!boolean(env, "ALLOW_LIVE_CHANNEL", false)) {
+    throw configFailure(
+      "ALLOW_LIVE_CHANNEL=true is required when CHANNEL_PROVIDER=twilio_sms",
+    );
+  }
+  if (!boolean(env, "TWILIO_DATA_EGRESS_ACKNOWLEDGED", false)) {
+    throw configFailure(
+      "TWILIO_DATA_EGRESS_ACKNOWLEDGED=true is required when CHANNEL_PROVIDER=twilio_sms",
+    );
+  }
+
+  return {
+    provider,
+    accountSid: requiredTwilioSid(env, "TWILIO_ACCOUNT_SID", "AC"),
+    webhookBaseUrl: requireCanonicalHttpsBaseUrl(
+      required(env, "TWILIO_WEBHOOK_BASE_URL"),
+      "TWILIO_WEBHOOK_BASE_URL",
+    ),
+    webhookAuthToken:
+      processMode === "api"
+        ? requiredOpaqueIdentifier(env, "TWILIO_WEBHOOK_AUTH_TOKEN", 16, 4096)
+        : null,
+    apiKeySid:
+      processMode === "worker"
+        ? requiredTwilioSid(env, "TWILIO_API_KEY_SID", "SK")
+        : null,
+    apiKeySecret:
+      processMode === "worker"
+        ? requiredOpaqueIdentifier(env, "TWILIO_API_KEY_SECRET", 16, 4096)
+        : null,
+    servicePrincipalId:
+      processMode === "worker"
+        ? requiredUuidIdentifier(env, "TWILIO_SERVICE_PRINCIPAL_ID")
+        : null,
+    dataEgressAcknowledged: true,
+    invocationTimeoutMs: integer(env, "TWILIO_INVOCATION_TIMEOUT_MS", 5000),
+    maxResponseBytes: integer(env, "TWILIO_MAX_RESPONSE_BYTES", 65_536),
+    maxOutboundAttempts: integer(env, "TWILIO_MAX_OUTBOUND_ATTEMPTS", 3),
+  };
+}
+
 function deepFreeze<T>(value: T): T {
   if (typeof value !== "object" || value === null || Object.isFrozen(value)) {
     return value;
@@ -460,6 +590,7 @@ export function loadConfig(env?: NodeJS.ProcessEnv): KernelConfig {
       consumerName: env["OUTBOX_CONSUMER_NAME"] ?? "durbash-kernel-local",
       handlerVersion: integer(env, "OUTBOX_HANDLER_VERSION", 1),
     },
+    channel: channelConfig(env, processMode),
     llm: llmConfig(env, processMode),
     logging: {
       level: logLevel,
@@ -521,6 +652,28 @@ export function loadConfig(env?: NodeJS.ProcessEnv): KernelConfig {
   ) {
     throw configFailure(
       "LLM_RETRY_BACKOFF_MS plus the lease safety margin must leave at least 100ms inside JOB_LEASE_MS",
+    );
+  }
+  if (
+    checked.channel.provider === "twilio_sms" &&
+    checked.channel.invocationTimeoutMs + 1_000 >
+      Math.min(checked.worker.leaseMs, 30_000)
+  ) {
+    throw configFailure(
+      "TWILIO_INVOCATION_TIMEOUT_MS must leave at least 1000ms inside the channel-delivery job lease",
+    );
+  }
+  if (
+    checked.channel.provider === "twilio_sms" &&
+    checked.channel.maxOutboundAttempts > checked.worker.maxAttempts
+  ) {
+    throw configFailure(
+      "TWILIO_MAX_OUTBOUND_ATTEMPTS cannot exceed JOB_MAX_ATTEMPTS",
+    );
+  }
+  if (checked.channel.provider === "twilio_sms" && !checked.phase1Enabled) {
+    throw configFailure(
+      "CHANNEL_PROVIDER=twilio_sms requires PHASE1_ENABLED=true",
     );
   }
   if (checked.llm.maxFinalResponseBytes > checked.llm.maxResponseBytes) {
@@ -603,9 +756,16 @@ function loadRuntimeEnvironment(
   for (const name of forbiddenRuntimeEnvironmentNames) {
     remove(name);
   }
+  for (const name of forbiddenTwilioCredentialEnvironmentNames) {
+    remove(name);
+  }
   const processMode = env["KERNEL_PROCESS_MODE"] ?? "all";
   if ((env["LLM_PROVIDER"] ?? "fake") === "fake") {
     for (const name of openAiCredentialEnvironmentNames) remove(name);
+  }
+  if ((env["CHANNEL_PROVIDER"] ?? "disabled") !== "twilio_sms") {
+    for (const name of twilioCredentialEnvironmentNames) remove(name);
+    remove("TWILIO_ACCOUNT_SID");
   }
 
   if (processMode !== "worker" && env["AUTH_MODE"] === "oidc") {
@@ -613,11 +773,13 @@ function loadRuntimeEnvironment(
   }
   if (processMode === "api") {
     for (const name of apiUnusedCredentialNames) remove(name);
+    for (const name of twilioApiUnusedCredentialNames) remove(name);
     remove("WORKER_DATABASE_URL");
   } else if (processMode === "worker") {
     const workerUrl = required(env, "WORKER_DATABASE_URL");
     remove("DATABASE_URL");
     for (const name of workerUnusedCredentialNames) remove(name);
+    for (const name of twilioWorkerUnusedCredentialNames) remove(name);
     env["DATABASE_URL"] = workerUrl;
     env["AUTH_MODE"] = "dev_jwt";
     env["DEV_JWT_SECRET"] = "worker-process-has-no-jwt-secret-value";

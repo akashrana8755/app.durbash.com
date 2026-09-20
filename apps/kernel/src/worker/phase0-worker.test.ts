@@ -12,11 +12,13 @@ import {
   createTenantScope,
   eventId,
   jobId,
+  principalId,
   traceId,
   workspaceId,
   type ActorContext,
   type Clock,
   type IdGenerator,
+  type PrincipalId,
   type TenantUnitOfWork,
   type VerifiedIdentity,
 } from "@durbash/shared";
@@ -41,6 +43,117 @@ describe("worker retry schedule", () => {
 });
 
 describe("worker claim discipline", () => {
+  it("uses a queue-scoped principal only for its registered channel queue", async () => {
+    const channelQueue = "channel-delivery.twilio-sms.partition";
+    const channelPrincipal = principalId(testUuid(901));
+    const resolvedIdentities: VerifiedIdentity[] = [];
+    const queue = queueWith({
+      async claimJobById(input) {
+        const base =
+          input.queueName === channelQueue
+            ? makeJob(501, channelQueue, "conversation.sms.deliver")
+            : makeJob(502);
+        return { ...base, jobId: input.jobId };
+      },
+    });
+    const channelHandler: JobHandler = {
+      queueName: channelQueue,
+      jobType: "conversation.sms.deliver",
+      payloadVersion: 1,
+      async handle() {
+        return { ok: true };
+      },
+    };
+    const { logger } = recordingLogger();
+    const worker = makeWorker(
+      loadWorkerConfig({ OUTBOX_DISPATCHER_ENABLED: "false" }),
+      queue,
+      logger,
+      [],
+      [channelHandler],
+      new Map([[channelQueue, channelPrincipal]]),
+      resolvedIdentities,
+    );
+
+    await worker.processExactOnce({
+      workspaceId: testWorkspaceId,
+      jobId: jobId(testUuid(501)),
+      eventId: eventId(testUuid(601)),
+      queueName: channelQueue,
+    });
+    await worker.processExactOnce({
+      workspaceId: testWorkspaceId,
+      jobId: jobId(testUuid(502)),
+      eventId: eventId(testUuid(602)),
+      queueName: "foundation",
+    });
+
+    expect(resolvedIdentities.map((identity) => identity.principalId)).toEqual([
+      channelPrincipal,
+      principalId("00000000-0000-7000-8000-000000000900"),
+    ]);
+  });
+
+  it("lets only a guarded channel handler terminalize revoked authority", async () => {
+    const channelQueue = "channel-delivery.twilio-sms.partition";
+    const channelPrincipal = principalId(testUuid(901));
+    let handledActor: ActorContext | undefined;
+    let completed = false;
+    const queue = queueWith({
+      async claimJobById(input) {
+        return {
+          ...makeJob(503, channelQueue, "conversation.sms.deliver"),
+          jobId: input.jobId,
+        };
+      },
+      async completeJob() {
+        completed = true;
+        return true;
+      },
+    });
+    const channelHandler: JobHandler = {
+      queueName: channelQueue,
+      jobType: "conversation.sms.deliver",
+      payloadVersion: 1,
+      async handle(_job, actor) {
+        handledActor = actor;
+        return { deliveryStatus: "SUPPRESSED" };
+      },
+    };
+    const { logger } = recordingLogger();
+    const authenticationFailure = applicationFailure({
+      code: "AUTHENTICATION_REQUIRED",
+      category: "AUTHENTICATION",
+      retryable: false,
+      safeMessage: "Authentication is no longer active",
+    });
+    const worker = makeWorker(
+      loadWorkerConfig({ OUTBOX_DISPATCHER_ENABLED: "false" }),
+      queue,
+      logger,
+      [],
+      [channelHandler],
+      new Map([[channelQueue, channelPrincipal]]),
+      [],
+      authenticationFailure,
+    );
+
+    await worker.processExactOnce({
+      workspaceId: testWorkspaceId,
+      jobId: jobId(testUuid(503)),
+      eventId: eventId(testUuid(603)),
+      queueName: channelQueue,
+    });
+
+    expect(completed).toBe(true);
+    expect(handledActor).toMatchObject({
+      principalId: channelPrincipal,
+      membershipRole: "SERVICE",
+      grantedPermissions: ["job:execute"],
+      permissionsVersion: 0,
+    });
+  });
+
   it("records empty ticks at debug level to avoid idle info-log volume", async () => {
     const { logger, entries } = recordingLogger();
     const worker = makeWorker(loadWorkerConfig(), queueWith(), logger);
@@ -422,6 +535,9 @@ function makeWorker(
   logger: Logger,
   outboxHandlers: readonly OutboxHandler[] = [],
   jobHandlers: readonly JobHandler[] = [],
+  jobPrincipalByQueue: ReadonlyMap<string, PrincipalId> = new Map(),
+  resolvedIdentities: VerifiedIdentity[] = [],
+  resolveActorFailure?: Error,
 ): Phase0Worker {
   const unitOfWork: TenantUnitOfWork = {
     async withIdentity<T>(
@@ -439,6 +555,8 @@ function makeWorker(
   };
   const resolveActor = {
     async execute(identity: VerifiedIdentity): Promise<ActorContext> {
+      resolvedIdentities.push(identity);
+      if (resolveActorFailure !== undefined) throw resolveActorFailure;
       return Object.freeze({
         ...identity,
         membershipRole: "SERVICE" as const,
@@ -460,6 +578,7 @@ function makeWorker(
     ids,
     logger,
     jobHandlers,
+    jobPrincipalByQueue,
   );
 }
 

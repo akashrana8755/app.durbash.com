@@ -119,6 +119,7 @@ import {
   type ToolEnvironment,
 } from "@durbash/tools";
 
+import { twilioSmsDeliveryQueueName } from "../channel/index.js";
 import { PostgresToolExecutionStore } from "./postgres-tool-execution-store.js";
 import {
   type Phase1ModelAttemptPolicy,
@@ -494,10 +495,22 @@ const toolRegistry = new ToolRegistry(
 );
 const authorizationPolicy = new RiskBasedToolAuthorizationPolicy();
 
+function assertInternalQueueName(queueName: string, label: string): void {
+  if (
+    queueName.trim() !== queueName ||
+    queueName.length === 0 ||
+    queueName.length > 128 ||
+    !/^[a-z0-9][a-z0-9._-]*$/u.test(queueName)
+  ) {
+    throw new Error(`${label} queue name is invalid`);
+  }
+}
+
 export class Phase1AgentTurnJobHandler implements JobHandler {
-  readonly queueName = "agent-turns";
+  readonly queueName: string;
   readonly jobType = "conversation.turn.execute";
   readonly payloadVersion = 1;
+  private readonly postTurnQueueName: string;
 
   constructor(
     private readonly unitOfWork: TenantUnitOfWork,
@@ -509,7 +522,15 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
     private readonly modelGateway: Phase1ModelGateway,
     private readonly modelAttemptPolicy: Phase1ModelAttemptPolicy,
     private readonly knowledgeEmbeddingProvider: KnowledgeEmbeddingProvider,
-  ) {}
+    private readonly channelDeliveryEnabled = false,
+    queueName = "agent-turns",
+    postTurnQueueName = "post-turn",
+  ) {
+    assertInternalQueueName(queueName, "Agent-turn");
+    assertInternalQueueName(postTurnQueueName, "Post-turn");
+    this.queueName = queueName;
+    this.postTurnQueueName = postTurnQueueName;
+  }
 
   async handle(
     job: ClaimedJob,
@@ -3553,12 +3574,28 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
         automation_mode: string;
         last_message_sequence: string | number;
         version: string | number;
+        channel_code: "LOCAL" | "SMS";
+        channel_binding_id: string | null;
+        provider_account_id: string | null;
+        credential_reference: string | null;
+        service_principal_id: string | null;
       }>`
-        SELECT ownership, automation_mode, last_message_sequence, version
-        FROM conversation.conversations
-        WHERE workspace_id = ${scope.workspaceId}::uuid
-          AND conversation_id = ${run.conversationId}::uuid
-        FOR UPDATE
+        SELECT conversation.ownership,
+               conversation.automation_mode,
+               conversation.last_message_sequence,
+               conversation.version,
+               conversation.channel_code,
+               conversation.channel_binding_id,
+               binding.provider_account_id,
+               binding.credential_reference,
+               binding.service_principal_id
+        FROM conversation.conversations AS conversation
+        LEFT JOIN conversation.channel_bindings AS binding
+          ON binding.workspace_id = conversation.workspace_id
+         AND binding.channel_binding_id = conversation.channel_binding_id
+        WHERE conversation.workspace_id = ${scope.workspaceId}::uuid
+          AND conversation.conversation_id = ${run.conversationId}::uuid
+        FOR UPDATE OF conversation
       `.execute(tenantDatabase(scope));
       const conversation = conversationResult.rows[0];
       if (
@@ -3575,6 +3612,12 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
         throw runtimeFailure(
           "AGENT_RUN_SUPERSEDED_BY_NEWER_TURN",
           "A newer conversation turn superseded this response",
+        );
+      }
+      if (conversation.channel_code === "SMS" && !this.channelDeliveryEnabled) {
+        throw runtimeFailure(
+          "CHANNEL_DELIVERY_NOT_CONFIGURED",
+          "The admitted channel is not configured on this worker",
         );
       }
       const outputMessageId = this.ids.next();
@@ -3599,7 +3642,8 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
           body_text,
           content,
           producer_agent_run_id,
-          status
+          status,
+          delivery_status
         ) VALUES (
           ${scope.workspaceId}::uuid,
           ${outputMessageId}::uuid,
@@ -3609,11 +3653,108 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
           'AGENT',
           ${run.agentId}::uuid,
           ${responseText},
-          ${JSON.stringify({ format: "PLAIN_TEXT", delivery: "LOCAL_CAPTURE" })}::jsonb,
+          ${JSON.stringify({
+            format: "PLAIN_TEXT",
+            delivery:
+              conversation.channel_code === "SMS"
+                ? "TWILIO_SMS"
+                : "LOCAL_CAPTURE",
+          })}::jsonb,
           ${run.agentRunId}::uuid,
-          'PERSISTED'
+          'PERSISTED',
+          ${conversation.channel_code === "SMS" ? "PENDING" : null}
         )
       `.execute(tenantDatabase(scope));
+      if (conversation.channel_code === "SMS") {
+        if (
+          conversation.channel_binding_id === null ||
+          conversation.provider_account_id === null ||
+          conversation.credential_reference === null ||
+          conversation.service_principal_id === null
+        ) {
+          throw runtimeFailure(
+            "CHANNEL_BINDING_INVALID",
+            "The SMS channel binding is unavailable",
+          );
+        }
+        const deliveryAttemptId = this.ids.next();
+        const deliveryJobId = this.ids.next();
+        const logicalDeliveryKey = sha256({
+          workspaceId: scope.workspaceId,
+          conversationId: run.conversationId,
+          agentRunId: run.agentRunId,
+          logicalResponseId: outputMessageId,
+        });
+        await sql`
+          INSERT INTO conversation.delivery_attempts (
+            workspace_id,
+            delivery_attempt_id,
+            conversation_id,
+            message_id,
+            channel_binding_id,
+            attempt_number,
+            logical_idempotency_key,
+            status
+          ) VALUES (
+            ${scope.workspaceId}::uuid,
+            ${deliveryAttemptId}::uuid,
+            ${run.conversationId}::uuid,
+            ${outputMessageId}::uuid,
+            ${conversation.channel_binding_id}::uuid,
+            1,
+            ${logicalDeliveryKey},
+            'PENDING'
+          )
+        `.execute(tenantDatabase(scope));
+        await sql`
+          INSERT INTO conversation.delivery_events (
+            workspace_id,
+            delivery_event_id,
+            delivery_attempt_id,
+            event_number,
+            event_type,
+            from_status,
+            to_status
+          ) VALUES (
+            ${scope.workspaceId}::uuid,
+            ${this.ids.next()}::uuid,
+            ${deliveryAttemptId}::uuid,
+            1,
+            'ATTEMPT_CREATED',
+            NULL,
+            'PENDING'
+          )
+        `.execute(tenantDatabase(scope));
+        await sql`
+          INSERT INTO infra.jobs (
+            workspace_id,
+            job_id,
+            queue_name,
+            partition_key,
+            job_type,
+            payload_version,
+            payload,
+            dedupe_key,
+            max_attempts,
+            timeout_seconds
+          ) VALUES (
+            ${scope.workspaceId}::uuid,
+            ${deliveryJobId}::uuid,
+            ${twilioSmsDeliveryQueueName({
+              accountSid: conversation.provider_account_id,
+              apiKeySid: conversation.credential_reference,
+              servicePrincipalId: conversation.service_principal_id,
+            })},
+            ${run.conversationId},
+            'conversation.sms.deliver',
+            1,
+            ${JSON.stringify({ messageId: outputMessageId })}::jsonb,
+            ${`sms-delivery:${outputMessageId}`},
+            ${this.jobMaxAttempts},
+            30
+          )
+        `.execute(tenantDatabase(scope));
+      }
       const completed = await sql<{ version: string | number }>`
         UPDATE agent_runtime.agent_runs
         SET status = 'COMPLETED',
@@ -3659,7 +3800,7 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
         ) VALUES (
           ${scope.workspaceId}::uuid,
           ${this.ids.next()}::uuid,
-          'post-turn',
+          ${this.postTurnQueueName},
           ${run.contactId},
           'memory.post_turn',
           1,
@@ -3882,7 +4023,7 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
 }
 
 export class Phase1MemoryPostTurnJobHandler implements JobHandler {
-  readonly queueName = "post-turn";
+  readonly queueName: string;
   readonly jobType = "memory.post_turn";
   readonly payloadVersion = 1;
 
@@ -3891,7 +4032,11 @@ export class Phase1MemoryPostTurnJobHandler implements JobHandler {
     private readonly clock: Clock,
     private readonly ids: IdGenerator,
     private readonly outboxMaxAttempts: number,
-  ) {}
+    queueName = "post-turn",
+  ) {
+    assertInternalQueueName(queueName, "Post-turn");
+    this.queueName = queueName;
+  }
 
   handle(
     job: ClaimedJob,

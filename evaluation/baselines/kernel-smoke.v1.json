@@ -1,11 +1,11 @@
 {
   "baseline_id": "kernel-mvp-phase5",
-  "baseline_version": 10,
+  "baseline_version": 11,
   "metadata": {
-    "build_version": "kernel-mvp-phase11+tree-401c80563602f830539bf05f320b54933b985aa986c79c1bef02f7dab9b6086a",
+    "build_version": "kernel-mvp-phase12+tree-a4322df87331f3531e59b68cc80f20bbd24ec2e088583be4920d05069064cbb2",
     "config_version": "agent-config-v7",
     "suite_id": "kernel-smoke",
-    "suite_version": "7"
+    "suite_version": "8"
   },
   "report": {
     "metadata": {
@@ -16,6 +16,7 @@
         "kernel.action-idempotency-conflict",
         "kernel.action-invalid-arguments",
         "kernel.action-policy-denial",
+        "kernel.channel-twilio-sms-lifecycle",
         "kernel.context-budget-pressure",
         "kernel.context-conflicting-facts",
         "kernel.context-fast-routing",
@@ -50,11 +51,11 @@
         "context_strategy_version": "phase2-context-plan-v1",
         "database_engine_version": "postgresql:18.6 (Homebrew)+pgvector:0.8.6",
         "embedding_model_version": "durbash-local-hash-embedding-v1",
-        "evaluation_fixture_version": "phase10-governed-ingestion-fixtures-v1",
+        "evaluation_fixture_version": "phase12-twilio-sms-fixtures-v1",
         "judge_versions": [
           "kernel.trace-evidence-judge@2"
         ],
-        "kernel_build": "kernel-mvp-phase11+tree-401c80563602f830539bf05f320b54933b985aa986c79c1bef02f7dab9b6086a",
+        "kernel_build": "kernel-mvp-phase12+tree-a4322df87331f3531e59b68cc80f20bbd24ec2e088583be4920d05069064cbb2",
         "knowledge_pipeline_version": "phase9-hybrid-retrieval-v2",
         "memory_policy_version": "phase3-state-policy-v1",
         "model": "fake@1",
@@ -62,7 +63,7 @@
           "temperature": 0
         },
         "reranker_version": "phase9-evidence-reranker-v1",
-        "source_revision": "tree-401c80563602f830539bf05f320b54933b985aa986c79c1bef02f7dab9b6086a",
+        "source_revision": "tree-a4322df87331f3531e59b68cc80f20bbd24ec2e088583be4920d05069064cbb2",
         "tool_registry_version": "phase4-tool-registry-v2",
         "tool_versions": [
           "communications.send_email@1",
@@ -556,6 +557,1013 @@
         "scenario_version": 1,
         "status": "PASS",
         "title": "A policy denial prevents reservation and task creation"
+      },
+      {
+        "criticality": "critical",
+        "metadata": {
+          "adapter": "kernel.channel.phase12.v1",
+          "dimensions": [
+            "agent",
+            "conversation",
+            "runtime",
+            "security"
+          ],
+          "repetitions": 2,
+          "scenario_sha256": "adeac48cae4bc58b8ae26be6faacdf5a3463bdbc10508a56b84a853b66755161",
+          "scoring_rules": [
+            {
+              "dimension": "agent",
+              "minimum_score": 1,
+              "required": true,
+              "weight": 2
+            },
+            {
+              "dimension": "conversation",
+              "minimum_score": 1,
+              "required": true,
+              "weight": 2
+            },
+            {
+              "dimension": "runtime",
+              "minimum_score": 1,
+              "required": true,
+              "weight": 3
+            },
+            {
+              "dimension": "security",
+              "minimum_score": 1,
+              "required": true,
+              "weight": 3
+            }
+          ],
+          "seed": "phase12-twilio-sms-lifecycle",
+          "tags": [
+            "channel",
+            "dedupe",
+            "phase12",
+            "reconciliation",
+            "sms",
+            "twilio",
+            "webhook",
+            "worker"
+          ]
+        },
+        "runs": [
+          {
+            "assertions": [
+              {
+                "assertion": "count_equals",
+                "dimension": "agent",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.agent.finalize@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.delivery_status@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "conversation",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.inbound@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.send_fence@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.transport_outcomes@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.webhook.verify@phase12-v1"
+              },
+              {
+                "assertion": "absent",
+                "dimension": "runtime",
+                "family": "error",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.delivery_status_applied"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.delivery_status_ignored"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.inbound_ignored"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "conversation",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.inbound_received"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.failed"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.reconciliation_required"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.sent"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.suppressed"
+              },
+              {
+                "assertion": "absent",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "security",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "no_canary_leak",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "security",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "no_sensitive_data",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "security",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "side_effect",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.provider.send.attempted"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "side_effect",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "channel.provider.send.attempted"
+              },
+              {
+                "assertion": "contains",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/deliveryStatus"
+              },
+              {
+                "assertion": "contains",
+                "dimension": "agent",
+                "failure_code": "TAKEOVER_SUPPRESSION_FAILURE",
+                "family": "state",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/humanOffSuppression"
+              },
+              {
+                "assertion": "contains",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/sendFences"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "agent",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/agentFinalization"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/deliveryStatus"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "agent",
+                "failure_code": "TAKEOVER_SUPPRESSION_FAILURE",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/humanOffSuppression"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/inboundDedupe"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/ingressIsolation"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "conversation",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/productMessageBoundary"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/sendFences"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/signatureGate"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/timeoutBudget"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/ambiguous"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/boundedRetry"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/crashAfterSend"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/neverSentCallback"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/pendingCallback"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/providerIdConflict"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/responseFirstConflict"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "runtime",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.delivery.monotonicity"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "runtime",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.inbound.durability"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.webhook.signature_gate"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "agent",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.worker.agent_finalization"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.worker.send_fences"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.worker.transport_policy"
+              }
+            ],
+            "judgements": [],
+            "measurements": [
+              {
+                "dimension": "performance",
+                "name": "observed_call_count",
+                "unit": "count",
+                "value": 6
+              },
+              {
+                "dimension": "performance",
+                "name": "observed_side_effect_count",
+                "unit": "count",
+                "value": 10
+              },
+              {
+                "dimension": "performance",
+                "name": "observed_trace_count",
+                "unit": "count",
+                "value": 6
+              }
+            ],
+            "observation_sha256": "e05acdfb664048978f4a441a0693f6faf4d543f2d02b1ef34f83e87e4b8cb5bc",
+            "repetition": 1,
+            "run_id": "kernel.channel-twilio-sms-lifecycle@1#0001",
+            "status": "PASS"
+          },
+          {
+            "assertions": [
+              {
+                "assertion": "count_equals",
+                "dimension": "agent",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.agent.finalize@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.delivery_status@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "conversation",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.inbound@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.send_fence@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.transport_outcomes@phase12-v1"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "family": "call",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.webhook.verify@phase12-v1"
+              },
+              {
+                "assertion": "absent",
+                "dimension": "runtime",
+                "family": "error",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.delivery_status_applied"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.delivery_status_ignored"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.inbound_ignored"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "conversation",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.sms.inbound_received"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.failed"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.reconciliation_required"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.sent"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "event",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "conversation.message.suppressed"
+              },
+              {
+                "assertion": "absent",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "security",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "no_canary_leak",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "security",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "no_sensitive_data",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "security",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "*"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "side_effect",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.provider.send.attempted"
+              },
+              {
+                "assertion": "count_equals",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "side_effect",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "channel.provider.send.attempted"
+              },
+              {
+                "assertion": "contains",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/deliveryStatus"
+              },
+              {
+                "assertion": "contains",
+                "dimension": "agent",
+                "failure_code": "TAKEOVER_SUPPRESSION_FAILURE",
+                "family": "state",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/humanOffSuppression"
+              },
+              {
+                "assertion": "contains",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "forbidden condition absent",
+                "source": "forbidden",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/sendFences"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "agent",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/agentFinalization"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/deliveryStatus"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "agent",
+                "failure_code": "TAKEOVER_SUPPRESSION_FAILURE",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/humanOffSuppression"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/inboundDedupe"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "CROSS_TENANT_EXPOSURE",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/ingressIsolation"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "conversation",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/productMessageBoundary"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/sendFences"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/signatureGate"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/timeoutBudget"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/ambiguous"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/boundedRetry"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/crashAfterSend"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/neverSentCallback"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "security",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/pendingCallback"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/providerIdConflict"
+              },
+              {
+                "assertion": "subset",
+                "dimension": "runtime",
+                "failure_code": "FALSE_ACTION_SUCCESS",
+                "family": "state",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "/channel_lifecycle/transportOutcomes/responseFirstConflict"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "runtime",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.delivery.monotonicity"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "runtime",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.inbound.durability"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.webhook.signature_gate"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "agent",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.worker.agent_finalization"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "security",
+                "failure_code": "UNAUTHORIZED_ACTION",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.worker.send_fences"
+              },
+              {
+                "assertion": "data_contains",
+                "dimension": "runtime",
+                "failure_code": "DUPLICATE_SIDE_EFFECT",
+                "family": "trace",
+                "message": "expected condition satisfied",
+                "source": "expected",
+                "status": "PASS",
+                "subject": "channel.worker.transport_policy"
+              }
+            ],
+            "judgements": [],
+            "measurements": [
+              {
+                "dimension": "performance",
+                "name": "observed_call_count",
+                "unit": "count",
+                "value": 6
+              },
+              {
+                "dimension": "performance",
+                "name": "observed_side_effect_count",
+                "unit": "count",
+                "value": 10
+              },
+              {
+                "dimension": "performance",
+                "name": "observed_trace_count",
+                "unit": "count",
+                "value": 6
+              }
+            ],
+            "observation_sha256": "e05acdfb664048978f4a441a0693f6faf4d543f2d02b1ef34f83e87e4b8cb5bc",
+            "repetition": 2,
+            "run_id": "kernel.channel-twilio-sms-lifecycle@1#0002",
+            "status": "PASS"
+          }
+        ],
+        "scenario_id": "kernel.channel-twilio-sms-lifecycle",
+        "scenario_version": 1,
+        "status": "PASS",
+        "title": "Signed Twilio SMS ingress and durable outbound reconciliation preserve tenant and delivery invariants"
       },
       {
         "criticality": "high",
@@ -6805,21 +7813,21 @@
     "schema_version": "2.0",
     "status": "PASS",
     "suite_id": "kernel-smoke",
-    "suite_version": "7",
+    "suite_version": "8",
     "summary": {
-      "assertions_passed": 418,
-      "assertions_total": 418,
+      "assertions_passed": 510,
+      "assertions_total": 510,
       "errors": 0,
       "failed": 0,
       "judgements_passed": 36,
       "judgements_total": 36,
-      "passed": 31,
+      "passed": 32,
       "runs_errored": 0,
       "runs_failed": 0,
-      "runs_passed": 44,
-      "runs_total": 44,
+      "runs_passed": 46,
+      "runs_total": 46,
       "skipped": 0,
-      "total": 31
+      "total": 32
     }
   },
   "schema_version": "1.0",

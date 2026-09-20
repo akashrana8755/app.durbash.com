@@ -241,7 +241,7 @@ test("shows public health without treating client input as tenant authority", as
   const capture = emptyCapture();
   await mockKernel(page, capture);
 
-  await page.goto("/");
+  await page.goto("/developer");
 
   await expect(page.getByTestId("live-state")).toHaveText("Available");
   await expect(page.getByTestId("ready-state")).toHaveText("Available");
@@ -256,7 +256,7 @@ test("persists a custom token and sends it only as bearer authorization", async 
   const capture = emptyCapture();
   await mockKernel(page, capture);
 
-  await page.goto("/");
+  await page.goto("/developer");
   await page.getByLabel("Custom bearer token").fill("local-development-token");
   await page.getByRole("button", { name: "Save token & refresh" }).click();
 
@@ -276,7 +276,7 @@ test("runs the Phase 1 message loop to a terminal trace", async ({ page }) => {
   const capture = emptyCapture();
   await mockKernel(page, capture);
 
-  await page.goto("/");
+  await page.goto("/developer");
   await page.getByLabel("Custom bearer token").fill("phase-one-token");
   await page.getByRole("button", { name: "Save token & refresh" }).click();
 

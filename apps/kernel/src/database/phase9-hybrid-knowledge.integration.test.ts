@@ -153,7 +153,7 @@ describe("Phase 9 hybrid Knowledge database contract", () => {
         ORDER BY constraint_row.conname`,
     );
 
-    expect(version.rows[0]?.version).toBe(35);
+    expect(version.rows[0]?.version).toBe(36);
     expect(embeddingColumn.rows).toHaveLength(1);
     expect(embeddingColumn.rows[0]?.formatted_type).toMatch(
       /^(?:public\.)?vector\(96\)$/,

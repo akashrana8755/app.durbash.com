@@ -1,5 +1,5 @@
 export const PHASE_0_BASELINE_MIGRATION_VERSION = 13;
-export const KERNEL_MIGRATION_VERSION = 35;
+export const KERNEL_MIGRATION_VERSION = 36;
 export const PHASE_1_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
 export const PHASE_2_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
 export const PHASE_3_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
@@ -11,6 +11,7 @@ export const PHASE_8_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
 export const PHASE_9_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
 export const PHASE_10_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
 export const PHASE_11_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
+export const PHASE_12_MIGRATION_VERSION = KERNEL_MIGRATION_VERSION;
 
 // Retained as a source-compatible alias for Phase 0 tests and callers. It now
 // identifies the schema required by the current kernel artifact.
@@ -85,6 +86,13 @@ export const PHASE_10_COMPATIBILITY = Object.freeze({
 // Phase 11 adds a controlled live-provider adapter and evaluation evidence but
 // deliberately adds no database objects. Runtime compatibility remains exact.
 export const PHASE_11_COMPATIBILITY = Object.freeze({
+  minimum: KERNEL_MIGRATION_VERSION,
+  maximum: KERNEL_MIGRATION_VERSION,
+});
+
+// Phase 12 adds guarded Twilio SMS routing, normalized provider receipts, and
+// a durable delivery lifecycle that remains separate from message persistence.
+export const PHASE_12_COMPATIBILITY = Object.freeze({
   minimum: KERNEL_MIGRATION_VERSION,
   maximum: KERNEL_MIGRATION_VERSION,
 });

@@ -84,6 +84,49 @@ const OpenAiLlmConfigSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const DisabledChannelConfigSchema = Type.Object(
+  {
+    provider: Type.Literal("disabled"),
+  },
+  { additionalProperties: false },
+);
+
+const TwilioSmsChannelConfigSchema = Type.Object(
+  {
+    provider: Type.Literal("twilio_sms"),
+    accountSid: Type.String({ pattern: "^AC[0-9A-Fa-f]{32}$" }),
+    webhookBaseUrl: Type.String({ minLength: 1, maxLength: 2048 }),
+    /** Worker-only processes deliberately receive null after credential scrubbing. */
+    webhookAuthToken: Type.Union([
+      Type.String({ minLength: 16, maxLength: 4096 }),
+      Type.Null(),
+    ]),
+    /** API-only processes deliberately receive null after credential scrubbing. */
+    apiKeySid: Type.Union([
+      Type.String({ pattern: "^SK[0-9A-Fa-f]{32}$" }),
+      Type.Null(),
+    ]),
+    /** API-only processes deliberately receive null after credential scrubbing. */
+    apiKeySecret: Type.Union([
+      Type.String({ minLength: 16, maxLength: 4096 }),
+      Type.Null(),
+    ]),
+    /** API-only processes deliberately receive null after credential scrubbing. */
+    servicePrincipalId: Type.Union([
+      Type.String({
+        pattern:
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      }),
+      Type.Null(),
+    ]),
+    dataEgressAcknowledged: Type.Literal(true),
+    invocationTimeoutMs: Type.Integer({ minimum: 100, maximum: 30_000 }),
+    maxResponseBytes: Type.Integer({ minimum: 1024, maximum: 262_144 }),
+    maxOutboundAttempts: Type.Integer({ minimum: 1, maximum: 10 }),
+  },
+  { additionalProperties: false },
+);
+
 const DevJwtAuthConfigSchema = Type.Object(
   {
     mode: Type.Literal("dev_jwt"),
@@ -219,6 +262,10 @@ export const KernelConfigSchema = Type.Object(
       },
       { additionalProperties: false },
     ),
+    channel: Type.Union([
+      DisabledChannelConfigSchema,
+      TwilioSmsChannelConfigSchema,
+    ]),
     llm: Type.Union([FakeLlmConfigSchema, OpenAiLlmConfigSchema]),
     logging: Type.Object(
       {
@@ -250,3 +297,7 @@ export type OidcAuthConfig = Static<typeof OidcAuthConfigSchema>;
 export type OidcAlgorithm = Static<typeof OidcAlgorithmSchema>;
 export type OpenAiRegion = Static<typeof OpenAiRegionSchema>;
 export type OpenAiRetentionMode = Static<typeof OpenAiRetentionModeSchema>;
+export type ChannelConfig = KernelConfig["channel"];
+export type TwilioSmsChannelConfig = Static<
+  typeof TwilioSmsChannelConfigSchema
+>;

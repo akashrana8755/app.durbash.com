@@ -56,7 +56,7 @@ describe("Phase 6 database hardening", () => {
       "jobs_workspace_status_age_idx",
       "outbox_events_workspace_status_age_idx",
     ]);
-    expect(version.rows[0]?.version).toBe(35);
+    expect(version.rows[0]?.version).toBe(36);
   });
 
   it("rejects oversized job and event payloads at the storage boundary", async () => {

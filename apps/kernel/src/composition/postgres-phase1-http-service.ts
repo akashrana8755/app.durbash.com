@@ -87,7 +87,7 @@ interface ConversationRow {
   conversation_id: string;
   contact_id: string;
   agent_id: string;
-  channel_code: "LOCAL";
+  channel_code: "LOCAL" | "SMS";
   status: ConversationSummary["status"];
   ownership: ConversationSummary["owner"];
   version: string | number;
@@ -107,6 +107,8 @@ interface MessageRow {
   sender_type: "CUSTOMER" | "HUMAN" | "AGENT" | "SYSTEM";
   body_text: string;
   producer_agent_run_id: string | null;
+  delivery_status: ConversationMessage["deliveryStatus"];
+  provider_message_id: string | null;
   created_at: Date;
 }
 
@@ -469,6 +471,7 @@ export class PostgresPhase1HttpService implements Phase1HttpService {
 
       const locked = await sql<{
         agent_id: string;
+        channel_code: "LOCAL" | "SMS";
         automation_mode: string;
         ownership: string;
         status: string;
@@ -476,6 +479,7 @@ export class PostgresPhase1HttpService implements Phase1HttpService {
         version: string | number;
       }>`
         SELECT agent_id,
+               channel_code,
                automation_mode,
                ownership,
                status,
@@ -489,6 +493,15 @@ export class PostgresPhase1HttpService implements Phase1HttpService {
       const conversation = locked.rows[0];
       if (conversation === undefined) {
         throw notFound("CONVERSATION_NOT_FOUND", "conversation");
+      }
+      if (conversation.channel_code !== "LOCAL") {
+        throw applicationFailure({
+          code: "CHANNEL_MESSAGE_SOURCE_NOT_ALLOWED",
+          category: "CONFLICT",
+          retryable: false,
+          safeMessage:
+            "This conversation accepts messages only through its configured channel",
+        });
       }
       if (
         conversation.automation_mode !== "AUTOPILOT" ||
@@ -789,6 +802,8 @@ export class PostgresPhase1HttpService implements Phase1HttpService {
                sender_type,
                body_text,
                producer_agent_run_id,
+               delivery_status,
+               provider_message_id,
                created_at
         FROM (
           SELECT message_id,
@@ -798,6 +813,8 @@ export class PostgresPhase1HttpService implements Phase1HttpService {
                  sender_type,
                  body_text,
                  producer_agent_run_id,
+                 delivery_status,
+                 provider_message_id,
                  created_at
           FROM conversation.messages
           WHERE workspace_id = ${scope.workspaceId}::uuid
@@ -1305,6 +1322,8 @@ function mapMessage(row: MessageRow): ConversationMessage {
       row.producer_agent_run_id === null
         ? null
         : agentRunId(row.producer_agent_run_id),
+    deliveryStatus: row.delivery_status,
+    providerMessageId: row.provider_message_id,
     createdAt: row.created_at.toISOString(),
   };
 }

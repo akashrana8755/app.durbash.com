@@ -109,4 +109,59 @@ describe("kernel baseline candidate assessment", () => {
       ]),
     );
   });
+
+  it("retains the one-side-effect ceiling for every non-channel scenario", () => {
+    const report = structuredClone(passingReport);
+    const measurement = report.scenarios[0]!.runs[0]!.measurements.find(
+      (candidate) => candidate.name === "observed_side_effect_count",
+    );
+    expect(measurement).toBeDefined();
+    measurement!.value = 2;
+
+    const assessment = assessKernelEvaluationBaselineCandidate(report);
+
+    expect(assessment.release_gate.accepted).toBe(false);
+    expect(assessment.release_gate.violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "PERFORMANCE_BUDGET_EXCEEDED",
+          subject: "observed_side_effect_count.count.maximum.non_channel",
+        }),
+      ]),
+    );
+  });
+
+  it("caps the exact Phase 12 composite scenario at ten side effects", () => {
+    const report = structuredClone(passingReport);
+    const scenario = report.scenarios[0]!;
+    const previousScenarioId = scenario.scenario_id;
+    scenario.scenario_id = "kernel.channel-twilio-sms-lifecycle";
+    scenario.scenario_version = 1;
+    report.metadata.scenario_ids = report.metadata.scenario_ids
+      .map((scenarioId) =>
+        scenarioId === previousScenarioId ? scenario.scenario_id : scenarioId,
+      )
+      .sort((left, right) => left.localeCompare(right));
+    for (const run of scenario.runs) {
+      run.run_id = `${scenario.scenario_id}@1#${String(run.repetition).padStart(4, "0")}`;
+    }
+    const measurement = scenario.runs[0]!.measurements.find(
+      (candidate) => candidate.name === "observed_side_effect_count",
+    );
+    expect(measurement).toBeDefined();
+    measurement!.value = 11;
+
+    const assessment = assessKernelEvaluationBaselineCandidate(report);
+
+    expect(assessment.release_gate.accepted).toBe(false);
+    expect(assessment.release_gate.violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "PERFORMANCE_BUDGET_EXCEEDED",
+          subject:
+            "observed_side_effect_count.count.maximum.phase12_channel_lifecycle",
+        }),
+      ]),
+    );
+  });
 });

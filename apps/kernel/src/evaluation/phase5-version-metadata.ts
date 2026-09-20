@@ -192,14 +192,14 @@ export function buildKernelPhase5VersionMetadata(
 ): EvaluationVersionMetadata {
   const revision = sourceRevision(identity.source_revision);
   return {
-    kernel_build: `kernel-mvp-phase11+${revision}`,
+    kernel_build: `kernel-mvp-phase12+${revision}`,
     source_revision: revision,
     database_engine_version: formatKernelDatabaseEngineVersion(
       identity.database,
     ),
-    // Phase 11 closes the Phase 10 evidence gap with a durable ingestion
-    // scenario. Retrieval algorithm identities remain independently pinned.
-    evaluation_fixture_version: "phase10-governed-ingestion-fixtures-v1",
+    // Phase 12 adds a real signed ingress path and a deterministic fake-send
+    // reconciliation fixture. Retrieval identities remain independently pinned.
+    evaluation_fixture_version: "phase12-twilio-sms-fixtures-v1",
     tool_registry_version: "phase4-tool-registry-v2",
     agent_prompt_version: "agent-config-v7",
     model: "fake@1",

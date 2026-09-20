@@ -16,6 +16,10 @@ import {
   KERNEL_CONTEXT_PHASE2_ADAPTER,
 } from "./context-executor.js";
 import {
+  createKernelChannelPhase12V1Executor,
+  KERNEL_CHANNEL_PHASE12_ADAPTER,
+} from "./channel-executor.js";
+import {
   loadTestConfig,
   principalA,
   workspaceA,
@@ -145,6 +149,10 @@ describe("kernel evaluation database isolation", () => {
             config,
             authorization,
           ),
+        [KERNEL_CHANNEL_PHASE12_ADAPTER]: createKernelChannelPhase12V1Executor(
+          config,
+          authorization,
+        ),
         [KERNEL_CONTEXT_PHASE2_ADAPTER]: createKernelContextPhase2V1Executor(),
         [KERNEL_STATE_PHASE3_ADAPTER]: createKernelStatePhase3V1Executor(),
         [KERNEL_TOOL_PHASE4_ADAPTER]: createKernelToolPhase4V1Executor(),

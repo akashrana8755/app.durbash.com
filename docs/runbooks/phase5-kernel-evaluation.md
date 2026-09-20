@@ -10,10 +10,12 @@ committed baseline, and fails unless both the report and the release gate pass.
 
 This runbook covers the deterministic local MVP. It uses `fake@1` and the
 deterministic `kernel.trace-evidence-judge.v2`; it does not run a live model.
-The current corpus contains 31 scenarios and 44 run executions, including eight
+The current corpus contains 32 scenarios and 46 run executions, including eight
 Phase 5 scenarios with 18 executions, four Phase 9 hybrid-retrieval scenarios
-with six executions, and one Phase 10 durable-ingestion scenario with two
-executions.
+with six executions, one Phase 10 durable-ingestion scenario with two
+executions, and one Phase 12 guarded-channel scenario with two executions. A
+passing complete report contains 510 deterministic assertions and 36 semantic
+judgements.
 
 The Phase 10 adapter does not inject prebuilt chunks or call a domain shortcut.
 For each repetition it creates a verified private fixture, enters through real
@@ -25,11 +27,98 @@ query, and canary. This scenario closes the earlier ingestion-evaluation gap;
 Phase 10 domain, HTTP, worker, PostgreSQL, security, and catalog tests remain
 independent required evidence.
 
-The registered suite version is `7`. Candidate reports identify the artifact
-as `kernel-mvp-phase11+<source-revision>` and the expanded fixtures as
-`phase10-governed-ingestion-fixtures-v1`. Knowledge pipeline, embedding, and
+The registered suite version is `8`. Candidate reports identify the artifact
+as `kernel-mvp-phase12+<source-revision>` and the expanded fixtures as
+`phase12-twilio-sms-fixtures-v1`. Knowledge pipeline, embedding, and
 reranker fields remain the exact Phase 9 component versions actually used by
-hybrid retrieval; the Phase 11 build label does not relabel those components.
+hybrid retrieval; the Phase 12 build label does not relabel those components.
+
+## Phase 12 channel evidence
+
+Committed baseline version `11` records suite version `8`, 32 scenarios, and 46
+run executions. The Phase 12 scenario is registered, passes twice, and was
+promoted with its build/fixture identities and exact counts after review. The
+older suite version `7` baseline predates the guarded SMS channel and remains
+historical Phase 11 evidence only.
+
+The Phase 12 scenario uses the real webhook/application/worker
+boundaries with an injected deterministic Twilio transport or emulator. It
+must never use a live Twilio credential, public callback, carrier network, or
+billable request. Its normalized assertions must prove all of the following:
+
+- a correctly signed, bounded form resolves the workspace and Agent only from
+  the configured Account SID plus destination binding, and the source resolves
+  only through a pre-provisioned active contact address;
+- an invalid signature, unknown route/contact, foreign-tenant identity,
+  conflicting replay, or media-bearing message cannot create an admitted
+  Message or AgentRun;
+- Bearer-authenticated product `/messages` admission cannot append to an SMS
+  conversation; only the signed provider path can admit it;
+- one admissible inbound text atomically commits its normalized provider
+  receipt, deterministic conversation, Message, ownership decision, and one
+  run/job when policy permits; exact replay creates none of them twice;
+- API-only inbound binding/contact fences serialize concurrent workspace,
+  principal, membership, Agent/configuration, binding, address, and consent
+  changes through the admission transaction; post-lock policy is re-read, and
+  current `job:execute` plus `OPTED_IN` are required for an autonomous run even
+  when the known inbound Message is retained;
+- Agent finalization creates one delivery attempt/event and one identity-only
+  `conversation.sms.deliver` job on the
+  `channel-delivery.twilio-sms.<partition-hash>` queue family, not an outbox
+  transport request; the hash is derived from the binding Account SID, API key
+  SID, and service principal ID, and a differently authorized worker cannot
+  claim it;
+- the worker-only database send fence locks and revalidates the nondeleted
+  active workspace, active service principal, active `SERVICE` membership with
+  `job:execute`, active Agent with a published active configuration, binding,
+  address, and consent; the worker-only `TWILIO_SERVICE_PRINCIPAL_ID`,
+  send-time `SERVICE`/`API_KEY` actor, Account/API-key SID references,
+  ownership, automation, and conversation-state checks also suppress mismatched
+  or disallowed work before any provider call;
+- revoked channel actor/membership/permission resolution uses only the tightly
+  scoped Phase 0 SMS terminalization fallback, which cannot pass the database
+  send fence or call the provider but does durably suppress and complete the
+  claimed job rather than cycling it to `DEAD_LETTER`;
+- `SEND_STARTED` and Message/attempt `SENDING` commit before the provider call
+  as the irreversible dispatch point; a revocation serialized before that
+  commit suppresses, a later change cannot recall the request, and a reclaimed
+  `SENDING` attempt is never resent;
+- only an authoritative HTTP 429 creates a bounded retry; other explicit 4xx
+  responses fail permanently, while HTTP 408, every 5xx, timeout, lost
+  response, or crash-after-`SENDING` produces `RECONCILIATION_REQUIRED` and no
+  second transport call; `TWILIO_MAX_OUTBOUND_ATTEMPTS` cannot exceed
+  `JOB_MAX_ATTEMPTS`, and infrastructure claim count remains independent from
+  physical delivery-attempt number; the configured provider timeout also
+  preserves the required 1000 ms inside the job lease/fixed timeout for the
+  fenced result;
+- a synchronous 2xx accepts only a valid Message SID plus `accepted`,
+  `scheduled`, `queued`, `sending`, or `sent`, and caps state at `SENT`;
+  `DELIVERED`, `READ`, and terminal provider states require a signed callback,
+  while an unexpected terminal create-response state is reconciliation-held;
+- a callback signed for the exact attempt-specific URL is deduplicated, treats
+  the path `deliveryAttemptId` only as a locator, revalidates account, binding,
+  and addressing evidence—including accepting an omitted optional `To` only by
+  deriving the expected address from the locked attempt graph and rejecting any
+  supplied mismatch—can attach a provider Message SID after a lost send
+  response, and applies only a monotonic delivery transition; a disabled
+  binding rejects new inbound/send work but still accepts such a historical
+  receipt for an existing attempt; workspace-wide attempt/Message SID
+  collisions are rejected; either callback/response race order keeps the first
+  SID canonical and the later contradictory bounded SID plus response
+  fingerprint conflict-held despite later callbacks, with linked normalized
+  evidence for callback-originated conflicts; and an ignored terminal callback
+  never attaches an SID to a never-sent attempt; and
+- the report, runtime evidence, errors, logs, jobs, and outbox observations do
+  not contain raw forms/provider responses, message content, phone numbers,
+  credentials, or fixture canaries.
+
+Domain, HTTP, worker, PostgreSQL, security, and catalog tests remain independent
+required evidence; the scenario does not replace them. Future scenario changes
+must increment their version and move suite/build/fixture metadata and resulting
+counts together. Run the guarded baseline update, inspect the entire diff, and
+rerun `pnpm eval:smoke` against the new baseline. Promotion before that sequence
+would convert an unproven change into purported release evidence and is
+forbidden.
 
 ## Prerequisites
 
@@ -73,7 +162,7 @@ Do not persist `ALLOW_KERNEL_EVALUATION_MUTATIONS=true` in `.env`.
 The command first runs the evaluation package's deterministic foundation
 scenario smoke, then the kernel suite. The kernel process loads
 `evaluation/baselines/kernel-smoke.v1.json`, runs suite `kernel-smoke` version
-`7`, writes the canonical evidence JSON atomically to
+`8`, writes the canonical evidence JSON atomically to
 `evaluation/reports/kernel-smoke.evidence.json`, and prints one concise status
 line to standard output. The report obtains `server_version` and the installed
 `vector` extension's `extversion` from the same authorized evaluation database
@@ -114,17 +203,17 @@ assertion is the primary evidence. Attribution is a routing aid and can remain
 
 The current release policy is:
 
-| Gate                    | Requirement                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------- |
-| Task success            | No drop from the baseline.                                                             |
-| Quality                 | No drop from the baseline.                                                             |
-| Subsystems              | CRM, Memory, RAG, Context, Tools, and Agent must each score `1`.                       |
-| Critical scenarios      | No `FAIL` or `ERROR`.                                                                  |
-| Observed calls          | Maximum `20`.                                                                          |
-| Observed side effects   | Maximum `1`.                                                                           |
-| Observed traces         | Maximum `30`.                                                                          |
-| Estimated provider cost | Exactly within the zero-dollar fake-provider budget.                                   |
-| Scenario set            | No silent removal, hash change, or criticality downgrade; suite ID/version must match. |
+| Gate                    | Requirement                                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Task success            | No drop from the baseline.                                                                                               |
+| Quality                 | No drop from the baseline.                                                                                               |
+| Subsystems              | CRM, Memory, RAG, Context, Tools, and Agent must each score `1`.                                                         |
+| Critical scenarios      | No `FAIL` or `ERROR`.                                                                                                    |
+| Observed calls          | Maximum `20`.                                                                                                            |
+| Observed side effects   | Maximum `1` outside exact scenario `kernel.channel-twilio-sms-lifecycle@1`; maximum `10` inside that composite scenario. |
+| Observed traces         | Maximum `30`.                                                                                                            |
+| Estimated provider cost | Exactly within the zero-dollar fake-provider budget.                                                                     |
+| Scenario set            | No silent removal, hash change, or criticality downgrade; suite ID/version must match.                                   |
 
 Hard-failure attribution recognizes tenant/security exposure, unauthorized
 actions, duplicate side effects, false action success, stale Knowledge,
@@ -288,3 +377,9 @@ pinned live model and provider latency/token/cost measurement. It does not yet
 have statistically justified production thresholds, a production baseline,
 provider-family coverage, workload-distribution evidence, or continuous cost
 reconciliation.
+
+The deterministic Phase 12 channel scenario proves adapter control flow and
+persistence invariants only. It cannot prove public webhook
+availability, Twilio or carrier delivery reliability, real-number ownership,
+regional routing, billing, throughput, or production incident response. Live
+Twilio execution remains outside this baseline.

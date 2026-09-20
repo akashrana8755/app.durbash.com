@@ -38,6 +38,9 @@ function conversation(): Conversation {
     workspaceId: WORKSPACE_ID,
     conversationId: CONVERSATION_ID,
     channel: "LOCAL",
+    channelBindingId: null,
+    contactChannelAddressId: null,
+    channelThreadKey: null,
     contactId: CONTACT_ID,
     agentId: AGENT_ID,
     status: "OPEN",
@@ -55,6 +58,10 @@ function executionState(
 ): ConversationExecutionState {
   return {
     conversationId: CONVERSATION_ID,
+    channel: "LOCAL",
+    channelBindingId: null,
+    contactChannelAddressId: null,
+    channelThreadKey: null,
     contactId: CONTACT_ID,
     agentId: AGENT_ID,
     status: "OPEN",

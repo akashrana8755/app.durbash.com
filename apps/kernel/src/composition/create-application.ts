@@ -16,16 +16,22 @@ import {
   PostgresTenantUnitOfWork,
 } from "@durbash/infra/postgres";
 import { PostgresKnowledgeIngestionRepository } from "@durbash/knowledge/postgres";
-import { SystemClock, UuidV7Generator } from "@durbash/shared";
+import {
+  applicationFailure,
+  SystemClock,
+  UuidV7Generator,
+} from "@durbash/shared";
 
 import { createIdentityAuthenticator } from "../auth/index.js";
+import { SignedTwilioWebhookService } from "../channel/index.js";
 import type { KernelConfig } from "../config/index.js";
 import { createHttpServer } from "../http/index.js";
 import { SignedPageCursorCodec } from "../phase1/index.js";
 import { PostgresPhase1HttpService } from "./postgres-phase1-http-service.js";
 import { PostgresKnowledgeHttpService } from "./postgres-knowledge-http-service.js";
+import { PostgresTwilioWebhookPersistence } from "./postgres-twilio-webhook-persistence.js";
 import { RuntimeLifecycle } from "../runtime/index.js";
-import { PHASE_11_COMPATIBILITY } from "./schema-version.js";
+import { PHASE_12_COMPATIBILITY } from "./schema-version.js";
 
 export interface KernelApplication {
   readonly http: FastifyInstance;
@@ -35,8 +41,14 @@ export interface KernelApplication {
   close(): Promise<void>;
 }
 
+export interface CreateApplicationOptions {
+  /** Internal deterministic-evaluation isolation; never sourced from runtime config. */
+  readonly agentTurnQueueName?: string;
+}
+
 export async function createApplication(
   config: KernelConfig,
+  options: CreateApplicationOptions = {},
 ): Promise<KernelApplication> {
   const clock = new SystemClock();
   const ids = new UuidV7Generator();
@@ -51,7 +63,7 @@ export async function createApplication(
   });
   try {
     await database.assertRuntimeRole("durbash_app");
-    await database.assertMigrationCompatibility(PHASE_11_COMPATIBILITY);
+    await database.assertMigrationCompatibility(PHASE_12_COMPATIBILITY);
   } catch (error) {
     await database.destroy();
     throw error;
@@ -73,6 +85,27 @@ export async function createApplication(
           config.pagination.cursorSecret,
           config.pagination.previousCursorSecret,
         );
+  const channelWebhookService =
+    config.channel.provider === "twilio_sms"
+      ? new SignedTwilioWebhookService(
+          {
+            accountSid: config.channel.accountSid,
+            webhookAuthToken: requireWebhookAuthToken(
+              config.channel.webhookAuthToken,
+            ),
+            webhookBaseUrl: config.channel.webhookBaseUrl,
+          },
+          new PostgresTwilioWebhookPersistence(database, unitOfWork, ids, {
+            jobMaxAttempts: config.worker.maxAttempts,
+            outboxMaxAttempts: config.outbox.maxAttempts,
+            modelProvider: config.llm.provider,
+            modelName: config.llm.model,
+            ...(options.agentTurnQueueName === undefined
+              ? {}
+              : { agentTurnQueueName: options.agentTurnQueueName }),
+          }),
+        )
+      : undefined;
 
   let http: FastifyInstance;
   try {
@@ -82,7 +115,7 @@ export async function createApplication(
       ids,
       database,
       lifecycle,
-      migrationCompatibility: PHASE_11_COMPATIBILITY,
+      migrationCompatibility: PHASE_12_COMPATIBILITY,
       authenticator,
       resolveActor: new ResolveActor(unitOfWork, memberships),
       listAgents: new ListAgents(unitOfWork, agents),
@@ -125,6 +158,7 @@ export async function createApplication(
           outboxMaxAttempts: config.outbox.maxAttempts,
         },
       ),
+      ...(channelWebhookService === undefined ? {} : { channelWebhookService }),
     });
   } catch (error) {
     await database.destroy();
@@ -175,4 +209,16 @@ export async function createApplication(
       return closePromise;
     },
   };
+}
+
+function requireWebhookAuthToken(value: string | null): string {
+  if (value === null) {
+    throw applicationFailure({
+      code: "CHANNEL_WEBHOOK_CONFIG_INVALID",
+      category: "INTERNAL",
+      retryable: false,
+      safeMessage: "The channel webhook credential is unavailable",
+    });
+  }
+  return value;
 }

@@ -187,7 +187,7 @@ describe("Phase 6 product dependency perimeter", () => {
     const operationalStatus = status.json<OperationalStatusResponse>();
     expect(operationalStatus).toMatchObject({
       lifecycle: "READY",
-      migrationVersion: 35,
+      migrationVersion: 36,
     });
     expect(typeof operationalStatus.queuedJobs).toBe("number");
     expect(typeof operationalStatus.deadLetterOutboxEvents).toBe("number");

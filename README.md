@@ -1,4 +1,4 @@
-# Durbash kernel — Phase 0 foundation through Phase 11 live-provider control
+# Durbash kernel — Phase 0 foundation through Phase 12 guarded SMS delivery
 
 Durbash is an executable multi-tenant SaaS kernel. Phase 0 establishes the
 security, transaction, reliability, testing, and evaluation boundaries. Phase
@@ -23,8 +23,11 @@ immutable artifacts and versions, lease-fenced atomic publication, explicit
 current-version pointers, and content-safe lifecycle diagnostics. Phase 11
 adds an explicitly authorized, worker-only OpenAI Responses API path with
 pinned models, controlled egress, bounded process-local quotas, content-safe
-telemetry, and separate live evaluation. The repository is an internal MVP
-that deliberately refuses production boot, not a production release.
+telemetry, and separate live evaluation. Phase 12 adds one guarded text-only
+Twilio SMS adapter with signed inbound forms, server-owned tenant routing,
+durable delivery attempts, consent/ownership fences, and monotonic delivery
+receipts. The repository is an internal MVP that deliberately refuses
+production boot, not a production release.
 
 ## What is implemented
 
@@ -157,8 +160,9 @@ that deliberately refuses production boot, not a production release.
   assertion-family rates, weighted scenario scores, semantic scores,
   measurements, and repeated-run stability. Structured failure attribution
   retains critical hard failures without averaging them away.
-- The current `kernel-smoke` suite version `7` contains 31 scenarios and
-  executes 44 deterministic runs. Its eight Phase 5 scenarios account for 18
+- The current `kernel-smoke` suite version `8` contains 32 scenarios and
+  executes 46 deterministic runs, with 510 passing assertions and 36 passing
+  semantic judgements. Its eight Phase 5 scenarios account for 18
   runs: eight repeated cross-subsystem runs,
   four repeated unsupported-fact rejection runs, adversarial tenant/permission
   filtering, false action success after tool denial, a multi-turn
@@ -171,6 +175,9 @@ that deliberately refuses production boot, not a production release.
   embedding contract; they do not inject candidate scores. Their retrieval
   traces expose only the persisted run metadata, while governance and index
   coverage diagnostics remain assertion-only state.
+  One Phase 12 channel scenario adds two runs across the signed ingress,
+  application, PostgreSQL, job, worker, injected transport, and signed callback
+  boundaries.
 - `pnpm eval:smoke` compares the candidate with the committed, versioned
   baseline and rejects critical failures, score regression, missing/low
   subsystem scores, budget excess, suite drift, removed/changed scenarios, or
@@ -186,9 +193,14 @@ that deliberately refuses production boot, not a production release.
   hybrid retrieval twice. Its private fixture is verified before mutation and
   fully removed afterward. The report contains only safe classifications,
   counts, hashes, and references—not its raw artifact, query, or canary.
-- Candidate reports use `kernel-mvp-phase11+<source-revision>` and
-  `phase10-governed-ingestion-fixtures-v1`; Knowledge pipeline, embedding, and
+- Candidate reports use `kernel-mvp-phase12+<source-revision>` and
+  `phase12-twilio-sms-fixtures-v1`; Knowledge pipeline, embedding, and
   reranker fields retain their exact Phase 9 component identities.
+- Baseline version `11` records the reviewed Phase 12 suite/build/count
+  promotion. Its channel scenario uses an injected transport, covers signed admission,
+  source/binding/worker authority, atomic replay-safe persistence, send-time
+  policy, 429-only retry, ambiguous reconciliation, and signed monotonic
+  callbacks, and emits content-safe evidence. It never uses live Twilio.
 - `pnpm eval:live:model` is a separately authorized, capped stochastic suite.
   It is excluded from CI and never changes the deterministic baseline.
 
@@ -394,6 +406,67 @@ that deliberately refuses production boot, not a production release.
 - Phase 11 reuses schema 35. Production boot and non-loopback binding remain
   disabled.
 
+### Phase 12 guarded Twilio SMS channel
+
+- `CHANNEL_PROVIDER=disabled` remains the local, combined-process, CI, and
+  deterministic-evaluation default. Twilio requires explicit live-channel and
+  data-egress acknowledgments, `PHASE1_ENABLED=true`, and separate `api` and
+  `worker` processes; combined `all` mode is rejected.
+- The API retains only `TWILIO_WEBHOOK_AUTH_TOKEN` and exposes the dedicated
+  signed form routes `/webhooks/v1/twilio/sms/inbound` and
+  `/webhooks/v1/twilio/sms/status/{deliveryAttemptId}`. The worker retains only
+  a restricted Twilio API key SID/secret plus the binding service-principal ID
+  for outbound Messages API requests. Ambient generic Twilio credential
+  aliases are scrubbed.
+- The webhook signature is checked against the exact configured canonical
+  HTTPS URL before normalized provider data reaches tenant persistence.
+  For new inbound work, Account SID plus destination business number must
+  resolve a server-owned active workspace/binding; the source number must
+  already be an active pre-provisioned contact address. Provider input never
+  chooses a tenant, and unknown contacts are not created. The
+  Bearer-authenticated product `/messages` route remains `LOCAL`-only and cannot
+  inject an SMS Message or AgentRun; signed provider ingress is the only SMS
+  admission path.
+- An admissible inbound text commits its deduplicated provider receipt,
+  deterministic SMS conversation, Message, ownership decision, AgentRun/job
+  when allowed, audit, and event evidence atomically before reasoning. Exact
+  replay cannot create another message or run; media is rejected.
+- Agent finalization persists the outbound Message as `PENDING`, one delivery
+  attempt/event, and an identity-only `conversation.sms.deliver` job on the
+  credential/principal-partitioned
+  `channel-delivery.twilio-sms.<partition-hash>` queue family. SMS transport is
+  not an outbox handler; domain outbox events continue to use local capture.
+- The delivery worker rechecks the current job lease, binding, ownership,
+  automation, contact-address status, consent, and opt-out immediately before
+  send. Its `SERVICE`/`API_KEY` actor must equal the binding service principal,
+  and the configured Account/API-key SIDs must match the binding references;
+  mismatch is durably `SUPPRESSED`. Empty or over-8192-byte SMS output is also
+  suppressed before any network call. Only an authoritative HTTP 429 may retry
+  within the attempt ceiling; other explicit 4xx responses fail permanently.
+  HTTP 408, every 5xx, timeout, crash after possible dispatch, oversized
+  response, or malformed success becomes `RECONCILIATION_REQUIRED` and is never
+  blindly resent.
+- Provider acceptance means `SENT`, not `DELIVERED`. Signed, deduplicated
+  callbacks apply a monotonic `SENT`/`DELIVERED`/`READ` or terminal failure
+  transition and cannot regress later state. The attempt ID in the callback
+  path is only a locator: the exact-URL signature plus account, binding,
+  address, and provider-identity checks remain mandatory. Callback `To` is
+  optional because Twilio can vary status fields; an omitted value uses the
+  locked attempt graph, while a supplied value must match its contact address.
+  A valid callback can
+  attach the provider Message SID after a lost send response. A disabled
+  binding blocks new inbound/send work but remains locatable for such an
+  authenticated historical receipt. Because Twilio receives the callback URL
+  only in the provider request sent after durable `SENDING`, a signed callback
+  against `PENDING` is ignored without changing state or attaching its SID. Raw
+  forms/responses, customer content, unsafe provider errors, and credentials
+  are excluded from reliability and observability evidence.
+- Migration `0036_twilio_sms_channel.sql` advances exact schema compatibility
+  to 36 with forced-RLS channel bindings, pre-provisioned contact addresses,
+  provider receipts, delivery attempts, and append-only delivery events.
+  Production boot, non-loopback binding, and unreviewed tunnel/proxy exposure
+  remain disabled.
+
 The canonical fixture accepts:
 
 > My budget can go up to ₹70 lakh if it is close to the metro. Can we view
@@ -440,6 +513,7 @@ The relevant local flags are:
 | `KERNEL_PROCESS_MODE`       | `all`         | Runs API and worker together; `api` and `worker` split the processes.  |
 | `KERNEL_WORKER_ENABLED`     | `true`        | Claims foundation, Agent, post-turn, and Knowledge-ingestion jobs.     |
 | `OUTBOX_DISPATCHER_ENABLED` | `true`        | Dispatches outbox rows to the local-capture handlers.                  |
+| `CHANNEL_PROVIDER`          | `disabled`    | Disables transport; guarded `twilio_sms` requires split processes.     |
 | `LLM_PROVIDER`              | `fake`        | Uses deterministic fake; guarded `openai` requires split processes.    |
 
 Phase 7 keeps `AUTH_MODE=dev_jwt` as the local default. OIDC mode requires
@@ -467,6 +541,23 @@ a matching active immutable Agent configuration. See the
 before publishing a live Agent configuration or running the separately capped
 `pnpm eval:live:model` suite. The paid evaluation command reads only its
 process environment and deliberately ignores the repository `.env`.
+
+Phase 12 keeps external messaging disabled by default. Twilio SMS requires
+separate API/worker processes, explicit channel/data-egress authorization, an
+exact Account SID and canonical callback base, and process-specific webhook or
+outbound credentials. Each worker also requires the exact binding
+`TWILIO_SERVICE_PRINCIPAL_ID`; its Account SID, API-key SID, and principal form
+the content-safe delivery-queue partition. `TWILIO_MAX_OUTBOUND_ATTEMPTS` cannot
+exceed `JOB_MAX_ATTEMPTS`, and the final infrastructure claim terminalizes a
+retryable provider rejection instead of stranding a `PENDING` message. The
+Twilio invocation timeout must leave at least 1000 ms
+inside both `JOB_LEASE_MS` and the fixed 30-second delivery-job timeout for the
+fenced result write. Applying migration 0036 requires draining all schema-35
+processes first. See the
+[Phase 12 Twilio SMS runbook](docs/runbooks/phase12-twilio-sms-delivery.md)
+before provisioning a binding, configuring a callback, enabling delivery, or
+handling an ambiguous send. This phase does not authorize public ingress; do
+not expose the loopback kernel through a tunnel or proxy.
 
 Phase 9 has no mutable embedding feature flag. The seed indexes its governed
 chunks atomically, and `pnpm db:knowledge:index` idempotently indexes chunks
@@ -504,6 +595,18 @@ Unauthenticated local health routes:
 - `GET /health/live`
 - `GET /health/ready`
 
+Provider-authenticated channel routes, registered only when guarded Twilio SMS
+is composed:
+
+- `POST /webhooks/v1/twilio/sms/inbound`
+- `POST /webhooks/v1/twilio/sms/status/{deliveryAttemptId}`
+
+These routes do not accept product Bearer or tenant selectors. They require a
+bounded form body and valid `X-Twilio-Signature` for the exact canonical URL.
+The delivery-attempt path ID is a locator, not authorization; callbacks also
+must match the configured account, server-owned binding, contact address, and
+provider identity. The loopback-only host guard remains in force.
+
 Versioned product dependency routes:
 
 - `GET /api/v1/contacts`
@@ -519,6 +622,10 @@ Versioned product dependency routes:
 - `GET /api/v1/knowledge/ingestions/:ingestionId`
 - `GET /api/v1/operations/status`
 - `GET /metrics` when `METRICS_ENABLED=true`
+
+The product `POST /api/v1/conversations/:conversationId/messages` route admits
+`LOCAL` conversations only. It cannot be used to bypass signed provider ingress
+for an SMS conversation.
 
 The three product list routes accept only `limit` and `cursor`; all other
 product query parameters remain closed. Their responses include nullable
@@ -585,7 +692,10 @@ for asynchronous source admission, publication evidence, failure triage, and
 recovery, and the
 [Phase 11 controlled-provider runbook](docs/runbooks/phase11-controlled-openai-provider.md)
 for provider activation, process isolation, evaluation, incident handling, and
-fake restoration.
+fake restoration, and the
+[Phase 12 Twilio SMS runbook](docs/runbooks/phase12-twilio-sms-delivery.md)
+for channel provisioning, signed ingress, delivery operation, reconciliation,
+and rollback.
 
 ## Verify
 
@@ -635,6 +745,7 @@ Do not persist `ALLOW_KERNEL_EVALUATION_MUTATIONS=true` in `.env`. See the
 [hybrid Knowledge retrieval ADR](docs/adrs/0015-hybrid-knowledge-retrieval.md),
 [governed asynchronous Knowledge ingestion ADR](docs/adrs/0016-governed-asynchronous-knowledge-ingestion.md),
 [controlled OpenAI provider ADR](docs/adrs/0017-controlled-openai-live-provider.md),
+[controlled Twilio SMS ADR](docs/adrs/0018-controlled-twilio-sms-channel.md),
 [Phase 1 threat model](docs/security/phase-1-threat-model.md),
 [Phase 3 threat model](docs/security/phase-3-threat-model.md),
 [Phase 4 threat model](docs/security/phase-4-threat-model.md),
@@ -643,8 +754,9 @@ Do not persist `ALLOW_KERNEL_EVALUATION_MUTATIONS=true` in `.env`. See the
 [Phase 7 threat model](docs/security/phase-7-threat-model.md),
 [Phase 8 threat model](docs/security/phase-8-threat-model.md),
 [Phase 9 threat model](docs/security/phase-9-threat-model.md),
-[Phase 10 threat model](docs/security/phase-10-threat-model.md), and the
-[Phase 11 threat model](docs/security/phase-11-threat-model.md) for detail.
+[Phase 10 threat model](docs/security/phase-10-threat-model.md),
+[Phase 11 threat model](docs/security/phase-11-threat-model.md), and the
+[Phase 12 threat model](docs/security/phase-12-threat-model.md) for detail.
 
 ## MVP boundary
 
@@ -652,15 +764,18 @@ The MVP remains local by design. It has a stable product-dependency API, an
 OIDC/JWKS verifier contract, complete signed cursor traversal, and a
 bounded provider-neutral model-attempt contract, but no internet-facing
 customer deployment, selected/operated production IdP, workload identity,
-trusted TLS ingress, production model provider, external channel, external tool
-integration, actual viewing scheduler, human approval UI, billing, distributed
+trusted TLS ingress, production model provider, external tool integration,
+actual viewing scheduler, human approval UI, billing, distributed
 rate limiting, multi-region operation, or public deployment. The default model
 is still the in-process scripted fake and makes no network call. Phase 11's
 explicitly enabled OpenAI path is a controlled local experiment; its small live
-suite and durable attempts are not production-provider evidence. HTTP and model
-concurrency/rate/circuit controls are process-local containment, not fleet-wide
-abuse protection, billing, or customer quotas. Stateless tokens have no
-introspection or proof-of-possession, and paginated reads are
+suite and durable attempts are not production-provider evidence. Phase 12's
+explicitly enabled Twilio SMS path is a controlled text transport with
+pre-provisioned identities and durable receipt/delivery evidence; the
+loopback-only guard prevents it from serving as public provider ingress. HTTP
+and model concurrency/rate/circuit controls are process-local containment, not
+fleet-wide abuse protection, billing, or customer quotas. Stateless tokens
+have no introspection or proof-of-possession, and paginated reads are
 live/read-committed rather than materialized snapshots. Knowledge retrieval
 uses local PostgreSQL full-text search plus exact pgvector search over a
 deterministic feature-hash embedding;
@@ -669,7 +784,10 @@ semantic quality or corpus-scale performance. Knowledge ingestion uses local
 extractors and bounded PostgreSQL artifact bytes; it has no production object
 store, OCR, hosted provider, crawler, cache, ANN index, retention/erasure
 workflow, or corpus-scale processing evidence. The outbox handlers record
-local capture rather than publishing to a broker or provider. Memory can be
+local capture rather than publishing to a broker or provider. Twilio SMS uses
+a separate credential/principal-partitioned `channel-delivery.twilio-sms.*`
+job; it does not turn domain-outbox completion into customer-delivery evidence.
+Memory can be
 promoted only by the closed
 deterministic policy for runs that snapshot exactly `state_policy_version=1`;
 policy 0 remains candidate-only. Production boot remains disabled: development
@@ -683,7 +801,9 @@ controls, corpus-scale/backfill indexing, model-space migration, ANN tuning,
 and stochastic relevance gates are also deferred.
 Phase 4 can create only an unassigned, no-due-time internal CRM task through
 the closed `crm.create_task@1` contract; ambiguous writes require manual
-reconciliation and every external action remains deferred.
+reconciliation and every external business/tool action remains deferred. The
+Phase 12 SMS capability transports conversation messages only; it does not
+authorize scheduling, booking, campaigns, payments, or another tool action.
 Phase 5 release evidence uses a scripted fake model, fixed fixtures, and a
 deterministic trace-evidence judge. Its eight-run cross-subsystem scenario
 proves adapter reproducibility, while four identical unsupported-fact runs make

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { Value } from "@sinclair/typebox/value";
 
 import {
   loadConfig,
   loadRuntimeConfig,
   loadRuntimeConfigForMode,
 } from "./load-config.js";
+import { KernelConfigSchema } from "./schema.js";
 
 const validEnv: NodeJS.ProcessEnv = {
   NODE_ENV: "test",
@@ -14,10 +16,42 @@ const validEnv: NodeJS.ProcessEnv = {
   DEV_JWT_SECRET: "a-test-secret-that-is-at-least-32-bytes",
 };
 
+const twilioAccountSid = `AC${"a".repeat(32)}`;
+const twilioApiKeySid = `SK${"b".repeat(32)}`;
+const twilioWebhookAuthToken = "twilio-webhook-auth-token-canary";
+const twilioApiKeySecret = "twilio-api-key-secret-canary";
+const twilioServicePrincipalId = "00000000-0000-7000-8000-000000000900";
+
+const validTwilioApiEnv: NodeJS.ProcessEnv = {
+  ...validEnv,
+  KERNEL_PROCESS_MODE: "api",
+  CHANNEL_PROVIDER: "twilio_sms",
+  ALLOW_LIVE_CHANNEL: "true",
+  TWILIO_DATA_EGRESS_ACKNOWLEDGED: "true",
+  TWILIO_ACCOUNT_SID: twilioAccountSid,
+  TWILIO_WEBHOOK_BASE_URL: "https://webhooks.example.test/twilio",
+  TWILIO_WEBHOOK_AUTH_TOKEN: twilioWebhookAuthToken,
+};
+
+const validTwilioWorkerEnv: NodeJS.ProcessEnv = {
+  ...validEnv,
+  KERNEL_PROCESS_MODE: "worker",
+  CHANNEL_PROVIDER: "twilio_sms",
+  ALLOW_LIVE_CHANNEL: "true",
+  TWILIO_DATA_EGRESS_ACKNOWLEDGED: "true",
+  TWILIO_ACCOUNT_SID: twilioAccountSid,
+  TWILIO_WEBHOOK_BASE_URL: "https://webhooks.example.test/twilio",
+  TWILIO_API_KEY_SID: twilioApiKeySid,
+  TWILIO_API_KEY_SECRET: twilioApiKeySecret,
+  TWILIO_SERVICE_PRINCIPAL_ID: twilioServicePrincipalId,
+};
+
 describe("loadConfig", () => {
   it("loads safe Phase 0 defaults", () => {
     const config = loadConfig(validEnv);
     expect(config.repository).toBe("postgres");
+    expect(config.channel).toEqual({ provider: "disabled" });
+    expect(Object.isFrozen(config.channel)).toBe(true);
     expect(config.llm).toEqual({
       provider: "fake",
       model: "scripted-phase1",
@@ -45,6 +79,271 @@ describe("loadConfig", () => {
       previousCursorSecret: null,
     });
     expect(Object.isFrozen(config.pagination)).toBe(true);
+  });
+
+  it("requires every explicit Twilio live-channel guard and isolated process modes", () => {
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        ALLOW_LIVE_CHANNEL: undefined,
+      }),
+    ).toThrow(/ALLOW_LIVE_CHANNEL=true/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        ALLOW_LIVE_CHANNEL: "yes",
+      }),
+    ).toThrow(/ALLOW_LIVE_CHANNEL must be true or false/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        TWILIO_DATA_EGRESS_ACKNOWLEDGED: undefined,
+      }),
+    ).toThrow(/TWILIO_DATA_EGRESS_ACKNOWLEDGED=true/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        KERNEL_PROCESS_MODE: "all",
+      }),
+    ).toThrow(/requires isolated api and worker process modes/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        PHASE1_ENABLED: "false",
+      }),
+    ).toThrow(/requires PHASE1_ENABLED=true/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        TWILIO_ACCOUNT_SID: undefined,
+      }),
+    ).toThrow(/TWILIO_ACCOUNT_SID is required/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        TWILIO_WEBHOOK_BASE_URL: undefined,
+      }),
+    ).toThrow(/TWILIO_WEBHOOK_BASE_URL is required/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioApiEnv,
+        TWILIO_WEBHOOK_AUTH_TOKEN: undefined,
+      }),
+    ).toThrow(/TWILIO_WEBHOOK_AUTH_TOKEN is required/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        TWILIO_API_KEY_SID: undefined,
+      }),
+    ).toThrow(/TWILIO_API_KEY_SID is required/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        TWILIO_API_KEY_SECRET: undefined,
+      }),
+    ).toThrow(/TWILIO_API_KEY_SECRET is required/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        TWILIO_SERVICE_PRINCIPAL_ID: undefined,
+      }),
+    ).toThrow(/TWILIO_SERVICE_PRINCIPAL_ID is required/);
+  });
+
+  it("loads canonical bounded Twilio configuration with mode-specific credentials", () => {
+    const api = loadRuntimeConfigForMode("api", {
+      ...validTwilioApiEnv,
+      TWILIO_WEBHOOK_BASE_URL: "HTTPS://WEBHOOKS.EXAMPLE.TEST:443/twilio///",
+      TWILIO_API_KEY_SID: twilioApiKeySid,
+      TWILIO_API_KEY_SECRET: twilioApiKeySecret,
+    });
+    expect(api.channel).toEqual({
+      provider: "twilio_sms",
+      accountSid: twilioAccountSid,
+      webhookBaseUrl: "https://webhooks.example.test/twilio",
+      webhookAuthToken: twilioWebhookAuthToken,
+      apiKeySid: null,
+      apiKeySecret: null,
+      servicePrincipalId: null,
+      dataEgressAcknowledged: true,
+      invocationTimeoutMs: 5000,
+      maxResponseBytes: 65_536,
+      maxOutboundAttempts: 3,
+    });
+    expect(JSON.stringify(api.channel)).not.toContain(twilioApiKeySecret);
+    expect(Object.isFrozen(api.channel)).toBe(true);
+
+    const worker = loadRuntimeConfigForMode("worker", {
+      ...validTwilioWorkerEnv,
+      TWILIO_WEBHOOK_AUTH_TOKEN: twilioWebhookAuthToken,
+    });
+    expect(worker.channel.provider).toBe("twilio_sms");
+    if (worker.channel.provider !== "twilio_sms") {
+      throw new Error("expected Twilio SMS");
+    }
+    expect(worker.channel.webhookAuthToken).toBeNull();
+    expect(worker.channel.apiKeySid).toBe(twilioApiKeySid);
+    expect(worker.channel.apiKeySecret).toBe(twilioApiKeySecret);
+    expect(worker.channel.servicePrincipalId).toBe(twilioServicePrincipalId);
+    expect(JSON.stringify(worker.channel)).not.toContain(
+      twilioWebhookAuthToken,
+    );
+  });
+
+  it.each([
+    ["account SID prefix", { TWILIO_ACCOUNT_SID: `SK${"a".repeat(32)}` }],
+    ["account SID length", { TWILIO_ACCOUNT_SID: `AC${"a".repeat(31)}` }],
+    ["account SID alphabet", { TWILIO_ACCOUNT_SID: `AC${"z".repeat(32)}` }],
+    ["HTTP webhook URL", { TWILIO_WEBHOOK_BASE_URL: "http://example.test" }],
+    [
+      "credentialed webhook URL",
+      { TWILIO_WEBHOOK_BASE_URL: "https://user@example.test" },
+    ],
+    [
+      "query-bearing webhook URL",
+      { TWILIO_WEBHOOK_BASE_URL: "https://example.test/hook?secret=value" },
+    ],
+    [
+      "fragment-bearing webhook URL",
+      { TWILIO_WEBHOOK_BASE_URL: "https://example.test/hook#fragment" },
+    ],
+    [
+      "surrounding URL whitespace",
+      { TWILIO_WEBHOOK_BASE_URL: " https://example.test/hook" },
+    ],
+    ["timeout lower bound", { TWILIO_INVOCATION_TIMEOUT_MS: "99" }],
+    ["timeout upper bound", { TWILIO_INVOCATION_TIMEOUT_MS: "30001" }],
+    ["response lower bound", { TWILIO_MAX_RESPONSE_BYTES: "1023" }],
+    ["response upper bound", { TWILIO_MAX_RESPONSE_BYTES: "262145" }],
+    ["attempt lower bound", { TWILIO_MAX_OUTBOUND_ATTEMPTS: "0" }],
+    ["attempt upper bound", { TWILIO_MAX_OUTBOUND_ATTEMPTS: "11" }],
+  ])("rejects invalid Twilio %s", (_label, override) => {
+    expect(() => loadConfig({ ...validTwilioApiEnv, ...override })).toThrow();
+  });
+
+  it("rejects malformed worker API-key credentials", () => {
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        TWILIO_API_KEY_SID: `AC${"b".repeat(32)}`,
+      }),
+    ).toThrow(/SK followed by 32 hex digits/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        TWILIO_API_KEY_SECRET: "secret with whitespace",
+      }),
+    ).toThrow(/bounded identifier without whitespace/);
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        TWILIO_SERVICE_PRINCIPAL_ID: "not-a-principal",
+      }),
+    ).toThrow(/must be a UUID/);
+  });
+
+  it("keeps the Twilio invocation deadline inside the delivery-job lease", () => {
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        JOB_LEASE_MS: "6000",
+        TWILIO_INVOCATION_TIMEOUT_MS: "5001",
+      }),
+    ).toThrow(/must leave at least 1000ms inside/u);
+  });
+
+  it("keeps physical SMS attempts within the infrastructure claim budget", () => {
+    expect(() =>
+      loadConfig({
+        ...validTwilioWorkerEnv,
+        JOB_MAX_ATTEMPTS: "2",
+        TWILIO_MAX_OUTBOUND_ATTEMPTS: "3",
+      }),
+    ).toThrow(/cannot exceed JOB_MAX_ATTEMPTS/u);
+  });
+
+  it("rejects unknown channel providers and keeps the discriminated schema exact", () => {
+    expect(() =>
+      loadConfig({ ...validEnv, CHANNEL_PROVIDER: "not-a-provider" }),
+    ).toThrow(/channel/);
+
+    const disabled = loadConfig(validEnv);
+    expect(
+      Value.Check(KernelConfigSchema, {
+        ...disabled,
+        channel: { provider: "disabled", unexpected: true },
+      }),
+    ).toBe(false);
+    const api = loadConfig(validTwilioApiEnv);
+    expect(
+      Value.Check(KernelConfigSchema, {
+        ...api,
+        channel: { ...api.channel, unexpected: true },
+      }),
+    ).toBe(false);
+  });
+
+  it("scrubs disabled and mode-inapplicable Twilio credential channels", () => {
+    const originalEnvironment = { ...process.env };
+    const forbiddenCanaries = {
+      TWILIO_AUTH_TOKEN: "forbidden-master-token-canary",
+      TWILIO_API_KEY: "forbidden-api-key-canary",
+      TWILIO_API_SECRET: "forbidden-api-secret-canary",
+    };
+
+    try {
+      Object.assign(process.env, validTwilioApiEnv, forbiddenCanaries, {
+        TWILIO_API_KEY_SID: twilioApiKeySid,
+        TWILIO_API_KEY_SECRET: twilioApiKeySecret,
+        TWILIO_SERVICE_PRINCIPAL_ID: twilioServicePrincipalId,
+      });
+      const api = loadRuntimeConfigForMode("api");
+      expect(api.channel.provider).toBe("twilio_sms");
+      expect(process.env["TWILIO_WEBHOOK_AUTH_TOKEN"]).toBe(
+        twilioWebhookAuthToken,
+      );
+      expect(process.env["TWILIO_API_KEY_SID"]).toBeUndefined();
+      expect(process.env["TWILIO_API_KEY_SECRET"]).toBeUndefined();
+      expect(process.env["TWILIO_SERVICE_PRINCIPAL_ID"]).toBeUndefined();
+      for (const name of Object.keys(forbiddenCanaries)) {
+        expect(process.env[name]).toBeUndefined();
+      }
+
+      Object.assign(process.env, validTwilioWorkerEnv, forbiddenCanaries, {
+        TWILIO_WEBHOOK_AUTH_TOKEN: twilioWebhookAuthToken,
+      });
+      const worker = loadRuntimeConfigForMode("worker");
+      expect(worker.channel.provider).toBe("twilio_sms");
+      expect(process.env["TWILIO_WEBHOOK_AUTH_TOKEN"]).toBeUndefined();
+      expect(process.env["TWILIO_API_KEY_SID"]).toBe(twilioApiKeySid);
+      expect(process.env["TWILIO_API_KEY_SECRET"]).toBe(twilioApiKeySecret);
+      for (const name of Object.keys(forbiddenCanaries)) {
+        expect(process.env[name]).toBeUndefined();
+      }
+
+      Object.assign(process.env, validEnv, forbiddenCanaries, {
+        KERNEL_PROCESS_MODE: "api",
+        CHANNEL_PROVIDER: "disabled",
+        TWILIO_ACCOUNT_SID: twilioAccountSid,
+        TWILIO_WEBHOOK_AUTH_TOKEN: twilioWebhookAuthToken,
+        TWILIO_API_KEY_SID: twilioApiKeySid,
+        TWILIO_API_KEY_SECRET: twilioApiKeySecret,
+        TWILIO_SERVICE_PRINCIPAL_ID: twilioServicePrincipalId,
+      });
+      const disabled = loadRuntimeConfigForMode("api");
+      expect(disabled.channel).toEqual({ provider: "disabled" });
+      expect(process.env["TWILIO_ACCOUNT_SID"]).toBeUndefined();
+      expect(process.env["TWILIO_WEBHOOK_AUTH_TOKEN"]).toBeUndefined();
+      expect(process.env["TWILIO_API_KEY_SID"]).toBeUndefined();
+      expect(process.env["TWILIO_API_KEY_SECRET"]).toBeUndefined();
+      expect(process.env["TWILIO_SERVICE_PRINCIPAL_ID"]).toBeUndefined();
+      expect(JSON.stringify(disabled)).not.toContain("twilio-");
+    } finally {
+      for (const name of Object.keys(process.env)) {
+        if (!Object.hasOwn(originalEnvironment, name)) delete process.env[name];
+      }
+      Object.assign(process.env, originalEnvironment);
+    }
   });
 
   it("rejects an in-memory runtime repository", () => {

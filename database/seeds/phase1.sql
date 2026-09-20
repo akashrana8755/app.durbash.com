@@ -1048,3 +1048,101 @@ WHERE workspace_id IN (
           '00000000-0000-7000-8000-000000000202'
       )
   AND current_config_version < 7;
+
+-- Phase 12 exercises tenant-safe Twilio SMS routing without storing any live
+-- provider credential. AC/SK values and E.164 numbers are reserved fixtures.
+INSERT INTO conversation.channel_bindings (
+    workspace_id,
+    channel_binding_id,
+    channel_code,
+    provider_code,
+    provider_account_id,
+    business_address,
+    credential_reference,
+    agent_id,
+    service_principal_id,
+    status,
+    created_by_principal_id,
+    created_at,
+    updated_at
+)
+VALUES
+    (
+        '00000000-0000-7000-8000-000000000001',
+        '12000000-0000-7000-8000-000000000001',
+        'SMS',
+        'TWILIO',
+        'AC00000000000000000000000000000001',
+        '+15550101001',
+        'SK00000000000000000000000000000001',
+        '00000000-0000-7000-8000-000000000201',
+        '00000000-0000-7000-8000-000000000900',
+        'ACTIVE',
+        '00000000-0000-7000-8000-000000000101',
+        '2026-09-04 00:00:00+00',
+        '2026-09-04 00:00:00+00'
+    ),
+    (
+        '00000000-0000-7000-8000-000000000002',
+        '12000000-0000-7000-8000-000000000002',
+        'SMS',
+        'TWILIO',
+        'AC00000000000000000000000000000002',
+        '+15550202002',
+        'SK00000000000000000000000000000002',
+        '00000000-0000-7000-8000-000000000202',
+        '00000000-0000-7000-8000-000000000900',
+        'ACTIVE',
+        '00000000-0000-7000-8000-000000000102',
+        '2026-09-04 00:00:00+00',
+        '2026-09-04 00:00:00+00'
+    )
+ON CONFLICT DO NOTHING;
+
+INSERT INTO conversation.contact_channel_addresses (
+    workspace_id,
+    contact_channel_address_id,
+    channel_binding_id,
+    channel_code,
+    contact_id,
+    address,
+    status,
+    consent_status,
+    consent_source,
+    consent_recorded_at,
+    created_by_principal_id,
+    created_at,
+    updated_at
+)
+VALUES
+    (
+        '00000000-0000-7000-8000-000000000001',
+        '12000000-0000-7000-8000-000000000011',
+        '12000000-0000-7000-8000-000000000001',
+        'SMS',
+        '10000000-0000-7000-8000-000000000001',
+        '+15551111001',
+        'ACTIVE',
+        'OPTED_IN',
+        'TEST_FIXTURE',
+        '2026-09-04 00:00:00+00',
+        '00000000-0000-7000-8000-000000000101',
+        '2026-09-04 00:00:00+00',
+        '2026-09-04 00:00:00+00'
+    ),
+    (
+        '00000000-0000-7000-8000-000000000002',
+        '12000000-0000-7000-8000-000000000012',
+        '12000000-0000-7000-8000-000000000002',
+        'SMS',
+        '10000000-0000-7000-8000-000000000001',
+        '+15552222002',
+        'ACTIVE',
+        'OPTED_IN',
+        'TEST_FIXTURE',
+        '2026-09-04 00:00:00+00',
+        '00000000-0000-7000-8000-000000000102',
+        '2026-09-04 00:00:00+00',
+        '2026-09-04 00:00:00+00'
+    )
+ON CONFLICT DO NOTHING;

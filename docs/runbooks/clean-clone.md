@@ -1,8 +1,7 @@
 # Clean-clone setup
 
-This is the shortest supported path from a fresh checkout to the locally
-verified kernel through Phase 11 controlled live-provider support. The phase
-contracts are:
+This is the shortest supported path from a fresh checkout to the kernel through
+Phase 12 guarded SMS support. The phase contracts are:
 
 - Phase 0 foundation and tenant/database boundaries:
   [database-security runbook](database-security.md);
@@ -23,11 +22,13 @@ contracts are:
 - Phase 8 bounded model gateway and durable attempt policy:
   [model-gateway runbook](phase8-model-gateway.md);
 - Phase 9 tenant-safe hybrid Knowledge retrieval:
-  [hybrid-retrieval runbook](phase9-hybrid-knowledge-retrieval.md); and
+  [hybrid-retrieval runbook](phase9-hybrid-knowledge-retrieval.md);
 - Phase 10 governed asynchronous Knowledge ingestion:
-  [governed-ingestion runbook](phase10-governed-knowledge-ingestion.md); and
+  [governed-ingestion runbook](phase10-governed-knowledge-ingestion.md);
 - Phase 11 controlled OpenAI provider:
-  [controlled-provider runbook](phase11-controlled-openai-provider.md).
+  [controlled-provider runbook](phase11-controlled-openai-provider.md); and
+- Phase 12 guarded Twilio SMS:
+  [SMS delivery runbook](phase12-twilio-sms-delivery.md).
 
 This remains a loopback development kernel. Completing this guide is not
 production-deployment evidence.
@@ -55,12 +56,11 @@ pnpm db:seed
 pnpm db:audit
 ```
 
-The current kernel artifact requires exact database schema version 35. A
+The current kernel artifact requires exact database schema version 36. A
 successful migration applies immutable migrations through
-`0035_phase10_governed_knowledge_ingestion.sql`; `pnpm db:audit` verifies the
-recorded names and checksums. Drain schema-34 API and worker processes before
-applying migration 0035, then restart only a schema-35 artifact after the
-release gates pass.
+`0036_twilio_sms_channel.sql`; `pnpm db:audit` verifies the recorded names and
+checksums. Drain schema-35 API and worker processes before applying migration
+0036, then restart only a schema-36 artifact after the release gates pass.
 
 All credentials in `.env.example` are local-only defaults. Change them if the database is reachable by any other machine. Never commit `.env`.
 
@@ -80,11 +80,19 @@ Published version 6 is the lexical-Knowledge rollback snapshot; version 5 also
 retains tool-registry version 1. Use the phase runbooks above for each
 immutable selection and rollback boundary.
 
-The seed and clean-clone path remain `fake/scripted-phase1`; they perform no
-provider egress and need no OpenAI credential. Phase 11 live mode must use
-separate API/worker processes, a dedicated worker-only credential, explicit
+The seed and clean-clone path remain `fake/scripted-phase1` with
+`CHANNEL_PROVIDER=disabled`; they perform no provider egress and need no
+OpenAI or Twilio credential. Phase 11 live-model mode must use separate
+API/worker processes, a dedicated worker-only credential, explicit
 egress/project/region/retention declarations, and a separately published
-matching immutable Agent configuration. Do not enable it as part of bootstrap.
+matching immutable Agent configuration. Phase 12 Twilio SMS also requires
+separate API/worker processes, explicit live-channel and data-egress
+acknowledgments, a webhook Auth Token isolated to the API, and a restricted API
+key plus matching `TWILIO_SERVICE_PRINCIPAL_ID` authority selector isolated to
+the worker. Its Account SID, API key SID, and principal ID derive the hashed SMS
+delivery queue `channel-delivery.twilio-sms.<partition-hash>`. Do not enable
+either provider as part of bootstrap, and do not expose the loopback server
+through a tunnel or proxy.
 
 ## Run
 
@@ -150,6 +158,26 @@ processing, fenced publication, polling, and PostgreSQL hybrid retrieval twice,
 then removes its verified private graph. It does not treat directly injected
 chunks as ingestion evidence. The optional Phase 11 live-model command is
 separate from bootstrap, CI, and this deterministic baseline.
+
+The committed deterministic baseline version 11 is `kernel-smoke` suite version
+8 with 32 scenarios, 46 run executions, 510 passing assertions, and 36 passing
+semantic judgements. Its registered Phase 12 channel scenario runs twice and
+exercises signed ingress,
+product-route exclusion, server-owned tenant/contact and worker/binding
+authority, atomic admission, complete worker-only database send fencing,
+API-only inbound binding/contact fencing with post-lock permission,
+configuration, and consent reads plus current `job:execute` autonomous-run gating,
+revoked-authority terminal suppression, durable `SENDING` before dispatch, the
+provider-timeout margin, authoritative-429-only retry, synchronous
+acceptance-status allowlisting/`SENT` cap, ambiguous-send reconciliation,
+attempt-specific monotonic callbacks (including disabled-binding historical
+receipts, workspace-wide SID collision rejection, symmetric canonical-first
+provider-SID conflict holds with linked normalized evidence, and
+ignored-terminal identity preservation), and content-safe evidence through an
+injected transport/emulator. The suite/build/fixture metadata and baseline were
+promoted together only after the complete candidate gate and baseline diff were
+reviewed. A live Twilio request is never part of clean-clone, CI, or the
+deterministic baseline.
 
 The browser test needs a one-time Playwright browser install:
 

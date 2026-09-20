@@ -1,4 +1,4 @@
-# Phase 0-11 database
+# Phase 0-12 database
 
 PostgreSQL 18 is the source of truth for the kernel foundation, Phase 1
 vertical slice, Phase 2 context-intelligence trace, Phase 3 deterministic state
@@ -11,7 +11,9 @@ local container uses the `pgvector/pgvector:pg18` image; Phase 9 and Phase 10
 use its fixed-dimension vector type and exact cosine distance. Phase 11 reuses
 the existing immutable Agent configuration, AgentRun snapshot, and durable
 model-attempt structures; it adds no migration and keeps exact compatibility
-at schema version 35.
+at schema version 35. Phase 12 adds tenant-safe Twilio SMS bindings, normalized
+provider receipts, message delivery state, durable attempts/events, and exact
+schema compatibility at version 36.
 
 ## Roles
 
@@ -53,9 +55,11 @@ secrets through `DURBASH_MIGRATOR_PASSWORD`, `DURBASH_APP_PASSWORD`, and
    Phase 1 seed now publishes immutable configuration version 7 with context
    policy 2, knowledge-retrieval policy 2, state policy 1, and tool-registry
    version 2. Published version 6 remains the lexical-retrieval rollback
-   snapshot. The fixture deliberately reuses domain object UUIDs across two
-   workspaces so tests exercise composite tenant keys and FORCE RLS rather than
-   relying on globally unique identifiers for isolation.
+   snapshot. Phase 12 also seeds reserved, non-live Twilio Account/API-key SIDs,
+   business numbers, and opted-in contact-address bindings for both workspaces;
+   it stores no provider secret. The fixture deliberately reuses domain object
+   UUIDs across two workspaces so tests exercise composite tenant keys and
+   FORCE RLS rather than relying on globally unique identifiers for isolation.
 4. Run `database/security/catalog-audit.sql` after migrations. It raises an error
    for unsafe role attributes, ownership drift, missing/weak RLS, non-composite
    tenant keys, cross-tenant foreign keys, PUBLIC privileges, unsafe/unlisted
@@ -66,7 +70,9 @@ secrets through `DURBASH_MIGRATOR_PASSWORD`, `DURBASH_APP_PASSWORD`, and
 - `crm` owns contacts, typed field values, minimal opportunities, Phase 3 typed
   field candidates with terminal decision state, Phase 4 follow-up tasks, and
   an append-only change log.
-- `conversation` owns conversations and append-only local-channel messages.
+- `conversation` owns local/SMS conversations, append-only messages,
+  server-owned channel/contact-address bindings, normalized provider receipts,
+  and outbound delivery attempts/events.
 - `agent_runtime` owns bounded AgentRuns, transition events, normalized model
   invocation metadata, immutable state-policy snapshots, and one bounded
   state-processing lifecycle/decision trace per policy-1 run.
@@ -418,6 +424,105 @@ AgentRun snapshot. This prevents a partial API/worker/configuration rollout from
 creating new unexecutable work, while preserving the historical identity of
 already admitted runs.
 
+## Phase 12 guarded SMS identity and delivery evidence
+
+Migration `0036_twilio_sms_channel.sql` advances exact compatibility from
+schema 35 to schema 36. It adds the minimum durable boundary for one text-only
+Twilio SMS channel:
+
+- `conversation.channel_bindings` owns the Twilio Account SID/destination
+  business-number route, its active/disabled state, assigned Agent, service
+  principal, and the restricted API key SID as `credential_reference`. That SID
+  may be a secret-manager lookup key; the table never stores an Auth Token or
+  API key secret. The provider/account/business-number route is globally unique,
+  so one inbound destination cannot resolve to two workspaces.
+- `conversation.contact_channel_addresses` binds one pre-provisioned E.164
+  address to a tenant contact and binding, with active/blocked and
+  unknown/opted-in/opted-out state plus bounded consent evidence. Phase 12 does
+  not create a CRM contact from an unknown provider address.
+- SMS conversations carry workspace-qualified binding and contact-address
+  references and a bounded thread key. Messages carry the current delivery
+  projection and, after acceptance or an authenticated status receipt, the
+  provider message identifier. Existing local conversations remain valid with
+  no channel binding.
+- `conversation.provider_events` is the durable webhook idempotency receipt. It
+  stores normalized provider identities, processing state, a SHA-256 payload
+  fingerprint, and an optional message link, never the raw form body. Its
+  provider/account/event key is globally unique to stop cross-workspace replay.
+- `conversation.delivery_attempts` records each bounded send attempt, stable
+  logical idempotency identity, provider acceptance identity, response
+  fingerprint, retry classification, and terminal evidence.
+  `conversation.delivery_events` is an append-only, ordered state-transition
+  history and links a signed status receipt when one caused the transition.
+
+The API-only `conversation.resolve_twilio_sms_binding(account_sid,
+business_address)` definer is the narrow pre-tenant routing capability. It may
+locate an active or disabled binding, but only under an active workspace,
+service principal/membership, Agent, and published Agent configuration. This
+allows a historical signed delivery receipt to find its existing attempt after
+the binding is disabled. A valid Twilio signature is still required before the
+API calls it. After resolution, new inbound admission uses an ordinary tenant
+transaction, requires the binding to be `ACTIVE`, and requires the source
+address to match the existing server-owned contact-address record; historical
+callbacks remain reconcilable after that address is blocked. The provider body
+cannot name a workspace or principal. The product `/messages` transaction
+accepts only a `LOCAL` conversation, so a tenant Bearer token cannot bypass
+this boundary to append an SMS Message or AgentRun.
+
+An admitted inbound text commits the normalized provider receipt,
+deterministic SMS conversation, inbound Message, ownership outcome, optional
+AgentRun/job, audit, and event evidence in one tenant transaction. Identical
+provider replay is idempotent; conflicting replay fails closed. Outbound Agent
+finalization commits the outbound Message, initial delivery attempt/event, and
+an identity-only `conversation.sms.deliver` job in the
+`channel-delivery.twilio-sms.<partition-hash>` queue family. The hash binds the
+non-secret Account SID, API-key SID, and service principal so a worker cannot
+claim another credential installation's delivery. This is a dedicated
+reliability job, not an outbox publication.
+
+The worker must recheck its lease; require its `SERVICE`/`API_KEY` actor to equal
+the binding service principal; match deployment Account/API-key SIDs to the
+binding references; and recheck current ownership, automation, conversation,
+binding, address, consent, and opt-out state before changing an attempt to
+`SENDING`. Its provider deadline must leave at least 1000 ms inside both the job
+lease and fixed 30-second delivery-job timeout for the fenced result write.
+Only an authoritative HTTP 429 can create a bounded retry attempt; another
+explicit 4xx fails permanently. HTTP 408, every 5xx, timeout, crash after
+possible dispatch, or untrustworthy success response moves the attempt and
+Message to `RECONCILIATION_REQUIRED`; automatic replay is forbidden. Provider
+acceptance is only `SENT`. Signed, deduplicated status callbacks use the
+attempt-specific path ID only as a locator and must also pass account, binding,
+address, and provider-identity checks. Callback `To` may be absent; the locked
+attempt graph then supplies the expected contact address, while any supplied
+value must match it exactly. A valid callback can attach the provider
+Message SID after a lost send response and advance the projection monotonically,
+but it cannot regress a later state. Twilio receives that callback URL only in
+the request sent after durable `SENDING`; a signed callback against `PENDING`
+is retained as ignored evidence without changing Message/attempt state or
+attaching its SID.
+A disabled binding can accept only this authenticated historical receipt path;
+new inbound and the worker's pre-send fence continue to require `ACTIVE`.
+
+All Phase 12 tenant tables use workspace-leading composite identities,
+workspace-qualified foreign keys, enabled and forced RLS, owner/application/
+worker ACLs, PUBLIC denial, and migration-audited policies. Provider-event
+identity and delivery-event history are mutation-protected. Column grants let
+the API update only callback-owned delivery fields; it cannot rewrite the
+worker-owned provider request ID, response fingerprint, or trigger-owned
+timestamp. The worker retains the request-ID and response-fingerprint fields;
+neither runtime role can target `updated_at` directly. Direct operational table
+repair is not supported; leave ambiguous sends in reconciliation until a
+reviewed resolution capability exists.
+
+Drain every schema-35 API and worker before applying migration 0036, run
+`pnpm db:audit`, and start only schema-36 artifacts after the release gates
+pass. To roll back runtime behavior, stop split processes, restore
+`CHANNEL_PROVIDER=disabled`, and leave the schema and evidence intact. Never
+edit or reverse an applied migration, delete provider receipts, or rewrite
+delivery state to make a retry eligible. See the
+[Phase 12 SMS runbook](../docs/runbooks/phase12-twilio-sms-delivery.md) and
+[Phase 12 threat model](../docs/security/phase-12-threat-model.md).
+
 ## Tenant transactions
 
 Every tenant operation must begin an explicit transaction and set context on
@@ -461,6 +566,16 @@ mutates ingestion state only through lease-fenced Knowledge capabilities; it
 does not gain an application admission path or an unfenced current-pointer
 write. Artifact bytes remain in `knowledge.source_artifacts`, never the job
 payload.
+
+Phase 12 signed ingress resolves only the server-owned route before tenant
+context exists, then opens a normal application transaction using the resolved
+workspace/service principal. New inbound validates an active binding and
+pre-provisioned contact address; a status callback may use a disabled binding
+only to reconcile an existing attempt. Its dedicated credential/principal-
+partitioned `channel-delivery.twilio-sms.*` job contains only the Message UUID;
+the worker reloads content and current policy under tenant context after a
+lease-fenced claim. Provider forms, message
+content, and credentials must never be copied into a job or outbox payload.
 
 Administrative one-shot processing can use `infra.claim_job_by_id` and
 `infra.claim_outbox_event_by_id`. These preserve the same eligibility,

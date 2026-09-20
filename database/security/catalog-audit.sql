@@ -43,7 +43,11 @@ DECLARE
         'knowledge.admit_ingestion(uuid,uuid,uuid,text,text,text,text,text[],timestamp with time zone,timestamp with time zone,jsonb,jsonb,text,bytea,text,text,integer,integer,text)',
         'knowledge.begin_ingestion(uuid,uuid,uuid,text,bigint)',
         'knowledge.publish_ingestion(uuid,uuid,uuid,text,bigint,text,text,text,text,text,text,integer,jsonb,integer,integer)',
-        'knowledge.fail_ingestion(uuid,uuid,uuid,text,bigint,text,jsonb,boolean)'
+        'knowledge.fail_ingestion(uuid,uuid,uuid,text,bigint,text,jsonb,boolean)',
+        'conversation.resolve_twilio_sms_binding(text,text)',
+        'conversation.lock_twilio_sms_inbound_binding_authority(uuid,uuid,uuid,uuid,text,text)',
+        'conversation.lock_twilio_sms_inbound_contact_address(uuid,uuid,uuid,text)',
+        'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
     ]::text[];
 BEGIN
     SELECT oid INTO STRICT v_app_oid
@@ -207,8 +211,13 @@ BEGIN
         'crm.crm_changes',
         'crm.field_candidates',
         'crm.tasks',
+        'conversation.channel_bindings',
+        'conversation.contact_channel_addresses',
         'conversation.conversations',
         'conversation.messages',
+        'conversation.provider_events',
+        'conversation.delivery_attempts',
+        'conversation.delivery_events',
         'agent_runtime.agent_runs',
         'agent_runtime.agent_run_events',
         'agent_runtime.model_invocations',
@@ -979,6 +988,156 @@ BEGIN
 
     IF EXISTS (
         SELECT 1
+        FROM (VALUES
+            ('conversation.channel_bindings', 'workspace_id', 'uuid', true),
+            ('conversation.channel_bindings', 'channel_binding_id', 'uuid', true),
+            ('conversation.channel_bindings', 'provider_account_id', 'text', true),
+            ('conversation.channel_bindings', 'business_address', 'text', true),
+            ('conversation.channel_bindings', 'credential_reference', 'text', true),
+            ('conversation.channel_bindings', 'service_principal_id', 'uuid', true),
+            ('conversation.channel_bindings', 'status', 'text', true),
+            ('conversation.contact_channel_addresses', 'contact_channel_address_id', 'uuid', true),
+            ('conversation.contact_channel_addresses', 'channel_binding_id', 'uuid', true),
+            ('conversation.contact_channel_addresses', 'contact_id', 'uuid', true),
+            ('conversation.contact_channel_addresses', 'address', 'text', true),
+            ('conversation.contact_channel_addresses', 'status', 'text', true),
+            ('conversation.contact_channel_addresses', 'consent_status', 'text', true),
+            ('conversation.conversations', 'channel_binding_id', 'uuid', false),
+            ('conversation.conversations', 'contact_channel_address_id', 'uuid', false),
+            ('conversation.messages', 'delivery_status', 'text', false),
+            ('conversation.messages', 'provider_message_id', 'text', false),
+            ('conversation.provider_events', 'provider_event_id', 'uuid', true),
+            ('conversation.provider_events', 'channel_binding_id', 'uuid', true),
+            ('conversation.provider_events', 'provider_event_key', 'text', true),
+            ('conversation.provider_events', 'provider_message_id', 'text', false),
+            ('conversation.provider_events', 'payload_fingerprint', 'text', true),
+            ('conversation.provider_events', 'processing_status', 'text', true),
+            ('conversation.delivery_attempts', 'delivery_attempt_id', 'uuid', true),
+            ('conversation.delivery_attempts', 'conversation_id', 'uuid', true),
+            ('conversation.delivery_attempts', 'message_id', 'uuid', true),
+            ('conversation.delivery_attempts', 'channel_binding_id', 'uuid', true),
+            ('conversation.delivery_attempts', 'attempt_number', 'integer', true),
+            ('conversation.delivery_attempts', 'logical_idempotency_key', 'text', true),
+            ('conversation.delivery_attempts', 'provider_message_id', 'text', false),
+            ('conversation.delivery_attempts', 'conflicting_provider_message_id', 'text', false),
+            ('conversation.delivery_attempts', 'status', 'text', true),
+            ('conversation.delivery_attempts', 'retryable', 'boolean', true),
+            ('conversation.delivery_events', 'delivery_event_id', 'uuid', true),
+            ('conversation.delivery_events', 'delivery_attempt_id', 'uuid', true),
+            ('conversation.delivery_events', 'event_number', 'integer', true),
+            ('conversation.delivery_events', 'event_type', 'text', true),
+            ('conversation.delivery_events', 'provider_event_id', 'uuid', false)
+        ) AS expected(table_name, column_name, type_name, is_not_null)
+        LEFT JOIN pg_catalog.pg_attribute AS attribute
+          ON attribute.attrelid = pg_catalog.to_regclass(expected.table_name)
+         AND attribute.attname = expected.column_name
+         AND attribute.attnum > 0
+         AND NOT attribute.attisdropped
+        WHERE attribute.attname IS NULL
+           OR pg_catalog.format_type(
+                  attribute.atttypid,
+                  attribute.atttypmod
+              ) <> expected.type_name
+           OR attribute.attnotnull <> expected.is_not_null
+    ) THEN
+        RAISE EXCEPTION 'Phase 12 channel columns are missing or malformed';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM (VALUES
+            ('conversation.contact_channel_addresses', 'contact_channel_addresses_consent_evidence_check', 'c'),
+            ('conversation.contact_channel_addresses', 'contact_channel_addresses_opt_out_check', 'c'),
+            ('conversation.conversations', 'conversations_channel_binding_shape_check', 'c'),
+            ('conversation.conversations', 'conversations_channel_agent_fkey', 'f'),
+            ('conversation.conversations', 'conversations_contact_channel_identity_fkey', 'f'),
+            ('conversation.conversations', 'conversations_delivery_binding_identity_unique', 'u'),
+            ('conversation.messages', 'messages_delivery_status_check', 'c'),
+            ('conversation.messages', 'messages_provider_message_id_check', 'c'),
+            ('conversation.provider_events', 'provider_events_message_link_check', 'c'),
+            ('conversation.provider_events', 'provider_events_processing_evidence_check', 'c'),
+            ('conversation.provider_events', 'provider_events_message_conversation_fkey', 'f'),
+            ('conversation.provider_events', 'provider_events_conversation_binding_fkey', 'f'),
+            ('conversation.delivery_attempts', 'delivery_attempts_provider_acceptance_check', 'c'),
+            ('conversation.delivery_attempts', 'delivery_attempts_started_check', 'c'),
+            ('conversation.delivery_attempts', 'delivery_attempts_terminal_evidence_check', 'c'),
+            ('conversation.delivery_attempts', 'delivery_attempts_failure_evidence_check', 'c'),
+            ('conversation.delivery_attempts', 'delivery_attempts_provider_identity_conflict_check', 'c'),
+            ('conversation.delivery_attempts', 'delivery_attempts_message_conversation_fkey', 'f'),
+            ('conversation.delivery_attempts', 'delivery_attempts_conversation_binding_fkey', 'f')
+        ) AS expected(table_name, constraint_name, constraint_type)
+        LEFT JOIN pg_catalog.pg_constraint AS constraint_row
+          ON constraint_row.conrelid =
+                 pg_catalog.to_regclass(expected.table_name)
+         AND constraint_row.conname = expected.constraint_name
+        WHERE constraint_row.oid IS NULL
+           OR constraint_row.contype::text <> expected.constraint_type
+           OR NOT constraint_row.convalidated
+    ) THEN
+        RAISE EXCEPTION 'Phase 12 channel constraints are missing or unvalidated';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_constraint AS constraint_row
+        WHERE constraint_row.conrelid =
+                  'conversation.delivery_attempts'::pg_catalog.regclass
+          AND constraint_row.conname =
+                  'delivery_attempts_provider_identity_conflict_check'
+          AND pg_catalog.pg_get_constraintdef(constraint_row.oid) LIKE
+                  '%provider_response_fingerprint IS NOT NULL%'
+          AND pg_catalog.pg_get_constraintdef(constraint_row.oid) LIKE
+                  '%conflicting_provider_message_id IS NOT NULL%'
+          AND pg_catalog.pg_get_constraintdef(constraint_row.oid) LIKE
+                  '%error_code IS DISTINCT FROM%CHANNEL_DELIVERY_PROVIDER_ID_CONFLICT%'
+    ) THEN
+        RAISE EXCEPTION 'Phase 12 provider identity conflict evidence constraint is incomplete';
+    END IF;
+
+    FOREACH v_name IN ARRAY ARRAY[
+        'conversation.channel_bindings_provider_route_unique',
+        'conversation.messages_provider_message_unique',
+        'conversation.provider_events_global_replay_unique',
+        'conversation.delivery_attempts_provider_message_unique',
+        'conversation.delivery_events_provider_receipt_unique'
+    ]
+    LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_index AS index_row
+            WHERE index_row.indexrelid = pg_catalog.to_regclass(v_name)
+              AND index_row.indisunique
+              AND index_row.indisvalid
+              AND index_row.indisready
+        ) THEN
+            RAISE EXCEPTION 'required Phase 12 unique index % is missing or invalid',
+                v_name;
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_trigger AS trigger_row
+        WHERE trigger_row.tgrelid =
+                  'conversation.provider_events'::pg_catalog.regclass
+          AND trigger_row.tgname =
+                  'provider_events_enforce_identity_immutability'
+          AND trigger_row.tgenabled = 'O'
+          AND NOT trigger_row.tgisinternal
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_trigger AS trigger_row
+        WHERE trigger_row.tgrelid =
+                  'conversation.delivery_events'::pg_catalog.regclass
+          AND trigger_row.tgname = 'delivery_events_reject_mutation'
+          AND trigger_row.tgenabled = 'O'
+          AND NOT trigger_row.tgisinternal
+    ) THEN
+        RAISE EXCEPTION 'Phase 12 receipt integrity trigger is missing or disabled';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
         FROM pg_catalog.pg_attribute AS attribute
         CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS acl
         WHERE attribute.attrelid =
@@ -1321,6 +1480,18 @@ BEGIN
         RAISE EXCEPTION 'required Phase 10 ingestion function is missing';
     END IF;
 
+    IF pg_catalog.to_regprocedure(
+        'conversation.resolve_twilio_sms_binding(text,text)'
+    ) IS NULL OR pg_catalog.to_regprocedure(
+        'conversation.lock_twilio_sms_inbound_binding_authority(uuid,uuid,uuid,uuid,text,text)'
+    ) IS NULL OR pg_catalog.to_regprocedure(
+        'conversation.lock_twilio_sms_inbound_contact_address(uuid,uuid,uuid,text)'
+    ) IS NULL OR pg_catalog.to_regprocedure(
+        'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'a required Phase 12 channel authority function is missing';
+    END IF;
+
     FOREACH v_name IN ARRAY v_security_definer_functions
     LOOP
         IF NOT COALESCE(
@@ -1331,10 +1502,54 @@ BEGIN
             ),
             false
         ) THEN
-            RAISE EXCEPTION 'required worker function % must be SECURITY DEFINER',
+            RAISE EXCEPTION 'required allowlisted function % must be SECURITY DEFINER',
                 v_name;
         END IF;
     END LOOP;
+
+    IF NOT pg_catalog.has_function_privilege(
+        'durbash_app',
+        'conversation.resolve_twilio_sms_binding(text,text)',
+        'EXECUTE'
+    ) OR pg_catalog.has_function_privilege(
+        'durbash_worker',
+        'conversation.resolve_twilio_sms_binding(text,text)',
+        'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'Phase 12 binding-resolver grants are unsafe';
+    END IF;
+
+    IF NOT pg_catalog.has_function_privilege(
+        'durbash_worker',
+        'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)',
+        'EXECUTE'
+    ) OR pg_catalog.has_function_privilege(
+        'durbash_app',
+        'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)',
+        'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'Phase 12 SMS send-fence grants are unsafe';
+    END IF;
+
+    IF NOT pg_catalog.has_function_privilege(
+        'durbash_app',
+        'conversation.lock_twilio_sms_inbound_binding_authority(uuid,uuid,uuid,uuid,text,text)',
+        'EXECUTE'
+    ) OR NOT pg_catalog.has_function_privilege(
+        'durbash_app',
+        'conversation.lock_twilio_sms_inbound_contact_address(uuid,uuid,uuid,text)',
+        'EXECUTE'
+    ) OR pg_catalog.has_function_privilege(
+        'durbash_worker',
+        'conversation.lock_twilio_sms_inbound_binding_authority(uuid,uuid,uuid,uuid,text,text)',
+        'EXECUTE'
+    ) OR pg_catalog.has_function_privilege(
+        'durbash_worker',
+        'conversation.lock_twilio_sms_inbound_contact_address(uuid,uuid,uuid,text)',
+        'EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'Phase 12 SMS inbound-fence grants are unsafe';
+    END IF;
 
     IF NOT pg_catalog.has_function_privilege(
         'durbash_worker',
@@ -1624,10 +1839,35 @@ BEGIN
             (
                 'conversation.conversations',
                 'durbash_app',
-                ARRAY['INSERT', 'SELECT', 'UPDATE']::text[]
+                ARRAY['INSERT', 'SELECT']::text[]
             ),
             (
                 'conversation.messages',
+                'durbash_app',
+                ARRAY['INSERT', 'SELECT']::text[]
+            ),
+            (
+                'conversation.channel_bindings',
+                'durbash_app',
+                ARRAY['SELECT']::text[]
+            ),
+            (
+                'conversation.contact_channel_addresses',
+                'durbash_app',
+                ARRAY['SELECT']::text[]
+            ),
+            (
+                'conversation.provider_events',
+                'durbash_app',
+                ARRAY['INSERT', 'SELECT']::text[]
+            ),
+            (
+                'conversation.delivery_attempts',
+                'durbash_app',
+                ARRAY['SELECT']::text[]
+            ),
+            (
+                'conversation.delivery_events',
                 'durbash_app',
                 ARRAY['INSERT', 'SELECT']::text[]
             ),
@@ -1705,10 +1945,35 @@ BEGIN
             (
                 'conversation.conversations',
                 'durbash_worker',
-                ARRAY['SELECT', 'UPDATE']::text[]
+                ARRAY['SELECT']::text[]
             ),
             (
                 'conversation.messages',
+                'durbash_worker',
+                ARRAY['INSERT', 'SELECT']::text[]
+            ),
+            (
+                'conversation.channel_bindings',
+                'durbash_worker',
+                ARRAY['SELECT']::text[]
+            ),
+            (
+                'conversation.contact_channel_addresses',
+                'durbash_worker',
+                ARRAY['SELECT']::text[]
+            ),
+            (
+                'conversation.provider_events',
+                'durbash_worker',
+                ARRAY['SELECT']::text[]
+            ),
+            (
+                'conversation.delivery_attempts',
+                'durbash_worker',
+                ARRAY['INSERT', 'SELECT']::text[]
+            ),
+            (
+                'conversation.delivery_events',
                 'durbash_worker',
                 ARRAY['INSERT', 'SELECT']::text[]
             ),
@@ -1876,6 +2141,172 @@ BEGIN
               AND acl.is_grantable
         ) THEN
             RAISE EXCEPTION 'runtime grant option is forbidden on % for %',
+                v_grant.table_name, v_grant.role_name;
+        END IF;
+    END LOOP;
+
+    -- Phase 12 replaces broad UPDATE rights with an explicit column capability
+    -- matrix. Compare the complete direct column ACLs so a future table change
+    -- cannot make provider-owned identity or receipt evidence writable.
+    FOR v_grant IN
+        SELECT *
+        FROM (VALUES
+            (
+                'conversation.channel_bindings',
+                'durbash_app',
+                ARRAY[]::text[]
+            ),
+            (
+                'conversation.channel_bindings',
+                'durbash_worker',
+                ARRAY[]::text[]
+            ),
+            (
+                'conversation.contact_channel_addresses',
+                'durbash_app',
+                ARRAY[]::text[]
+            ),
+            (
+                'conversation.contact_channel_addresses',
+                'durbash_worker',
+                ARRAY[]::text[]
+            ),
+            (
+                'conversation.conversations',
+                'durbash_app',
+                ARRAY[
+                    'UPDATE:last_message_sequence',
+                    'UPDATE:version'
+                ]::text[]
+            ),
+            (
+                'conversation.conversations',
+                'durbash_worker',
+                ARRAY[
+                    'UPDATE:automation_mode',
+                    'UPDATE:last_message_sequence',
+                    'UPDATE:ownership',
+                    'UPDATE:status',
+                    'UPDATE:version'
+                ]::text[]
+            ),
+            (
+                'conversation.messages',
+                'durbash_app',
+                ARRAY[
+                    'UPDATE:delivery_status',
+                    'UPDATE:provider_message_id'
+                ]::text[]
+            ),
+            (
+                'conversation.messages',
+                'durbash_worker',
+                ARRAY[
+                    'UPDATE:delivery_status',
+                    'UPDATE:provider_message_id'
+                ]::text[]
+            ),
+            (
+                'conversation.provider_events',
+                'durbash_app',
+                ARRAY[
+                    'UPDATE:conversation_id',
+                    'UPDATE:failure_code',
+                    'UPDATE:message_id',
+                    'UPDATE:processed_at',
+                    'UPDATE:processing_status'
+                ]::text[]
+            ),
+            (
+                'conversation.provider_events',
+                'durbash_worker',
+                ARRAY[]::text[]
+            ),
+            (
+                'conversation.delivery_attempts',
+                'durbash_app',
+                ARRAY[
+                    'UPDATE:accepted_at',
+                    'UPDATE:completed_at',
+                    'UPDATE:conflicting_provider_message_id',
+                    'UPDATE:error_code',
+                    'UPDATE:provider_message_id',
+                    'UPDATE:provider_status',
+                    'UPDATE:retryable',
+                    'UPDATE:started_at',
+                    'UPDATE:status'
+                ]::text[]
+            ),
+            (
+                'conversation.delivery_attempts',
+                'durbash_worker',
+                ARRAY[
+                    'UPDATE:accepted_at',
+                    'UPDATE:completed_at',
+                    'UPDATE:conflicting_provider_message_id',
+                    'UPDATE:error_code',
+                    'UPDATE:provider_message_id',
+                    'UPDATE:provider_request_id',
+                    'UPDATE:provider_response_fingerprint',
+                    'UPDATE:provider_status',
+                    'UPDATE:retryable',
+                    'UPDATE:started_at',
+                    'UPDATE:status'
+                ]::text[]
+            ),
+            (
+                'conversation.delivery_events',
+                'durbash_app',
+                ARRAY[]::text[]
+            ),
+            (
+                'conversation.delivery_events',
+                'durbash_worker',
+                ARRAY[]::text[]
+            )
+        ) AS expected(table_name, role_name, privileges)
+    LOOP
+        SELECT COALESCE(
+                   pg_catalog.array_agg(
+                       DISTINCT acl.privilege_type::text || ':' || attribute.attname
+                       ORDER BY acl.privilege_type::text || ':' || attribute.attname
+                   ),
+                   ARRAY[]::text[]
+               )
+          INTO v_actual_privileges
+        FROM pg_catalog.pg_attribute AS attribute
+        CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS acl
+        WHERE attribute.attrelid = pg_catalog.to_regclass(v_grant.table_name)
+          AND attribute.attnum > 0
+          AND NOT attribute.attisdropped
+          AND acl.grantee = CASE v_grant.role_name
+              WHEN 'durbash_app' THEN v_app_oid
+              WHEN 'durbash_worker' THEN v_worker_oid
+          END;
+
+        IF v_actual_privileges IS DISTINCT FROM v_grant.privileges THEN
+            RAISE EXCEPTION
+                'direct column grants on % for % are %, expected %',
+                v_grant.table_name,
+                v_grant.role_name,
+                v_actual_privileges,
+                v_grant.privileges;
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_attribute AS attribute
+            CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS acl
+            WHERE attribute.attrelid = pg_catalog.to_regclass(v_grant.table_name)
+              AND attribute.attnum > 0
+              AND NOT attribute.attisdropped
+              AND acl.grantee = CASE v_grant.role_name
+                  WHEN 'durbash_app' THEN v_app_oid
+                  WHEN 'durbash_worker' THEN v_worker_oid
+              END
+              AND acl.is_grantable
+        ) THEN
+            RAISE EXCEPTION 'runtime column grant option is forbidden on % for %',
                 v_grant.table_name, v_grant.role_name;
         END IF;
     END LOOP;

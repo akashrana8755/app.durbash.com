@@ -8,7 +8,7 @@ import type {
   WorkspaceId,
 } from "@durbash/shared";
 
-export type ConversationChannel = "LOCAL";
+export type ConversationChannel = "LOCAL" | "SMS";
 export type ConversationStatus =
   | "OPEN"
   | "WAITING_CUSTOMER"
@@ -18,11 +18,25 @@ export type ConversationStatus =
   | "BLOCKED";
 export type ConversationOwnership = "AI" | "HUMAN" | "UNASSIGNED" | "HYBRID";
 export type AutomationMode = "AUTOPILOT" | "ASSIST" | "OFF";
+export type MessagePersistenceStatus = "PERSISTED" | "SUPPRESSED";
+export type MessageDeliveryStatus =
+  | "PENDING"
+  | "SENDING"
+  | "SENT"
+  | "DELIVERED"
+  | "READ"
+  | "FAILED"
+  | "SUPPRESSED"
+  | "CANCELLED"
+  | "RECONCILIATION_REQUIRED";
 
 export interface Conversation {
   readonly workspaceId: WorkspaceId;
   readonly conversationId: ConversationId;
   readonly channel: ConversationChannel;
+  readonly channelBindingId: string | null;
+  readonly contactChannelAddressId: string | null;
+  readonly channelThreadKey: string | null;
   readonly contactId: ContactId;
   readonly agentId: AgentId;
   readonly status: ConversationStatus;
@@ -49,11 +63,18 @@ export interface ConversationMessage {
   readonly bodyText: string;
   readonly channelMessageKey: string | null;
   readonly producerAgentRunId: AgentRunId | null;
+  readonly persistenceStatus: MessagePersistenceStatus;
+  readonly deliveryStatus: MessageDeliveryStatus | null;
+  readonly providerMessageId: string | null;
   readonly createdAt: Date;
 }
 
 export interface ConversationExecutionState {
   readonly conversationId: ConversationId;
+  readonly channel: ConversationChannel;
+  readonly channelBindingId: string | null;
+  readonly contactChannelAddressId: string | null;
+  readonly channelThreadKey: string | null;
   readonly version: number;
   readonly status: ConversationStatus;
   readonly ownership: ConversationOwnership;
@@ -83,4 +104,7 @@ export interface MessageDraft {
   readonly bodyText: string;
   readonly channelMessageKey: string | null;
   readonly producerAgentRunId: AgentRunId | null;
+  readonly persistenceStatus: MessagePersistenceStatus;
+  readonly deliveryStatus: MessageDeliveryStatus | null;
+  readonly providerMessageId: string | null;
 }

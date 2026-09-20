@@ -792,6 +792,10 @@ async function evaluateTakeoverGuard(
   let appendInvocationCount = 0;
   const executionState: ConversationExecutionState = {
     conversationId: evaluatedConversationId,
+    channel: "LOCAL",
+    channelBindingId: null,
+    contactChannelAddressId: null,
+    channelThreadKey: null,
     contactId: evaluatedContactId,
     agentId: evaluatedAgentId,
     status: "OPEN",
@@ -803,6 +807,9 @@ async function evaluateTakeoverGuard(
     workspaceId: evaluatedWorkspaceId,
     conversationId: evaluatedConversationId,
     channel: "LOCAL",
+    channelBindingId: null,
+    contactChannelAddressId: null,
+    channelThreadKey: null,
     contactId: evaluatedContactId,
     agentId: evaluatedAgentId,
     status: executionState.status,

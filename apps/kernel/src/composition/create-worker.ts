@@ -15,7 +15,7 @@ import {
   ValidatedLlmGateway,
   type GovernedLlmObservation,
 } from "@durbash/llm";
-import { SystemClock, UuidV7Generator } from "@durbash/shared";
+import { principalId, SystemClock, UuidV7Generator } from "@durbash/shared";
 import type { ToolEnvironment } from "@durbash/tools";
 import {
   DeterministicKnowledgeEmbeddingProvider,
@@ -26,19 +26,22 @@ import {
 import { PostgresKnowledgeIngestionRepository } from "@durbash/knowledge/postgres";
 
 import type { KernelConfig } from "../config/index.js";
+import { TwilioSmsTransport } from "../channel/index.js";
 import { createLogger } from "../observability/index.js";
 import {
   FoundationProbeOutboxHandler,
   LocalCaptureOutboxHandler,
   PHASE_ONE_OUTBOX_EVENT_TYPES,
+  PHASE_TWELVE_OUTBOX_EVENT_TYPES,
   ComposedPhase1ModelGateway,
   Phase0Worker,
   Phase1AgentTurnJobHandler,
   Phase1MemoryPostTurnJobHandler,
   Phase10KnowledgeIngestionJobHandler,
+  Phase12TwilioSmsDeliveryJobHandler,
   type Phase1LlmAdapterFactory,
 } from "../worker/index.js";
-import { PHASE_11_COMPATIBILITY } from "./schema-version.js";
+import { PHASE_12_COMPATIBILITY } from "./schema-version.js";
 
 const PHASE_TEN_OUTBOX_EVENT_TYPES = [
   "knowledge.ingestion.queued",
@@ -59,6 +62,11 @@ export interface CreateWorkerOptions {
   readonly workerId?: string;
   readonly llmAdapterFactory?: Phase1LlmAdapterFactory;
   readonly knowledgeEmbeddingProvider?: KnowledgeEmbeddingProvider;
+  readonly twilioSmsTransport?: TwilioSmsTransport;
+  /** Internal deterministic-evaluation isolation; never sourced from runtime config. */
+  readonly agentTurnQueueName?: string;
+  /** Internal deterministic-evaluation isolation; never sourced from runtime config. */
+  readonly postTurnQueueName?: string;
 }
 
 export async function createWorker(
@@ -76,7 +84,7 @@ export async function createWorker(
   });
   try {
     await connection.assertRuntimeRole("durbash_worker");
-    await connection.assertMigrationCompatibility(PHASE_11_COMPATIBILITY);
+    await connection.assertMigrationCompatibility(PHASE_12_COMPATIBILITY);
   } catch (error) {
     await connection.destroy();
     throw error;
@@ -123,7 +131,18 @@ export async function createWorker(
           (eventType) => new LocalCaptureOutboxHandler(eventType),
         )
       : []),
+    ...(config.phase1Enabled
+      ? PHASE_TWELVE_OUTBOX_EVENT_TYPES.map(
+          (eventType) => new LocalCaptureOutboxHandler(eventType),
+        )
+      : []),
   ];
+  const twilioDeliveryHandler = createTwilioDeliveryHandler(
+    config,
+    unitOfWork,
+    ids,
+    options.twilioSmsTransport,
+  );
   const jobHandlers = config.phase1Enabled
     ? [
         new Phase1AgentTurnJobHandler(
@@ -140,12 +159,16 @@ export async function createWorker(
             retryBackoffMs: config.llm.retryBackoffMs,
           },
           knowledgeEmbeddingProvider,
+          config.channel.provider === "twilio_sms",
+          options.agentTurnQueueName ?? "agent-turns",
+          options.postTurnQueueName ?? "post-turn",
         ),
         new Phase1MemoryPostTurnJobHandler(
           unitOfWork,
           clock,
           ids,
           config.outbox.maxAttempts,
+          options.postTurnQueueName ?? "post-turn",
         ),
         new Phase10KnowledgeIngestionJobHandler(
           unitOfWork,
@@ -157,6 +180,7 @@ export async function createWorker(
           config.worker.maxAttempts,
           config.outbox.maxAttempts,
         ),
+        ...(twilioDeliveryHandler === undefined ? [] : [twilioDeliveryHandler]),
       ]
     : [];
   const worker = new Phase0Worker(
@@ -170,6 +194,14 @@ export async function createWorker(
     ids,
     logger,
     jobHandlers,
+    twilioDeliveryHandler === undefined
+      ? new Map()
+      : new Map([
+          [
+            twilioDeliveryHandler.queueName,
+            principalId(requireTwilioServicePrincipalId(config)),
+          ],
+        ]),
   );
   const abortController = new AbortController();
   const completion =
@@ -265,6 +297,58 @@ function liveLlmAdapterFactory(
   // The same instance must serve every invocation so its process-local quota
   // and circuit state cannot be reset between durable attempts.
   return () => governed;
+}
+
+function createTwilioDeliveryHandler(
+  config: KernelConfig,
+  unitOfWork: PostgresTenantUnitOfWork,
+  ids: UuidV7Generator,
+  injectedTransport: TwilioSmsTransport | undefined,
+): Phase12TwilioSmsDeliveryJobHandler | undefined {
+  if (config.channel.provider === "disabled") return undefined;
+  const channel = config.channel;
+  if (
+    config.processMode !== "worker" ||
+    channel.apiKeySid === null ||
+    channel.apiKeySecret === null ||
+    channel.servicePrincipalId === null ||
+    channel.webhookAuthToken !== null
+  ) {
+    throw new Error(
+      "Twilio SMS delivery requires an isolated worker with a restricted API credential",
+    );
+  }
+  const transport =
+    injectedTransport ??
+    new TwilioSmsTransport({
+      accountSid: channel.accountSid,
+      apiKeySid: channel.apiKeySid,
+      apiKeySecret: channel.apiKeySecret,
+      webhookBaseUrl: channel.webhookBaseUrl,
+      invocationTimeoutMs: channel.invocationTimeoutMs,
+      maxResponseBytes: channel.maxResponseBytes,
+    });
+  return new Phase12TwilioSmsDeliveryJobHandler(unitOfWork, ids, transport, {
+    accountSid: channel.accountSid,
+    apiKeySid: channel.apiKeySid,
+    servicePrincipalId: channel.servicePrincipalId,
+    maxOutboundAttempts: channel.maxOutboundAttempts,
+    jobMaxAttempts: config.worker.maxAttempts,
+    outboxMaxAttempts: config.outbox.maxAttempts,
+  });
+}
+
+function requireTwilioServicePrincipalId(config: KernelConfig): string {
+  if (
+    config.channel.provider !== "twilio_sms" ||
+    config.processMode !== "worker" ||
+    config.channel.servicePrincipalId === null
+  ) {
+    throw new Error(
+      "Twilio SMS delivery requires a queue-scoped service principal",
+    );
+  }
+  return config.channel.servicePrincipalId;
 }
 
 function logLiveLlmObservation(

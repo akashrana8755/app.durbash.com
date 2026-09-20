@@ -10,6 +10,7 @@ import {
   assertConversationStatusTransition,
   decideAgentExecution,
   normalizeMessageText,
+  validateConversationChannelIdentity,
   validateMessageDraft,
 } from "./conversation-rules.js";
 
@@ -45,6 +46,41 @@ describe("conversation rules", () => {
     );
   });
 
+  it("requires complete SMS identity and keeps local conversations unbound", () => {
+    expect(
+      validateConversationChannelIdentity({
+        channel: "SMS",
+        channelBindingId: "018f3d5e-7b8a-7000-8000-000000000020",
+        contactChannelAddressId: "018f3d5e-7b8a-7000-8000-000000000021",
+        channelThreadKey: "sms-thread-1",
+      }),
+    ).toMatchObject({ channel: "SMS", channelThreadKey: "sms-thread-1" });
+    expect(() =>
+      validateConversationChannelIdentity({
+        channel: "SMS",
+        channelBindingId: "018f3d5e-7b8a-7000-8000-000000000020",
+        contactChannelAddressId: null,
+        channelThreadKey: "sms-thread-1",
+      }),
+    ).toThrowError(
+      expect.objectContaining({
+        code: "CONVERSATION_INVALID_CHANNEL_BINDING",
+      }),
+    );
+    expect(() =>
+      validateConversationChannelIdentity({
+        channel: "LOCAL",
+        channelBindingId: "018f3d5e-7b8a-7000-8000-000000000020",
+        contactChannelAddressId: null,
+        channelThreadKey: null,
+      }),
+    ).toThrowError(
+      expect.objectContaining({
+        code: "CONVERSATION_INVALID_CHANNEL_BINDING",
+      }),
+    );
+  });
+
   it("requires an agent-run reference for agent output", () => {
     expect(() =>
       validateMessageDraft({
@@ -57,6 +93,9 @@ describe("conversation rules", () => {
         bodyText: "Hello",
         channelMessageKey: null,
         producerAgentRunId: null,
+        persistenceStatus: "PERSISTED",
+        deliveryStatus: null,
+        providerMessageId: null,
       }),
     ).toThrowError(
       expect.objectContaining({ code: "CONVERSATION_INVALID_MESSAGE" }),
@@ -73,8 +112,40 @@ describe("conversation rules", () => {
         bodyText: " Hello ",
         channelMessageKey: null,
         producerAgentRunId: agentRunId("018f3d5e-7b8a-7000-8000-000000000003"),
+        persistenceStatus: "PERSISTED",
+        deliveryStatus: null,
+        providerMessageId: null,
       }).bodyText,
     ).toBe("Hello");
+  });
+
+  it("keeps persistence and provider delivery state independent", () => {
+    const draft = validateMessageDraft({
+      conversationId: conversationId("018f3d5e-7b8a-7000-8000-000000000001"),
+      messageId: messageId("018f3d5e-7b8a-7000-8000-000000000002"),
+      direction: "OUTBOUND",
+      senderType: "AGENT",
+      senderPrincipalId: null,
+      senderAgentId: agentId("018f3d5e-7b8a-7000-8000-000000000010"),
+      bodyText: "Hello by SMS",
+      channelMessageKey: null,
+      producerAgentRunId: agentRunId("018f3d5e-7b8a-7000-8000-000000000003"),
+      persistenceStatus: "PERSISTED",
+      deliveryStatus: "PENDING",
+      providerMessageId: null,
+    });
+
+    expect(draft.persistenceStatus).toBe("PERSISTED");
+    expect(draft.deliveryStatus).toBe("PENDING");
+    expect(() =>
+      validateMessageDraft({
+        ...draft,
+        deliveryStatus: "SENT",
+        providerMessageId: null,
+      }),
+    ).toThrowError(
+      expect.objectContaining({ code: "CONVERSATION_INVALID_MESSAGE" }),
+    );
   });
 
   it("rejects reopening an archived conversation", () => {

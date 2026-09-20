@@ -34,6 +34,9 @@ interface ConversationRow {
   workspace_id: string;
   conversation_id: string;
   channel_code: Conversation["channel"];
+  channel_binding_id: string | null;
+  contact_channel_address_id: string | null;
+  channel_thread_key: string | null;
   contact_id: string;
   agent_id: string;
   status: Conversation["status"];
@@ -57,6 +60,9 @@ interface MessageRow {
   body_text: string;
   channel_message_key: string | null;
   producer_agent_run_id: string | null;
+  status: ConversationMessage["persistenceStatus"];
+  delivery_status: ConversationMessage["deliveryStatus"];
+  provider_message_id: string | null;
   created_at: Date;
 }
 
@@ -74,6 +80,7 @@ export class PostgresConversationRepository implements ConversationRepository {
     const related = await sql<{
       contact_exists: boolean;
       agent_exists: boolean;
+      binding_exists: boolean;
     }>`
       SELECT EXISTS (
                SELECT 1 FROM crm.contacts
@@ -84,11 +91,24 @@ export class PostgresConversationRepository implements ConversationRepository {
                SELECT 1 FROM agent.agents
                WHERE workspace_id = ${scope.workspaceId}::uuid
                  AND agent_id = ${input.agentId}::uuid
-             ) AS agent_exists
+             ) AS agent_exists,
+             (
+               ${input.channel} = 'LOCAL'
+               OR EXISTS (
+                 SELECT 1
+                 FROM conversation.channel_bindings
+                 WHERE workspace_id = ${scope.workspaceId}::uuid
+                   AND channel_binding_id = ${input.channelBindingId}::uuid
+                   AND channel_code = ${input.channel}
+                   AND agent_id = ${input.agentId}::uuid
+                   AND status = 'ACTIVE'
+               )
+             ) AS binding_exists
     `.execute(database);
     if (
       related.rows[0]?.contact_exists !== true ||
-      related.rows[0]?.agent_exists !== true
+      related.rows[0]?.agent_exists !== true ||
+      related.rows[0]?.binding_exists !== true
     ) {
       return { kind: "RELATED_RESOURCE_NOT_FOUND" };
     }
@@ -98,6 +118,9 @@ export class PostgresConversationRepository implements ConversationRepository {
         workspace_id,
         conversation_id,
         channel_code,
+        channel_binding_id,
+        contact_channel_address_id,
+        channel_thread_key,
         contact_id,
         agent_id,
         ownership,
@@ -106,7 +129,10 @@ export class PostgresConversationRepository implements ConversationRepository {
       ) VALUES (
         ${scope.workspaceId}::uuid,
         ${input.conversationId}::uuid,
-        'LOCAL',
+        ${input.channel},
+        ${input.channelBindingId}::uuid,
+        ${input.contactChannelAddressId}::uuid,
+        ${input.channelThreadKey},
         ${input.contactId}::uuid,
         ${input.agentId}::uuid,
         ${input.ownership},
@@ -117,6 +143,9 @@ export class PostgresConversationRepository implements ConversationRepository {
       RETURNING workspace_id,
                 conversation_id,
                 channel_code,
+                channel_binding_id,
+                contact_channel_address_id,
+                channel_thread_key,
                 contact_id,
                 agent_id,
                 status,
@@ -135,6 +164,10 @@ export class PostgresConversationRepository implements ConversationRepository {
     if (existing === null) return { kind: "RELATED_RESOURCE_NOT_FOUND" };
     return existing.contactId === input.contactId &&
       existing.agentId === input.agentId &&
+      existing.channel === input.channel &&
+      existing.channelBindingId === input.channelBindingId &&
+      existing.contactChannelAddressId === input.contactChannelAddressId &&
+      existing.channelThreadKey === input.channelThreadKey &&
       existing.ownership === input.ownership &&
       existing.automationMode === input.automationMode
       ? { kind: "ALREADY_EXISTS", conversation: existing }
@@ -149,6 +182,9 @@ export class PostgresConversationRepository implements ConversationRepository {
       SELECT workspace_id,
              conversation_id,
              channel_code,
+             channel_binding_id,
+             contact_channel_address_id,
+             channel_thread_key,
              contact_id,
              agent_id,
              status,
@@ -175,6 +211,9 @@ export class PostgresConversationRepository implements ConversationRepository {
       SELECT workspace_id,
              conversation_id,
              channel_code,
+             channel_binding_id,
+             contact_channel_address_id,
+             channel_thread_key,
              contact_id,
              agent_id,
              status,
@@ -201,6 +240,10 @@ export class PostgresConversationRepository implements ConversationRepository {
     if (conversation === null) return null;
     return {
       conversationId: conversation.conversationId,
+      channel: conversation.channel,
+      channelBindingId: conversation.channelBindingId,
+      contactChannelAddressId: conversation.contactChannelAddressId,
+      channelThreadKey: conversation.channelThreadKey,
       version: conversation.version,
       status: conversation.status,
       ownership: conversation.ownership,
@@ -227,6 +270,9 @@ export class PostgresConversationRepository implements ConversationRepository {
              body_text,
              channel_message_key,
              producer_agent_run_id,
+             status,
+             delivery_status,
+             provider_message_id,
              created_at
       FROM conversation.messages
       WHERE workspace_id = ${scope.workspaceId}::uuid
@@ -266,6 +312,9 @@ export class PostgresConversationRepository implements ConversationRepository {
              body_text,
              channel_message_key,
              producer_agent_run_id,
+             status,
+             delivery_status,
+             provider_message_id,
              created_at
       FROM conversation.messages
       WHERE workspace_id = ${scope.workspaceId}::uuid
@@ -333,7 +382,10 @@ export class PostgresConversationRepository implements ConversationRepository {
         body_text,
         content,
         channel_message_key,
-        producer_agent_run_id
+        producer_agent_run_id,
+        status,
+        delivery_status,
+        provider_message_id
       ) VALUES (
         ${scope.workspaceId}::uuid,
         ${input.draft.messageId}::uuid,
@@ -346,7 +398,10 @@ export class PostgresConversationRepository implements ConversationRepository {
         ${input.draft.bodyText},
         '{}'::jsonb,
         ${input.draft.channelMessageKey},
-        ${input.draft.producerAgentRunId}::uuid
+        ${input.draft.producerAgentRunId}::uuid,
+        ${input.draft.persistenceStatus},
+        ${input.draft.deliveryStatus},
+        ${input.draft.providerMessageId}
       )
       RETURNING workspace_id,
                 message_id,
@@ -359,6 +414,9 @@ export class PostgresConversationRepository implements ConversationRepository {
                 body_text,
                 channel_message_key,
                 producer_agent_run_id,
+                status,
+                delivery_status,
+                provider_message_id,
                 created_at
     `.execute(database);
     const row = inserted.rows[0];
@@ -393,6 +451,9 @@ function mapConversation(row: ConversationRow): Conversation {
     workspaceId: workspaceId(row.workspace_id),
     conversationId: conversationId(row.conversation_id),
     channel: row.channel_code,
+    channelBindingId: row.channel_binding_id,
+    contactChannelAddressId: row.contact_channel_address_id,
+    channelThreadKey: row.channel_thread_key,
     contactId: contactId(row.contact_id),
     agentId: agentId(row.agent_id),
     status: row.status,
@@ -425,6 +486,9 @@ function mapMessage(row: MessageRow): ConversationMessage {
       row.producer_agent_run_id === null
         ? null
         : agentRunId(row.producer_agent_run_id),
+    persistenceStatus: row.status,
+    deliveryStatus: row.delivery_status,
+    providerMessageId: row.provider_message_id,
     createdAt: row.created_at,
   };
 }

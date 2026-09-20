@@ -13,6 +13,7 @@ import {
   type EventId,
   type IdGenerator,
   type JobId,
+  type PrincipalId,
   type TenantUnitOfWork,
   type VerifiedIdentity,
   type WorkspaceId,
@@ -71,6 +72,7 @@ export class Phase0Worker {
   private readonly outboxHandlers: ReadonlyMap<string, OutboxHandler>;
   private readonly jobHandlers: ReadonlyMap<string, JobHandler>;
   private readonly queueNames: readonly string[];
+  private readonly jobPrincipalByQueue: ReadonlyMap<string, PrincipalId>;
 
   constructor(
     private readonly config: KernelConfig,
@@ -83,6 +85,7 @@ export class Phase0Worker {
     private readonly ids: IdGenerator,
     private readonly logger: Logger,
     jobHandlers: readonly JobHandler[] = [],
+    jobPrincipalByQueue: ReadonlyMap<string, PrincipalId> = new Map(),
   ) {
     const entries = handlers.map(
       (handler) =>
@@ -103,6 +106,21 @@ export class Phase0Worker {
       throw new Error("Job handler queue/type/version tuples must be unique");
     }
     this.jobHandlers = new Map(jobEntries);
+    this.jobPrincipalByQueue = new Map(jobPrincipalByQueue);
+    for (const queueName of this.jobPrincipalByQueue.keys()) {
+      const scopedHandlers = jobHandlers.filter(
+        (handler) => handler.queueName === queueName,
+      );
+      if (
+        scopedHandlers.length !== 1 ||
+        scopedHandlers[0]?.jobType !== "conversation.sms.deliver" ||
+        scopedHandlers[0].payloadVersion !== 1
+      ) {
+        throw new Error(
+          "A queue-specific worker principal requires one guarded SMS delivery handler",
+        );
+      }
+    }
     // Handlers are registered producer-before-consumer. Polling those queues in
     // reverse order preserves a tick boundary for downstream work without
     // leasing it early: work emitted by an upstream handler is first eligible
@@ -290,10 +308,28 @@ export class Phase0Worker {
     job: ClaimedJob,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const identity = this.serviceIdentity(job.workspaceId);
+    const queuePrincipalId = this.jobPrincipalByQueue.get(job.queueName);
+    const identity = this.serviceIdentity(job.workspaceId, queuePrincipalId);
     try {
-      const actor = await this.resolveActor.execute(identity);
-      requireWorkerPermission(actor, "job:execute");
+      let actor: ActorContext;
+      try {
+        actor = await this.resolveActor.execute(identity);
+        requireWorkerPermission(actor, "job:execute");
+      } catch (error) {
+        if (
+          queuePrincipalId === undefined ||
+          !isChannelAuthorityTerminalizationFailure(error)
+        ) {
+          throw error;
+        }
+        // A revoked channel principal must still reach the channel handler's
+        // worker-only database fence so the attempt can be durably suppressed
+        // instead of cycling to DEAD_LETTER. This actor grants no authority by
+        // itself: the handler can send only when the SECURITY DEFINER fence
+        // validates the current principal, membership, permission, binding,
+        // address, consent, workspace, and agent state in one transaction.
+        actor = channelAuthorityTerminalizationActor(identity);
+      }
       const result = await this.executeJobHandler(job, actor, signal);
       const completed = await this.unitOfWork.withActor(actor, (scope) =>
         this.queue.completeJob(scope, job, result),
@@ -431,12 +467,15 @@ export class Phase0Worker {
     }
   }
 
-  private serviceIdentity(workspaceId: WorkspaceId): VerifiedIdentity {
+  private serviceIdentity(
+    workspaceId: WorkspaceId,
+    queuePrincipalId: PrincipalId = workerPrincipalId,
+  ): VerifiedIdentity {
     return Object.freeze({
       requestId: requestId(this.ids.next()),
       traceId: traceId(this.ids.next()),
       workspaceId,
-      principalId: workerPrincipalId,
+      principalId: queuePrincipalId,
       principalType: "SERVICE",
       authenticationMethod: "API_KEY",
     });
@@ -546,6 +585,25 @@ function validateOutboxEnvelope(event: ClaimedOutboxEvent): void {
   ) {
     throw new WorkerFailure("OUTBOX_ENVELOPE_INVALID");
   }
+}
+
+function channelAuthorityTerminalizationActor(
+  identity: VerifiedIdentity,
+): ActorContext {
+  return Object.freeze({
+    ...identity,
+    membershipRole: "SERVICE",
+    grantedPermissions: Object.freeze(["job:execute"]),
+    permissionsVersion: 0,
+  });
+}
+
+function isChannelAuthorityTerminalizationFailure(error: unknown): boolean {
+  return (
+    (error instanceof WorkerFailure &&
+      error.code === "WORKER_PERMISSION_DENIED") ||
+    (isApplicationFailure(error) && error.code === "AUTHENTICATION_REQUIRED")
+  );
 }
 
 export function retryDelay(attempt: number, config: KernelConfig): number {

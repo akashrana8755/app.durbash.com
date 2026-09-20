@@ -6,7 +6,9 @@ import {
   ContactListQuerySchema,
   AgentRunTraceResponseSchema,
   ContactListResponseSchema,
+  ConversationMessageSchema,
   ConversationMessagesQuerySchema,
+  ConversationSummarySchema,
   ContextItemTraceSchema,
   EmptyQuerySchema,
   ErrorEnvelopeSchema,
@@ -161,6 +163,48 @@ describe("HTTP contracts", () => {
         clientMessageId: "browser-message-1",
         text: "hello",
         workspaceId: "00000000-0000-7000-8000-000000000001",
+      }),
+    ).toBe(false);
+  });
+
+  it("projects SMS conversations and delivery state without exposing provider payloads", () => {
+    expect(
+      Value.Check(ConversationSummarySchema, {
+        conversationId: "00000000-0000-7000-8000-000000000001",
+        contactId: "00000000-0000-7000-8000-000000000002",
+        agentId: "00000000-0000-7000-8000-000000000003",
+        channel: "SMS",
+        status: "WAITING_CUSTOMER",
+        owner: "AI",
+        version: 2,
+        createdAt: "2026-09-04T12:00:00.000Z",
+        updatedAt: "2026-09-04T12:00:01.000Z",
+      }),
+    ).toBe(true);
+
+    const delivered = {
+      messageId: "00000000-0000-7000-8000-000000000004",
+      conversationId: "00000000-0000-7000-8000-000000000001",
+      direction: "OUTBOUND",
+      authorType: "AGENT",
+      text: "Your viewing is confirmed.",
+      sequence: 2,
+      agentRunId: "00000000-0000-7000-8000-000000000005",
+      deliveryStatus: "DELIVERED",
+      providerMessageId: "SM00000000000000000000000000000001",
+      createdAt: "2026-09-04T12:00:00.000Z",
+    };
+    expect(Value.Check(ConversationMessageSchema, delivered)).toBe(true);
+    expect(
+      Value.Check(ConversationMessageSchema, {
+        ...delivered,
+        rawProviderPayload: { Body: "must not be projected" },
+      }),
+    ).toBe(false);
+    expect(
+      Value.Check(ConversationMessageSchema, {
+        ...delivered,
+        providerMessageId: "SM id with spaces",
       }),
     ).toBe(false);
   });

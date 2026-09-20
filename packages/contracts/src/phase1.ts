@@ -121,7 +121,7 @@ export const ConversationSummarySchema = Type.Object(
     conversationId: UuidSchema,
     contactId: UuidSchema,
     agentId: UuidSchema,
-    channel: Type.Literal("LOCAL"),
+    channel: Type.Union([Type.Literal("LOCAL"), Type.Literal("SMS")]),
     status: ConversationStatusSchema,
     owner: ConversationOwnerSchema,
     version: Type.Integer({ minimum: 1 }),
@@ -185,6 +185,18 @@ export const AcceptMessageResponseSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const MessageDeliveryStatusSchema = Type.Union([
+  Type.Literal("PENDING"),
+  Type.Literal("SENDING"),
+  Type.Literal("SENT"),
+  Type.Literal("DELIVERED"),
+  Type.Literal("READ"),
+  Type.Literal("FAILED"),
+  Type.Literal("SUPPRESSED"),
+  Type.Literal("CANCELLED"),
+  Type.Literal("RECONCILIATION_REQUIRED"),
+]);
+
 export const ConversationMessageSchema = Type.Object(
   {
     messageId: UuidSchema,
@@ -203,6 +215,11 @@ export const ConversationMessageSchema = Type.Object(
     text: Type.String(),
     sequence: Type.Integer({ minimum: 1 }),
     agentRunId: Type.Union([UuidSchema, Type.Null()]),
+    deliveryStatus: Type.Union([MessageDeliveryStatusSchema, Type.Null()]),
+    providerMessageId: Type.Union([
+      Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9]+$" }),
+      Type.Null(),
+    ]),
     createdAt: IsoTimestampSchema,
   },
   { additionalProperties: false },
@@ -346,6 +363,7 @@ export type CreateConversationResponse = Static<
 export type AcceptMessageRequest = Static<typeof AcceptMessageRequestSchema>;
 export type AcceptMessageResponse = Static<typeof AcceptMessageResponseSchema>;
 export type ConversationMessage = Static<typeof ConversationMessageSchema>;
+export type MessageDeliveryStatus = Static<typeof MessageDeliveryStatusSchema>;
 export type ConversationMessagesQuery = Static<
   typeof ConversationMessagesQuerySchema
 >;

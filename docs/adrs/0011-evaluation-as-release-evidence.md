@@ -106,9 +106,13 @@ canonical, redacted evidence envelope containing:
 The Phase 5 MVP release policy requires no task-success or quality regression,
 a score of `1` for each of CRM, Memory, RAG, Context, Tools, and Agent, no
 critical scenario failure, and no missing or exceeded performance/cost budget.
-The current deterministic budgets are at most 20 observed calls, one observed
-side effect, and 30 observed traces in any recorded run. Fake-provider cost
-must remain zero.
+The current deterministic budgets are at most 20 observed calls and 30 observed
+traces in any recorded run. Every non-channel scenario retains a one-side-effect
+ceiling. The exact composite scenario
+`kernel.channel-twilio-sms-lifecycle@1` has a separate ceiling of ten because it
+records each of ten injected provider-dispatch outcomes. The unscoped
+side-effect measurement remains visible, and fake-provider cost must remain
+zero.
 
 The gate also rejects a removed baseline scenario, a suite ID/version mismatch,
 a silently changed baseline scenario hash, and a downgrade of baseline
@@ -132,16 +136,59 @@ The command rewrites only the known baseline path. Its diff must be reviewed as
 release-policy evidence, together with the scenario and version-manifest
 changes that justified it.
 
+### Phase 12 channel evidence promotion
+
+The reviewed Phase 12 promotion advances the committed baseline to version
+`11`, suite version `8`, 32 scenarios, and 46 deterministic run executions.
+The added channel scenario runs twice and passes 92 deterministic assertions;
+the complete report contains 510 passing assertions and 36 passing semantic
+judgements. The earlier suite version `7` baseline remains historical Phase 11
+evidence and must not be described as channel evidence.
+
+The channel scenario must cross the real signed-webhook, application,
+PostgreSQL, job, worker, and callback boundaries while injecting a deterministic
+Twilio transport or emulator. It must establish server-owned tenant/contact
+routing; signature and bounded-form rejection; rejection of product-message
+admission into SMS conversations; atomic receipt/Message/AgentRun admission;
+replay idempotency and conflict rejection; identity-only dedicated delivery
+work; the send-time SERVICE/API-key/binding-authority and
+ownership/automation/consent fence, including the provider-deadline persistence
+margin; bounded retry only for authoritative HTTP 429, permanent failure for other
+explicit 4xx responses, and ambiguous HTTP 408/5xx, timeout, lost-response, and
+crash-after-send reconciliation without a blind second call; and signed,
+deduplicated, monotonic callback application. An attempt-specific callback path
+may locate a delivery attempt and attach a
+provider Message SID after a lost send response, but it is never authorization:
+the signature, Account SID, binding, and addressing evidence must still match.
+If Twilio omits optional callback field `To`, the locked attempt graph supplies
+the expected contact address; any supplied `To` must match it exactly.
+A disabled binding must reject new inbound/send work while still permitting
+that authenticated historical receipt to reconcile an existing attempt.
+
+Scenario observations and the resulting evidence envelope must be content-safe:
+no raw webhook form or provider response, message content, phone number,
+credential, or seeded canary may appear in report, trace, call, error, security,
+job, outbox, or side-effect evidence. The deterministic scenario uses no live
+credential, public callback, carrier network, or billable provider request.
+
+The scenario version, suite version, `kernel-mvp-phase12+<source-revision>`
+build, `phase12-twilio-sms-fixtures-v1` fixture identity, exact counts, and
+baseline move together in the reviewed promotion. The guarded baseline-update
+command and a subsequent clean `pnpm eval:smoke` rerun are mandatory. Domain,
+HTTP, worker, PostgreSQL, security, and catalog tests remain separate required
+evidence and cannot be replaced by the scenario.
+
 ### Current acceptance suite
 
-The `kernel-smoke` suite version `7` includes the Phase 0 database-backed
+The `kernel-smoke` suite version `8` includes the Phase 0 database-backed
 reliability path, the Phase 2 context scenarios, Phase 3 state scenarios, Phase
 4 action scenarios, eight Phase 5 cross-subsystem scenarios, four Phase 9
-hybrid Knowledge scenarios, and one Phase 10 durable-ingestion scenario. The
-complete suite has 31 scenarios and 44 deterministic run executions; the Phase
+hybrid Knowledge scenarios, one Phase 10 durable-ingestion scenario, and one
+Phase 12 channel-lifecycle scenario. The complete suite has 32 scenarios and 46
+deterministic run executions; the Phase
 5 slice accounts for 8 scenarios and 18 executions, Phase 9 accounts for 4
 scenarios and 6 executions, and Phase 10 accounts for 1 scenario and 2
-executions. It proves:
+executions. Phase 12 accounts for 1 scenario and 2 executions. It proves:
 
 - eight repeated deterministic state/context/tool/output executions have one
   stable structured outcome;
@@ -169,7 +216,11 @@ executions. It proves:
 - real Phase 10 HTTP admission, exact identity-only durable processing,
   lease-fenced publication, safe status polling, and PostgreSQL hybrid
   retrieval produce identical normalized observations in two repetitions and
-  remove the verified private fixture without reporting raw content.
+  remove the verified private fixture without reporting raw content; and
+- the signed Twilio webhook, persistence, delivery-job, injected transport,
+  send-fence, retry/reconciliation, and monotonic callback boundaries produce
+  identical content-safe observations in two repetitions without a live
+  provider request.
 
 The CI `evaluation-smoke` job bootstraps PostgreSQL, migrates and seeds it,
 grants the narrowly scoped evaluation mutation authorization for the command,
@@ -190,3 +241,8 @@ model variance, prompt robustness, provider latency, token usage, or real
 provider cost. A future live-model gate must use separately budgeted repeated
 runs, pinned model/config metadata, statistical thresholds, and an independent
 baseline without weakening this deterministic gate.
+
+Even after Phase 12 promotion, deterministic channel evidence cannot establish
+public webhook availability, provider/carrier delivery reliability, real-number
+ownership, billing accuracy, production throughput, regional routing, or
+incident-response readiness. Those claims require separate controlled evidence.

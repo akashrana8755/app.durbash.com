@@ -16,6 +16,10 @@ import {
   KERNEL_TOOL_PHASE4_ADAPTER,
 } from "./action-executor.js";
 import {
+  createKernelChannelPhase12V1Executor,
+  KERNEL_CHANNEL_PHASE12_ADAPTER,
+} from "./channel-executor.js";
+import {
   createKernelContextPhase2V1Executor,
   KERNEL_CONTEXT_PHASE2_ADAPTER,
 } from "./context-executor.js";
@@ -47,7 +51,7 @@ import {
 } from "./state-executor.js";
 
 export const KERNEL_EVALUATION_SUITE_ID = "kernel-smoke" as const;
-export const KERNEL_EVALUATION_SUITE_VERSION = "7" as const;
+export const KERNEL_EVALUATION_SUITE_VERSION = "8" as const;
 
 export interface KernelEvaluationSuiteResult {
   readonly report: EvaluationReport;
@@ -96,6 +100,10 @@ export async function runKernelEvaluationSuite(
       [KERNEL_STATE_PHASE3_ADAPTER]: createKernelStatePhase3V1Executor(),
       [KERNEL_TOOL_PHASE4_ADAPTER]: createKernelToolPhase4V1Executor(),
       [KERNEL_PHASE5_ADAPTER]: createKernelPhase5V1Executor(),
+      [KERNEL_CHANNEL_PHASE12_ADAPTER]: createKernelChannelPhase12V1Executor(
+        config,
+        evaluationAuthorization,
+      ),
     },
     judges: {
       [KERNEL_TRACE_EVIDENCE_JUDGE]: kernelTraceEvidenceJudge,

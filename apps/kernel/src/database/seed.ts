@@ -27,7 +27,7 @@ export async function seed(databaseUrl: string): Promise<void> {
   } finally {
     await client.end();
   }
-  process.stdout.write("seeded Phase 0 through Phase 9 fixtures\n");
+  process.stdout.write("seeded Phase 0 through Phase 12 fixtures\n");
 }
 
 function isMain(): boolean {

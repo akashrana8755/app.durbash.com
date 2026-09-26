@@ -1,12 +1,18 @@
 import "./loan.css";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { DemoHistoryProvider } from "./ConversationHistory";
 import { CampaignsPage } from "./CampaignsPage";
 import { ContactDrawer, InboxPage } from "./Conversation";
 import { createSeedData, loadLoanData, saveLoanData } from "./data";
+import { isLoanDeployment } from "./deployment";
 import { ManagePage } from "./ManagePages";
+import { KnowledgePage } from "./KnowledgePage";
 import { CRMPage, DailyWorkPage, DashboardPage } from "./OperationsPages";
+import { isDemoMode, ServerWorkspace } from "./WorkspaceConnection";
 import type { Page, WorkspacePageProps } from "./types";
 import { Avatar, Icon } from "./ui";
+import { useWorkspaceActions } from "./WorkspaceActions";
+import { loanPageHref, readLoanLocation } from "./navigation";
 
 const navigation: { label: string; pages: { name: Page; icon: string }[] }[] = [
   {
@@ -30,32 +36,68 @@ const navigation: { label: string; pages: { name: Page; icon: string }[] }[] = [
     pages: [
       { name: "AI Agents", icon: "bot" },
       { name: "Templates", icon: "file" },
+      { name: "Database", icon: "folder" },
       { name: "Library", icon: "folder" },
       { name: "AI Insights", icon: "sparkles" },
     ],
   },
 ];
-const slug = (page: Page) => page.toLowerCase().replaceAll(" ", "-");
 function currentPage(): Page {
-  return (
-    navigation
-      .flatMap((group) => group.pages)
-      .find((item) => `#${slug(item.name)}` === window.location.hash)?.name ??
-    "Dashboard"
-  );
+  return readLoanLocation(window.location.hash).page;
 }
 
 export function LoanApp() {
+  if (!isLoanDeployment && isDemoMode) return <DemoLoanApp />;
+  return (
+    <ServerWorkspace>
+      {({ data, onChange, storageControls }) => (
+        <LoanWorkspace
+          data={data}
+          onChange={onChange}
+          storageControls={storageControls}
+        />
+      )}
+    </ServerWorkspace>
+  );
+}
+
+function DemoLoanApp() {
   const [data, setData] = useState(loadLoanData);
-  const [page, setPage] = useState<Page>(currentPage);
-  const [contactId, setContactId] = useState("");
-  const [applicationId, setApplicationId] = useState<string>();
-  const [mobileNav, setMobileNav] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
   const [storageError, setStorageError] = useState(false);
   useEffect(() => {
     setStorageError(!saveLoanData(data));
   }, [data]);
+  return (
+    <DemoHistoryProvider data={data} onChange={setData}>
+      <LoanWorkspace
+        data={data}
+        onChange={setData}
+        demo
+        storageError={storageError}
+      />
+    </DemoHistoryProvider>
+  );
+}
+
+function LoanWorkspace({
+  data,
+  onChange: setData,
+  demo = false,
+  storageError = false,
+  storageControls,
+}: {
+  data: WorkspacePageProps["data"];
+  onChange: WorkspacePageProps["onChange"];
+  demo?: boolean;
+  storageError?: boolean;
+  storageControls?: ReactNode;
+}) {
+  const [page, setPage] = useState<Page>(currentPage);
+  const workspace = useWorkspaceActions();
+  const [contactId, setContactId] = useState("");
+  const [applicationId, setApplicationId] = useState<string>();
+  const [mobileNav, setMobileNav] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   useEffect(() => {
     const change = () => {
       setPage(currentPage());
@@ -69,7 +111,7 @@ export function LoanApp() {
     document.title = `${page} · Durbash`;
   }, [page]);
   function navigate(next: Page) {
-    window.location.hash = slug(next);
+    window.location.hash = loanPageHref(next);
     setPage(next);
     setMobileNav(false);
     setContactId("");
@@ -151,7 +193,12 @@ export function LoanApp() {
             <div>
               <strong>WhatsApp workspace</strong>
               <span>
-                <i /> Demo · not connected
+                <i />{" "}
+                {demo
+                  ? "Demo · not connected"
+                  : workspace?.capabilities?.channel === "whap"
+                    ? "Whap simulator connected"
+                    : "Sender not configured"}
               </span>
             </div>
           </div>
@@ -160,10 +207,12 @@ export function LoanApp() {
             onClick={() => setHelpOpen((open) => !open)}
             aria-expanded={helpOpen}
           >
-            <Avatar name="Neha Sharma" small />
+            <Avatar name={demo ? "Neha Sharma" : "Workspace"} small />
             <span>
-              <strong>Neha Sharma</strong>
-              <small>Workspace admin · Demo</small>
+              <strong>{demo ? "Neha Sharma" : "Agency workspace"}</strong>
+              <small>
+                {demo ? "Workspace admin · Demo" : "Server connection"}
+              </small>
             </span>
             <Icon name="chevron-down" size={15} />
           </button>
@@ -188,7 +237,7 @@ export function LoanApp() {
           <div className="ln-topbar-right">
             <span className="ln-demo-pill">
               <span />
-              Demo workspace
+              {demo ? "Demo workspace" : "Connected workspace"}
             </span>
             <span className="ln-topbar-time">India · IST</span>
             <button
@@ -213,37 +262,45 @@ export function LoanApp() {
               </button>
             </div>
             <p>
-              This interface uses fictional customers. Changes are saved in this
-              browser. WhatsApp delivery, lender decisions, and secure applicant
-              uploads are not connected.
+              {demo
+                ? "This interface uses fictional customers. Changes are saved in this browser."
+                : "Changes are saved to your workspace in PostgreSQL. Use Refresh latest to load changes from another browser."}{" "}
+              {workspace?.capabilities?.channel === "whap"
+                ? "This local workspace sends through the Whap simulator. Applicant uploads are available in CRM; verification and lender decisions require an advisor."
+                : "A configured channel is required for message delivery. Lender decisions require an advisor."}
             </p>
             <p>
               Original Durbash orange theme and icon. Amounts in INR; schedules
               in IST.
             </p>
             <div className="ln-title-row">
-              <a className="ln-button-secondary" href="/developer">
-                Developer harness <Icon name="arrow-up-right" size={14} />
-              </a>
-              <button
-                className="ln-button-ghost"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      "Reset this demo? This removes the drafts, notes and other demo changes saved in this browser.",
-                    )
-                  ) {
-                    setData(createSeedData());
-                    setContactId("");
-                    setHelpOpen(false);
-                  }
-                }}
-              >
-                Reset demo
-              </button>
+              {!isLoanDeployment && (
+                <a className="ln-button-secondary" href="/developer">
+                  Developer harness <Icon name="arrow-up-right" size={14} />
+                </a>
+              )}
+              {demo && (
+                <button
+                  className="ln-button-ghost"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Reset this demo? This removes the drafts, notes and other demo changes saved in this browser.",
+                      )
+                    ) {
+                      setData(createSeedData());
+                      setContactId("");
+                      setHelpOpen(false);
+                    }
+                  }}
+                >
+                  Reset demo
+                </button>
+              )}
             </div>
           </aside>
         )}
+        {storageControls}
         {storageError && (
           <p className="ln-storage-alert" role="alert">
             Browser storage is unavailable. Your changes will last for this
@@ -259,6 +316,12 @@ export function LoanApp() {
           {page === "Inbox" && <InboxPage {...props} />}
           {page === "CRM" && <CRMPage {...props} />}
           {page === "Campaigns" && <CampaignsPage {...props} />}
+          {page === "Database" && (
+            <KnowledgePage
+              mode={demo ? "demo" : "server"}
+              onOpenLibrary={() => navigate("Library")}
+            />
+          )}
           {[
             "Funnels",
             "AI Agents",
@@ -272,7 +335,13 @@ export function LoanApp() {
             <img src="/durbash-icon.png" alt="" /> A little more connected. A
             lot more possible.
           </span>
-          <span>Fictional demo data · Saved on this device</span>
+          <span>
+            {demo
+              ? "Fictional demo data · Saved on this device"
+              : workspace?.capabilities?.channel === "whap"
+                ? "PostgreSQL workspace · Whap simulator"
+                : "PostgreSQL workspace · Sender not configured"}
+          </span>
         </footer>
       </div>
       {contactId && (

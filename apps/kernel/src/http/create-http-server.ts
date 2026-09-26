@@ -24,9 +24,15 @@ import {
 import type { IdentityAuthenticator } from "../auth/index.js";
 import type { SignedTwilioWebhookService } from "../channel/index.js";
 import type { KernelConfig } from "../config/index.js";
-import type { KnowledgeHttpService } from "../knowledge/index.js";
+import type {
+  KnowledgeHttpService,
+  KnowledgeCurationHttpService,
+} from "../knowledge/index.js";
 import { createLogger } from "../observability/index.js";
 import type { Phase1HttpService } from "../phase1/index.js";
+import type { LoanWorkspaceHttpService } from "../loan-workspace/http-service.js";
+import type { HumanReplyQueueService } from "../loan-workspace/human-reply-queue.js";
+import { registerHumanReplyQueueRoutes } from "../loan-workspace/human-reply-queue-routes.js";
 import type { RuntimeLifecycle } from "../runtime/index.js";
 import { authenticateRequest, requirePermission } from "./authenticate.js";
 import { installErrorHandler } from "./error-handler.js";
@@ -43,7 +49,9 @@ import { attachRequestContext } from "./request-context.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { registerInternalRoutes } from "./routes/internal.js";
 import { registerKnowledgeV1Routes } from "./routes/knowledge.js";
+import { registerKnowledgeCurationRoutes } from "./routes/knowledge-curation.js";
 import { registerChannelWebhookRoutes } from "./routes/channel-webhooks.js";
+import { registerLoanWorkspaceRoutes } from "./routes/loan-workspace.js";
 import { registerOperationalRoutes } from "./routes/operations.js";
 import {
   registerPhase1Routes,
@@ -64,7 +72,10 @@ export interface HttpDependencies {
   readonly readFoundationStatus: ReadFoundationStatus;
   readonly executeFoundationProbe: ExecuteFoundationProbe;
   readonly phase1Service?: Phase1HttpService;
+  readonly loanWorkspaceService?: LoanWorkspaceHttpService;
+  readonly humanReplyQueueService?: HumanReplyQueueService;
   readonly knowledgeService?: KnowledgeHttpService;
+  readonly knowledgeCurationService?: KnowledgeCurationHttpService;
   readonly channelWebhookService?: SignedTwilioWebhookService;
 }
 
@@ -179,12 +190,27 @@ export async function createHttpServer(
   if (dependencies.config.internalHarnessEnabled) {
     await app.register(cors, {
       origin: /^http:\/\/(localhost|127\.0\.0\.1):\d+$/,
-      methods: ["GET", "POST"],
+      methods: ["GET", "POST", "PATCH", "PUT"],
       allowedHeaders: ["authorization", "content-type", "idempotency-key"],
     });
   }
 
   installErrorHandler(app);
+  if (dependencies.loanWorkspaceService) {
+    registerLoanWorkspaceRoutes(app, {
+      authenticate,
+      requireLoanWorkspaceRead: requirePermission("loan:read"),
+      requireLoanWorkspaceWrite: requirePermission("loan:write"),
+      service: dependencies.loanWorkspaceService,
+    });
+  }
+  if (dependencies.humanReplyQueueService) {
+    registerHumanReplyQueueRoutes(app, {
+      authenticate,
+      requireRead: requirePermission("loan:read"),
+      service: dependencies.humanReplyQueueService,
+    });
+  }
   registerHealthRoutes(app, dependencies);
   if (dependencies.config.channel.provider === "twilio_sms") {
     if (dependencies.channelWebhookService === undefined) {
@@ -246,6 +272,14 @@ export async function createHttpServer(
       requireKnowledgeWrite: requirePermission("knowledge:write"),
       service: dependencies.knowledgeService,
     });
+    if (dependencies.knowledgeCurationService !== undefined) {
+      registerKnowledgeCurationRoutes(app, {
+        authenticate,
+        requireKnowledgeRead: requirePermission("knowledge:read"),
+        requireKnowledgeWrite: requirePermission("knowledge:write"),
+        service: dependencies.knowledgeCurationService,
+      });
+    }
     if (dependencies.config.internalHarnessEnabled) {
       registerPhase1Routes(app, {
         ...phase1Routes,

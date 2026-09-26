@@ -36,6 +36,7 @@ export function createLogger(
           "apiKey",
           "openaiApiKey",
           "OPENAI_API_KEY",
+          "KNOWLEDGE_QA_OPENAI_API_KEY",
           "headers.authorization",
           "request.headers.authorization",
           "databaseUrl",

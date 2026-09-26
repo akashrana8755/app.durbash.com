@@ -9,7 +9,7 @@ import { indexKnowledgeEmbeddingsWithClient } from "./index-knowledge.js";
 import { seedsDirectory } from "./paths.js";
 
 export async function seed(databaseUrl: string): Promise<void> {
-  const seedFiles = ["phase0.sql", "phase1.sql"] as const;
+  const seedFiles = ["phase0.sql", "phase1.sql", "loan-workspace.sql"] as const;
   const scripts = await Promise.all(
     seedFiles.map((file) => readFile(`${seedsDirectory}/${file}`, "utf8")),
   );

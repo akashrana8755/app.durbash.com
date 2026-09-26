@@ -30,23 +30,17 @@ async function addCustomer(page: Page) {
   );
 }
 
-async function addApplication(page: Page, product: string, amount: string) {
-  await page
-    .getByRole("button", { name: "New application", exact: true })
-    .click();
+async function addLead(page: Page, campaignId: string, amount: string) {
+  await page.getByRole("button", { name: "New lead", exact: true }).click();
   await page
     .getByRole("combobox", { name: "Customer", exact: true })
     .selectOption({ label: `${customerName} · +919876543210` });
   await page
-    .getByRole("combobox", { name: "Loan product", exact: true })
-    .selectOption(product);
+    .getByRole("combobox", { name: "Campaign", exact: true })
+    .selectOption(campaignId);
   await page.getByLabel("Requested amount (₹)", { exact: true }).fill(amount);
-  await page
-    .getByRole("button", { name: "Create application", exact: true })
-    .click();
-  await expect(page.getByRole("status")).toContainText(
-    "New loan application added",
-  );
+  await page.getByRole("button", { name: "Create lead", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("New lead added");
 }
 
 test("all loan workspace navigation pages render without runtime errors", async ({
@@ -125,7 +119,7 @@ test("CRM saves unknown consent and prevents duplicate mobile numbers", async ({
     has: page.getByRole("button", { name: customerName, exact: true }),
   });
   await expect(customerRow).toContainText("Unknown");
-  await expect(customerRow).toContainText("0 applications");
+  await expect(customerRow).toContainText("0 leads");
   await page.reload();
   await expect(customerRow).toContainText("Unknown");
   await page.getByRole("button", { name: "Add contact", exact: true }).click();
@@ -150,13 +144,13 @@ test("CRM saves unknown consent and prevents duplicate mobile numbers", async ({
   ).toHaveCount(0);
 });
 
-test("one CRM customer supports multiple applications with persistent stages and owner", async ({
+test("one CRM customer supports multiple campaign leads with persistent stages and owner", async ({
   page,
 }) => {
   await page.goto("/");
   await addCustomer(page);
-  await addApplication(page, "Business loan", "500000");
-  await addApplication(page, "Home loan", "2500000");
+  await addLead(page, "campaign-1", "500000");
+  await addLead(page, "campaign-2", "2500000");
   await page.getByLabel("Search CRM").fill(customerName);
   await expect(
     page.getByRole("row").filter({
@@ -181,7 +175,7 @@ test("one CRM customer supports multiple applications with persistent stages and
     page.getByLabel(`Owner for ${customerName} Home loan`, { exact: true }),
   ).toHaveValue("Neha Sharma");
   await page.reload();
-  await page.getByRole("tab", { name: /^Applications/ }).click();
+  await page.getByRole("tab", { name: /^Leads/ }).click();
   await page.getByLabel("Search CRM").fill(customerName);
   await expect(businessStage).toHaveValue("Documents pending");
   await expect(homeStage).toHaveValue("New enquiry");
@@ -200,26 +194,26 @@ test("one CRM customer supports multiple applications with persistent stages and
     has: page.getByRole("button", { name: customerName, exact: true }),
   });
   await expect(customerRow).toHaveCount(1);
-  await expect(customerRow).toContainText("2 applications");
+  await expect(customerRow).toContainText("2 leads");
   await expect(customerRow).toContainText("Business loan");
   await expect(customerRow).toContainText("Home loan");
 });
 
-test("opening a customer’s second application preserves its context in WhatsApp", async ({
+test("opening a customer’s second lead preserves its context in WhatsApp", async ({
   page,
 }) => {
   await page.goto("/#crm");
-  await page.getByRole("tab", { name: /^Applications/ }).click();
+  await page.getByRole("tab", { name: /^Leads/ }).click();
   await page.getByLabel("Search CRM").fill("Priya Shah");
   await page.getByLabel("Filter by loan product").selectOption("Home loan");
   await page
-    .getByRole("button", { name: "Open Priya Shah application", exact: true })
+    .getByRole("button", { name: "Open Priya Shah lead", exact: true })
     .click();
   const conversation = page.getByRole("dialog", {
     name: "Priya Shah conversation",
   });
   await expect(conversation).toBeVisible();
-  await expect(conversation.getByLabel("Active application")).toHaveValue(
+  await expect(conversation.getByLabel("Active lead")).toHaveValue(
     "application-17",
   );
   await expect(

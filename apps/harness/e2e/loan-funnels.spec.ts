@@ -116,11 +116,52 @@ test("creates a separate funnel with chosen stage order, persists it, and uses i
   await wizard
     .getByRole("button", { name: "Save campaign draft", exact: true })
     .click();
+  const withCampaign = await workspace(page);
+  const createdCampaign = withCampaign.campaigns.find(
+    (campaign) => campaign.name === "Repeat customer campaign",
+  )!;
+  expect(createdCampaign.funnelId).toBe(created.id);
+  const priyaLead = createdCampaign.leads.find(
+    (lead) => lead.contactId === "contact-1",
+  )!;
+  expect(priyaLead.applicationId).not.toBe("application-1");
   expect(
-    (await workspace(page)).campaigns.find(
-      (campaign) => campaign.name === "Repeat customer campaign",
-    )?.funnelId,
-  ).toBe(created.id);
+    before.applications.some(
+      (application) => application.id === priyaLead.applicationId,
+    ),
+  ).toBe(false);
+  expect(
+    withCampaign.applications.find(
+      (application) => application.id === "application-1",
+    ),
+  ).toEqual(
+    before.applications.find(
+      (application) => application.id === "application-1",
+    ),
+  );
+  expect(
+    withCampaign.campaigns.filter((campaign) =>
+      campaign.leads.some(
+        (lead) => lead.applicationId === priyaLead.applicationId,
+      ),
+    ),
+  ).toHaveLength(1);
+  await page
+    .getByRole("button", {
+      name: "Open WhatsApp conversation with Priya Shah",
+      exact: true,
+    })
+    .click();
+  const conversation = page.getByRole("dialog", {
+    name: "Priya Shah conversation",
+  });
+  await expect(conversation.getByLabel("Active lead")).toHaveValue(
+    priyaLead.applicationId!,
+  );
+  await expect(conversation).toContainText(name);
+  await expect(
+    conversation.locator(".ln-application-followups"),
+  ).not.toContainText("linked to multiple campaign funnels");
 });
 
 test("rejects blank or duplicate names and empty stages, and cancelling leaves saved funnels unchanged", async ({
@@ -222,5 +263,7 @@ test("conversation follow-ups use the linked custom funnel and do not guess when
     ),
   }));
   await setWorkspace(page, data);
-  await expect(summary).toContainText("No single funnel is assigned");
+  await expect(summary).toContainText(
+    "No campaign funnel is assigned to this lead",
+  );
 });

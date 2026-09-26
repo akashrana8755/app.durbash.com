@@ -121,6 +121,7 @@ async function assertEvaluationFixture(client: pg.Client): Promise<void> {
          ON assignment.workspace_id = agent_row.workspace_id
         AND assignment.agent_id = agent_row.agent_id
         AND assignment.knowledge_base_id = $4::uuid
+        AND assignment.revoked_at IS NULL
        JOIN knowledge.knowledge_bases AS knowledge_base
          ON knowledge_base.workspace_id = assignment.workspace_id
         AND knowledge_base.knowledge_base_id = assignment.knowledge_base_id

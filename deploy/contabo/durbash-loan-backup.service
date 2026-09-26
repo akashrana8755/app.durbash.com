@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up Durbash loan PostgreSQL
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/durbash-loan/backup.sh
+User=root
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

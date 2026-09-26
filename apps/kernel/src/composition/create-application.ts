@@ -17,6 +17,12 @@ import {
 } from "@durbash/infra/postgres";
 import { PostgresKnowledgeIngestionRepository } from "@durbash/knowledge/postgres";
 import {
+  DeterministicKnowledgeEmbeddingProvider,
+  GroundedKnowledgeQaGenerator,
+  KnowledgeArtifactProcessor,
+  LocalKnowledgeSourceExtractorRegistry,
+} from "@durbash/knowledge";
+import {
   applicationFailure,
   SystemClock,
   UuidV7Generator,
@@ -27,8 +33,12 @@ import { SignedTwilioWebhookService } from "../channel/index.js";
 import type { KernelConfig } from "../config/index.js";
 import { createHttpServer } from "../http/index.js";
 import { SignedPageCursorCodec } from "../phase1/index.js";
+import { PostgresLoanWorkspaceService } from "./postgres-loan-workspace-service.js";
+import { PostgresLoanHumanReplyQueueService } from "./postgres-loan-human-reply-queue-service.js";
 import { PostgresPhase1HttpService } from "./postgres-phase1-http-service.js";
 import { PostgresKnowledgeHttpService } from "./postgres-knowledge-http-service.js";
+import { PostgresKnowledgeCurationService } from "./postgres-knowledge-curation-service.js";
+import { OpenAiKnowledgeQaModel } from "../knowledge/openai-knowledge-qa-model.js";
 import { PostgresTwilioWebhookPersistence } from "./postgres-twilio-webhook-persistence.js";
 import { RuntimeLifecycle } from "../runtime/index.js";
 import { PHASE_12_COMPATIBILITY } from "./schema-version.js";
@@ -116,6 +126,11 @@ export async function createApplication(
       database,
       lifecycle,
       migrationCompatibility: PHASE_12_COMPATIBILITY,
+      loanWorkspaceService: new PostgresLoanWorkspaceService(unitOfWork),
+      humanReplyQueueService: new PostgresLoanHumanReplyQueueService(
+        unitOfWork,
+        clock,
+      ),
       authenticator,
       resolveActor: new ResolveActor(unitOfWork, memberships),
       listAgents: new ListAgents(unitOfWork, agents),
@@ -151,6 +166,35 @@ export async function createApplication(
         unitOfWork,
         idempotency,
         knowledgeIngestions,
+        clock,
+        ids,
+        {
+          jobMaxAttempts: config.worker.maxAttempts,
+          outboxMaxAttempts: config.outbox.maxAttempts,
+        },
+      ),
+      knowledgeCurationService: new PostgresKnowledgeCurationService(
+        unitOfWork,
+        idempotency,
+        knowledgeIngestions,
+        new GroundedKnowledgeQaGenerator({
+          processor: new KnowledgeArtifactProcessor({
+            embeddingProvider: new DeterministicKnowledgeEmbeddingProvider(),
+            extractorRegistry: new LocalKnowledgeSourceExtractorRegistry(),
+          }),
+          timeoutMs: config.knowledgeGeneration.timeoutMs,
+          ...(config.knowledgeGeneration.provider === "openai"
+            ? {
+                model: new OpenAiKnowledgeQaModel({
+                  apiKey: requireKnowledgeGenerationKey(
+                    config.knowledgeGeneration.apiKey,
+                  ),
+                  model: config.knowledgeGeneration.model,
+                  timeoutMs: config.knowledgeGeneration.timeoutMs,
+                }),
+              }
+            : {}),
+        }),
         clock,
         ids,
         {
@@ -220,5 +264,16 @@ function requireWebhookAuthToken(value: string | null): string {
       safeMessage: "The channel webhook credential is unavailable",
     });
   }
+  return value;
+}
+
+function requireKnowledgeGenerationKey(value: string | null): string {
+  if (value === null)
+    throw applicationFailure({
+      code: "KNOWLEDGE_QA_CONFIG_INVALID",
+      category: "INTERNAL",
+      retryable: false,
+      safeMessage: "The document generation credential is unavailable",
+    });
   return value;
 }

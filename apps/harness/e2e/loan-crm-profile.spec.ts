@@ -37,18 +37,18 @@ async function openProfile(page: Page, name = "Priya Shah") {
 }
 
 async function application(profile: Locator, id: string) {
-  await profile.getByRole("tab", { name: "Applications", exact: true }).click();
+  await profile.getByRole("tab", { name: "Leads", exact: true }).click();
   await profile
-    .getByRole("combobox", { name: "Loan application", exact: true })
+    .getByRole("combobox", { name: "Lead", exact: true })
     .selectOption(id);
 }
 
 async function applicationEditor(profile: Locator) {
   await profile
-    .getByRole("button", { name: "Edit application details", exact: true })
+    .getByRole("button", { name: "Edit lead details", exact: true })
     .click();
   return profile.getByRole("form", {
-    name: "Loan application details",
+    name: "Lead details",
     exact: true,
   });
 }
@@ -57,10 +57,10 @@ async function backToApplications(page: Page, profile: Locator) {
   await profile
     .getByRole("button", { name: "Back to CRM", exact: true })
     .click();
-  await page.getByRole("tab", { name: /^Applications/ }).click();
+  await page.getByRole("tab", { name: /^Leads/ }).click();
 }
 
-test("a name and mobile number can start an application before optional information is known", async ({
+test("a name and mobile number can start a campaign lead before optional information is known", async ({
   page,
 }) => {
   await seed(page);
@@ -80,18 +80,14 @@ test("a name and mobile number can start an application before optional informat
   expect(customer.consent).toBe("Unknown");
   expect(customer.email).toBeUndefined();
 
-  await page
-    .getByRole("button", { name: "New application", exact: true })
-    .click();
+  await page.getByRole("button", { name: "New lead", exact: true }).click();
   await page
     .getByRole("combobox", { name: "Customer", exact: true })
     .selectOption(customer.id);
   await page
-    .getByRole("combobox", { name: "Loan product", exact: true })
-    .selectOption("Home loan");
-  await page
-    .getByRole("button", { name: "Create application", exact: true })
-    .click();
+    .getByRole("combobox", { name: "Campaign", exact: true })
+    .selectOption("campaign-2");
+  await page.getByRole("button", { name: "Create lead", exact: true }).click();
   const created = (await workspace(page)).applications.find(
     (item) => item.contactId === customer.id,
   )!;
@@ -105,16 +101,14 @@ test("a name and mobile number can start an application before optional informat
     .filter({ has: page.getByRole("button", { name, exact: true }) });
   await expect(row).toContainText("Not provided");
 
-  await page
-    .getByRole("button", { name: "New application", exact: true })
-    .click();
+  await page.getByRole("button", { name: "New lead", exact: true }).click();
   const draft = page.locator(".op-create-form");
   await draft
     .getByRole("combobox", { name: "Customer", exact: true })
     .selectOption(customer.id);
   await draft
-    .getByRole("combobox", { name: "Loan product", exact: true })
-    .selectOption("Home loan");
+    .getByRole("combobox", { name: "Campaign", exact: true })
+    .selectOption("campaign-2");
   await draft
     .locator("summary")
     .filter({ hasText: /^Loan details/ })
@@ -133,8 +127,8 @@ test("a name and mobile number can start an application before optional informat
     .getByLabel("Property location", { exact: true })
     .fill("Discarded home enquiry");
   await draft
-    .getByRole("combobox", { name: "Loan product", exact: true })
-    .selectOption("Business loan");
+    .getByRole("combobox", { name: "Campaign", exact: true })
+    .selectOption("campaign-1");
   await expect(draft.getByLabel("Purpose", { exact: true })).toHaveValue(
     "Expansion funding",
   );
@@ -149,9 +143,7 @@ test("a name and mobile number can start an application before optional informat
     .filter({ hasText: /^Business loan details/ })
     .click();
   await draft.getByLabel("Business type", { exact: true }).fill("Retail");
-  await draft
-    .getByRole("button", { name: "Create application", exact: true })
-    .click();
+  await draft.getByRole("button", { name: "Create lead", exact: true }).click();
   const secondApplication = (await workspace(page)).applications.find(
     (item) => item.contactId === customer.id && item.id !== created.id,
   )!;
@@ -197,7 +189,7 @@ test("a name and mobile number can start an application before optional informat
   );
 });
 
-test("customer information is shared while optional loan and product fields stay separate across applications", async ({
+test("customer information is shared while optional loan and product fields stay separate across leads", async ({
   page,
 }) => {
   await seed(page);
@@ -238,7 +230,7 @@ test("customer information is shared while optional loan and product fields stay
     .getByLabel("Advisor notes", { exact: true })
     .fill("Discuss seasonal inventory funding.");
   await editor
-    .getByRole("button", { name: "Save application details", exact: true })
+    .getByRole("button", { name: "Save lead details", exact: true })
     .click();
 
   await application(profile, "application-17");
@@ -261,14 +253,14 @@ test("customer information is shared while optional loan and product fields stay
     .fill("9000000");
   await editor.getByLabel("Down payment (₹)", { exact: true }).fill("1500000");
   await editor
-    .getByRole("button", { name: "Save application details", exact: true })
+    .getByRole("button", { name: "Save lead details", exact: true })
     .click();
   await profile.getByRole("tab", { name: "Documents", exact: true }).click();
   await profile
     .getByRole("button", { name: "Edit documents", exact: true })
     .click();
   const documents = profile.getByRole("form", {
-    name: "Application documents",
+    name: "Lead documents",
     exact: true,
   });
   await documents
@@ -344,7 +336,7 @@ test("customer information is shared while optional loan and product fields stay
   expect(saved.messages).toEqual(originalMessages);
 });
 
-test("approved applications remain active; closing and reopening require reasons and preserve their history", async ({
+test("approved leads remain active; closing and reopening require reasons and preserve their history", async ({
   page,
 }) => {
   const start = new Date("2026-09-13T10:00:00+05:30");
@@ -354,7 +346,7 @@ test("approved applications remain active; closing and reopening require reasons
   let profile = await openProfile(page);
   await application(profile, "application-17");
   await profile
-    .getByRole("combobox", { name: "Application stage", exact: true })
+    .getByRole("combobox", { name: "Lead stage", exact: true })
     .selectOption("Approved");
   await backToApplications(page, profile);
   await page.getByLabel("Search CRM").fill("Priya Shah");
@@ -374,17 +366,17 @@ test("approved applications remain active; closing and reopening require reasons
   });
   await application(profile, "application-17");
   await profile
-    .getByRole("button", { name: "Close application", exact: true })
+    .getByRole("button", { name: "Close lead", exact: true })
     .click();
   let closeForm = profile.getByRole("form", {
-    name: "Close application",
+    name: "Close lead",
     exact: true,
   });
   await closeForm
     .getByRole("combobox", { name: "Closure outcome", exact: true })
     .selectOption("Withdrawn");
   await expect(
-    closeForm.getByRole("button", { name: "Close application", exact: true }),
+    closeForm.getByRole("button", { name: "Close lead", exact: true }),
   ).toBeDisabled();
   await expect(closeForm).toBeVisible();
   expect(
@@ -402,10 +394,10 @@ test("approved applications remain active; closing and reopening require reasons
     )!.closure,
   ).toBeUndefined();
   await profile
-    .getByRole("button", { name: "Close application", exact: true })
+    .getByRole("button", { name: "Close lead", exact: true })
     .click();
   closeForm = profile.getByRole("form", {
-    name: "Close application",
+    name: "Close lead",
     exact: true,
   });
   await closeForm
@@ -415,13 +407,11 @@ test("approved applications remain active; closing and reopening require reasons
     .getByLabel("Closure reason", { exact: true })
     .fill("Customer has postponed their purchase.");
   await closeForm
-    .getByRole("button", { name: "Close application", exact: true })
+    .getByRole("button", { name: "Close lead", exact: true })
     .click();
-  await expect(profile).toContainText(
-    "Follow-ups are stopped for this application",
-  );
+  await expect(profile).toContainText("Follow-ups are stopped for this lead");
   await page.reload();
-  await page.getByRole("tab", { name: /^Applications/ }).click();
+  await page.getByRole("tab", { name: /^Leads/ }).click();
   await page.getByRole("tab", { name: /^Closed/ }).click();
   await page.getByLabel("Search CRM").fill("Priya Shah");
   await expect(row).toHaveCount(1);
@@ -437,17 +427,17 @@ test("approved applications remain active; closing and reopening require reasons
   });
   await application(profile, "application-17");
   await profile
-    .getByRole("button", { name: "Reopen application", exact: true })
+    .getByRole("button", { name: "Reopen lead", exact: true })
     .click();
   const reopenForm = profile.getByRole("form", {
-    name: "Reopen application",
+    name: "Reopen lead",
     exact: true,
   });
   await reopenForm
     .getByRole("combobox", { name: "Reopen at stage", exact: true })
     .selectOption("Interested");
   await expect(
-    reopenForm.getByRole("button", { name: "Reopen application", exact: true }),
+    reopenForm.getByRole("button", { name: "Reopen lead", exact: true }),
   ).toBeDisabled();
   await expect(reopenForm).toBeVisible();
   await reopenForm
@@ -455,7 +445,7 @@ test("approved applications remain active; closing and reopening require reasons
     .fill("Customer is ready to resume the search.");
   await page.clock.setSystemTime(new Date(start.getTime() + 3_600_000));
   await reopenForm
-    .getByRole("button", { name: "Reopen application", exact: true })
+    .getByRole("button", { name: "Reopen lead", exact: true })
     .click();
   const reopened = (await workspace(page)).applications.find(
     (item) => item.id === "application-17",
@@ -490,7 +480,7 @@ test("approved applications remain active; closing and reopening require reasons
   expect((await workspace(page)).messages).toEqual(originalMessages);
 });
 
-test("closed applications cannot plan follow-ups even when their terminal stage has an enabled sequence", async ({
+test("closed leads cannot plan follow-ups even when their terminal stage has an enabled sequence", async ({
   page,
 }) => {
   const data = createSeedData();
@@ -540,7 +530,7 @@ test("closed applications cannot plan follow-ups even when their terminal stage 
   await preview
     .getByRole("combobox", { name: "Test condition", exact: true })
     .selectOption("silence");
-  await expect(preview).toContainText(/application is closed/i);
+  await expect(preview).toContainText(/lead is closed/i);
   await expect(preview.locator(".ln-followup-timeline > li")).toHaveCount(0);
   expect((await workspace(page)).messages).toEqual(data.messages);
   expect((await workspace(page)).tasks).toEqual(data.tasks);

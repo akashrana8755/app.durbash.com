@@ -1,3 +1,4 @@
+import { KERNEL_MIGRATION_VERSION } from "../composition/schema-version.js";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -56,7 +57,7 @@ describe("Phase 6 database hardening", () => {
       "jobs_workspace_status_age_idx",
       "outbox_events_workspace_status_age_idx",
     ]);
-    expect(version.rows[0]?.version).toBe(36);
+    expect(version.rows[0]?.version).toBe(KERNEL_MIGRATION_VERSION);
   });
 
   it("rejects oversized job and event payloads at the storage boundary", async () => {

@@ -124,7 +124,7 @@ describe("loan application lifecycle", () => {
         .stageEnteredAt,
     ).toBe(reopenedAt);
     expect(() => changeApplicationStage(original, "Closed", closedAt)).toThrow(
-      "active application stage",
+      "active lead stage",
     );
     const closed = closeApplication(
       original,
@@ -170,7 +170,7 @@ describe("loan application lifecycle", () => {
     ).toThrow("reason");
     expect(() =>
       reopenApplication(closed, "Disbursed", "Reason", reopenedAt),
-    ).toThrow("active application stage");
+    ).toThrow("active lead stage");
     expect(() =>
       reopenApplication(closed, "New enquiry", "Reason", "invalid"),
     ).toThrow("valid date");

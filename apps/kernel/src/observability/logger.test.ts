@@ -29,6 +29,8 @@ describe("logging redaction", () => {
       authorization: canary,
       headers: { authorization: canary },
       openaiApiKey: canary,
+      KNOWLEDGE_QA_OPENAI_API_KEY: canary,
+      config: { knowledgeGeneration: { apiKey: canary } },
       nested: {
         databaseUrl: canary,
         apiKey: canary,

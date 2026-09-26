@@ -10,6 +10,7 @@ export default tseslint.config(
       "dependency-cruiser.cjs",
       "eslint.config.mjs",
       "scripts/*.mjs",
+      "scripts/whap-ui/**",
       "architecture/fixtures/**",
       "**/evaluation/reports/**",
       "**/playwright-report/**",

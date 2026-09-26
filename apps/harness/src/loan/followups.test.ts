@@ -247,7 +247,7 @@ describe("local follow-up schedule preview", () => {
       sentAtByStep: { initial: context.startedAt },
     });
     expect(result.status).toBe("cancelled");
-    expect(result.reason).toContain("application is closed");
+    expect(result.reason).toContain("lead is closed");
     expect(result.items).toHaveLength(1);
     expect(result.items[0]).toMatchObject({ id: "initial", status: "sent" });
   });

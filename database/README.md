@@ -1,5 +1,24 @@
 # Phase 0-12 database
 
+The loan-agency UI additionally uses migrations **0037–0038**, bringing the current
+kernel artifact's required schema version to **38**. These add the independent
+`loan` schema and migration-role catalog access. See
+[loan workspace setup](../docs/runbooks/loan-ui-postgres.md). Existing phase
+descriptions below retain the migration versions where those phases were introduced.
+
+The `loan` schema stores one JSONB payload row per customer, application, campaign,
+agent, template, document metadata record, funnel, task, and message, with generated
+reporting columns and tenant-composite foreign keys. Separate join tables constrain
+campaign leads/documents and follow-up template references. A stable revision row
+serializes atomic workspace saves and rejects stale writers. Forced RLS applies to
+every loan table; the application role has scoped access and the worker role has
+none. The standard catalog audit includes these tables.
+
+The local `loan-workspace.sql` seed grants the development human memberships
+`loan:read`/`loan:write`. It inserts no customer or campaign data. Loan UI persistence
+does not enqueue jobs or synchronize these records into runtime CRM/conversation
+tables. Actual file bytes and production hosting are separate integrations.
+
 PostgreSQL 18 is the source of truth for the kernel foundation, Phase 1
 vertical slice, Phase 2 context-intelligence trace, Phase 3 deterministic state
 lifecycle, Phase 4 reliable internal actions, Phase 6 product-dependency

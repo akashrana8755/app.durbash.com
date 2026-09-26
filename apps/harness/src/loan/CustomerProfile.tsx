@@ -1,5 +1,7 @@
+import { useConversationHistory, useHistoryMode } from "./ConversationHistory";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ApplicationLifecycle } from "./ApplicationLifecycle";
+import { LeadAttachments } from "./LeadAttachments";
 import { normalizeIndianPhone } from "./campaigns-utils";
 import {
   advisorDetailFields,
@@ -238,14 +240,14 @@ function CustomerDetails({
     }));
     setEditing(false);
     setError("");
-    onSaved("Customer details saved for all their applications.");
+    onSaved("Customer details saved for all their leads.");
   };
   return (
     <section className="ln-panel cp-panel">
       <div className="cp-section-heading">
         <div>
           <h2>Customer details</h2>
-          <p>Shared across every loan application.</p>
+          <p>Shared across every lead.</p>
         </div>
         {!editing && (
           <button
@@ -477,7 +479,7 @@ function ApplicationEditor({
       setError(
         issue instanceof Error
           ? issue.message
-          : "Check the application details and try again.",
+          : "Check the lead details and try again.",
       );
     }
   };
@@ -485,7 +487,7 @@ function ApplicationEditor({
     <section className="ln-panel cp-panel">
       <div className="cp-section-heading">
         <div>
-          <h2>Application details</h2>
+          <h2>Lead details</h2>
           <p>Information for this {application.product.toLowerCase()} only.</p>
         </div>
         {!editing && (
@@ -493,12 +495,12 @@ function ApplicationEditor({
             className="ln-button-secondary"
             onClick={() => setEditing(true)}
           >
-            <Icon name="edit" size={15} /> Edit application details
+            <Icon name="edit" size={15} /> Edit lead details
           </button>
         )}
       </div>
       {editing ? (
-        <form aria-label="Loan application details" onSubmit={save}>
+        <form aria-label="Lead details" onSubmit={save}>
           <div className="ln-form-grid">
             <label className="ln-field">
               Requested amount (₹)
@@ -548,7 +550,7 @@ function ApplicationEditor({
               Cancel
             </button>
             <button type="submit" className="ln-button ln-button-primary">
-              Save application details
+              Save lead details
             </button>
           </div>
         </form>
@@ -615,7 +617,7 @@ function ApplicationDocuments({
       <div className="cp-section-heading">
         <div>
           <h2>Document checklist</h2>
-          <p>Track collection and verification for this application.</p>
+          <p>Track collection and verification for this lead.</p>
         </div>
         {!editing && (
           <button
@@ -631,7 +633,7 @@ function ApplicationDocuments({
       </div>
       {editing ? (
         <form
-          aria-label="Application documents"
+          aria-label="Lead documents"
           onSubmit={(event) => {
             event.preventDefault();
             if (documentName.trim()) {
@@ -800,7 +802,7 @@ function ApplicationDocuments({
       ) : (
         <EmptyState
           title="No documents listed"
-          description="Add the documents required for this application when you know what is needed."
+          description="Add the documents required for this lead when you know what is needed."
         />
       )}
     </section>
@@ -844,12 +846,24 @@ export function CustomerProfile({
   );
   const application =
     applications.find((item) => item.id === applicationId) ?? applications[0];
+  const campaigns = application
+    ? data.campaigns.filter((campaign) =>
+        campaign.leads.some((lead) => lead.applicationId === application.id),
+      )
+    : [];
+  const campaignNames = campaigns.map((campaign) => campaign.name).join(", ");
+  const funnelNames = [
+    ...new Set(
+      campaigns.map(
+        (campaign) =>
+          data.funnels.find((funnel) => funnel.id === campaign.funnelId)
+            ?.name ?? "Funnel unavailable",
+      ),
+    ),
+  ].join(", ");
   const closedCount = applications.filter((item) =>
     ["Disbursed", "Closed"].includes(item.stage),
   ).length;
-  const messages = data.messages
-    .filter((item) => item.contactId === contactId)
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return (
     <section className="cp-profile" aria-label={`${contact.name} profile`}>
       <button className="ln-button-ghost cp-back" onClick={onClose}>
@@ -892,7 +906,7 @@ export function CustomerProfile({
         </div>
         <div className="cp-profile-stats">
           <span>
-            <strong>{applications.length}</strong> Applications
+            <strong>{applications.length}</strong> Leads
           </span>
           <span>
             <strong>{applications.length - closedCount}</strong> Active
@@ -923,7 +937,7 @@ export function CustomerProfile({
                 setNotice("");
               }}
             >
-              {item}
+              {item === "Applications" ? "Leads" : item}
             </button>
           ))}
         </div>
@@ -937,7 +951,7 @@ export function CustomerProfile({
       <div
         id="customer-profile-content"
         role="tabpanel"
-        aria-label={tab}
+        aria-label={tab === "Applications" ? "Leads" : tab}
         className="cp-tab-content"
       >
         {tab === "Overview" && (
@@ -951,8 +965,10 @@ export function CustomerProfile({
             <section className="ln-panel cp-panel">
               <div className="cp-section-heading">
                 <div>
-                  <h2>Loan applications</h2>
-                  <p>Each application keeps its own details and outcome.</p>
+                  <h2>Leads</h2>
+                  <p>
+                    Each lead keeps its own campaign, loan details and outcome.
+                  </p>
                 </div>
               </div>
               {applications.length ? (
@@ -970,6 +986,16 @@ export function CustomerProfile({
                       <span>
                         <strong>{item.product}</strong>
                         <small>{amountLabel(item.amount)}</small>
+                        <small>
+                          {data.campaigns
+                            .filter((campaign) =>
+                              campaign.leads.some(
+                                (lead) => lead.applicationId === item.id,
+                              ),
+                            )
+                            .map((campaign) => campaign.name)
+                            .join(", ") || "Unassigned campaign"}
+                        </small>
                       </span>
                       <Badge
                         tone={
@@ -986,8 +1012,8 @@ export function CustomerProfile({
                 </div>
               ) : (
                 <EmptyState
-                  title="No loan applications yet"
-                  description="Create an application from CRM when the customer is ready."
+                  title="No leads yet"
+                  description="Create a lead from CRM and assign a campaign when the customer is ready."
                 />
               )}
             </section>
@@ -998,7 +1024,7 @@ export function CustomerProfile({
             <>
               <div className="ln-panel cp-application-switch">
                 <label className="ln-field">
-                  Loan application
+                  Lead
                   <select
                     value={application.id}
                     onChange={(event) => {
@@ -1008,8 +1034,15 @@ export function CustomerProfile({
                   >
                     {applications.map((item, index) => (
                       <option value={item.id} key={item.id}>
-                        {item.product} · {amountLabel(item.amount)} ·{" "}
-                        Application {index + 1}
+                        {item.product} ·{" "}
+                        {data.campaigns
+                          .filter((campaign) =>
+                            campaign.leads.some(
+                              (lead) => lead.applicationId === item.id,
+                            ),
+                          )
+                          .map((campaign) => campaign.name)
+                          .join(", ") || `Unassigned lead ${index + 1}`}
                       </option>
                     ))}
                   </select>
@@ -1024,15 +1057,26 @@ export function CustomerProfile({
                   {application.closure?.outcome ?? application.stage}
                 </Badge>
               </div>
+              <section className="ln-panel cp-panel" aria-label="Lead campaign">
+                <DetailList
+                  values={[
+                    [
+                      "Assigned campaign",
+                      campaignNames || "Unassigned campaign",
+                    ],
+                    ["Sales funnel", funnelNames || "Unassigned funnel"],
+                  ]}
+                />
+              </section>
               {tab === "Applications" ? (
                 <>
                   <section className="ln-panel cp-panel">
                     <div className="cp-section-heading">
                       <div>
-                        <h2>Application status</h2>
+                        <h2>Lead status</h2>
                         <p>
-                          Use Close application to record disbursement or
-                          another final outcome.
+                          Use Close lead to record disbursement or another final
+                          outcome.
                         </p>
                       </div>
                     </div>
@@ -1051,77 +1095,134 @@ export function CustomerProfile({
                   />
                 </>
               ) : (
-                <ApplicationDocuments
-                  key={application.id}
-                  application={application}
-                  onChange={onChange}
-                  onSaved={setNotice}
-                />
+                <>
+                  <ApplicationDocuments
+                    key={application.id}
+                    application={application}
+                    onChange={onChange}
+                    onSaved={setNotice}
+                  />
+                  <LeadAttachments
+                    key={`files-${contact.id}-${application.id}`}
+                    contactId={contact.id}
+                    leadId={application.id}
+                  />
+                </>
               )}
             </>
           ) : (
             <EmptyState
-              title="No loan applications yet"
-              description="Create an application from CRM to add loan details and required documents."
+              title="No leads yet"
+              description="Create a lead from CRM to assign a campaign and add loan details and required documents."
             />
           ))}
         {tab === "WhatsApp history" && (
-          <section className="ln-panel cp-history">
-            <div className="cp-section-heading">
-              <div>
-                <h2>WhatsApp history</h2>
-                <p>Shared customer conversation · Times shown in IST.</p>
-              </div>
-              <button
-                className="ln-button-secondary"
-                onClick={() => onOpenContact(contact.id, application?.id)}
-              >
-                Open conversation
-                <Icon name="arrow-right" size={15} />
-              </button>
-            </div>
-            <div
-              className="cp-history-messages"
-              aria-label="Customer message history"
-            >
-              {messages.length ? (
-                messages.map((message) =>
-                  message.direction === "note" ? (
-                    <div className="ln-chat-note" key={message.id}>
-                      <Icon name="note" size={14} />
-                      <span>
-                        <strong>{message.sender}</strong> · {message.text}
-                        <small>{dateLabel(message.at)}</small>
-                      </span>
-                    </div>
-                  ) : (
-                    <article
-                      className={`ln-message ln-message-${message.direction}`}
-                      key={message.id}
-                    >
-                      <span className="ln-message-sender">
-                        {message.direction === "inbound"
-                          ? contact.name
-                          : message.sender}
-                      </span>
-                      <p>{message.text}</p>
-                      <footer>
-                        <time dateTime={message.at}>
-                          {dateLabel(message.at)}
-                        </time>
-                      </footer>
-                    </article>
-                  ),
-                )
-              ) : (
-                <EmptyState
-                  title="No conversation yet"
-                  description="Messages for this customer will appear here."
-                />
-              )}
-            </div>
-          </section>
+          <CustomerHistory
+            key={contact.id}
+            contact={contact}
+            applicationId={application?.id}
+            onOpenContact={onOpenContact}
+          />
         )}
+      </div>
+    </section>
+  );
+}
+
+function CustomerHistory({
+  contact,
+  applicationId,
+  onOpenContact,
+}: {
+  contact: Contact;
+  applicationId?: string;
+  onOpenContact: WorkspacePageProps["onOpenContact"];
+}) {
+  const history = useConversationHistory(contact.id);
+  const historyMode = useHistoryMode();
+  const messages = history.messages;
+  return (
+    <section className="ln-panel cp-history">
+      <div className="cp-section-heading">
+        <div>
+          <h2>WhatsApp history</h2>
+          <p>Shared customer conversation · Times shown in IST.</p>
+        </div>
+        <button
+          className="ln-button-secondary"
+          onClick={() => onOpenContact(contact.id, applicationId)}
+        >
+          Open conversation
+          <Icon name="arrow-right" size={15} />
+        </button>
+      </div>
+      <div
+        className="cp-history-messages"
+        aria-label="Customer message history"
+      >
+        <div className="ln-history-controls">
+          {history.hasMore && (
+            <button
+              className="ln-button-secondary"
+              disabled={history.loading}
+              onClick={() => void history.loadOlder()}
+            >
+              Load older messages
+            </button>
+          )}
+          {historyMode === "server" && (
+            <button
+              className="ln-button-ghost"
+              disabled={history.loading}
+              onClick={() => void history.refresh()}
+            >
+              Refresh messages
+            </button>
+          )}
+        </div>
+        {history.loading && (
+          <p role="status" className="ln-muted">
+            Loading messages…
+          </p>
+        )}
+        {history.error && (
+          <p role="alert" className="ln-inline-alert">
+            {history.error}
+          </p>
+        )}
+        {messages.length ? (
+          messages.map((message) =>
+            message.direction === "note" ? (
+              <div className="ln-chat-note" key={message.id}>
+                <Icon name="note" size={14} />
+                <span>
+                  <strong>{message.sender}</strong> · {message.text}
+                  <small>{dateLabel(message.at)}</small>
+                </span>
+              </div>
+            ) : (
+              <article
+                className={`ln-message ln-message-${message.direction}`}
+                key={message.id}
+              >
+                <span className="ln-message-sender">
+                  {message.direction === "inbound"
+                    ? contact.name
+                    : message.sender}
+                </span>
+                <p>{message.text}</p>
+                <footer>
+                  <time dateTime={message.at}>{dateLabel(message.at)}</time>
+                </footer>
+              </article>
+            ),
+          )
+        ) : !history.loading && !history.error ? (
+          <EmptyState
+            title="No conversation yet"
+            description="Messages for this customer will appear here."
+          />
+        ) : null}
       </div>
     </section>
   );

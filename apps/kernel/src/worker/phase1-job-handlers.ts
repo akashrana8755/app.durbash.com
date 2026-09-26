@@ -1919,6 +1919,7 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
          AND knowledge_base.status = 'ACTIVE'
         WHERE assignment.workspace_id = ${scope.workspaceId}::uuid
           AND assignment.agent_id = ${run.agentId}::uuid
+          AND assignment.revoked_at IS NULL
         ORDER BY assignment.knowledge_base_id
         LIMIT ${MAX_PHASE_TWO_KNOWLEDGE_BASES + 1}
       `.execute(tenantDatabase(scope));
@@ -2332,6 +2333,7 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
          AND knowledge_base.status = 'ACTIVE'
         WHERE assignment.workspace_id = ${scope.workspaceId}::uuid
           AND assignment.agent_id = ${run.agentId}::uuid
+          AND assignment.revoked_at IS NULL
         ORDER BY assignment.knowledge_base_id
         LIMIT ${MAX_PHASE_TWO_KNOWLEDGE_BASES + 1}
       `.execute(tenantDatabase(scope));
@@ -3460,6 +3462,7 @@ export class Phase1AgentTurnJobHandler implements JobHandler {
          AND knowledge_base.status = 'ACTIVE'
         WHERE assignment.workspace_id = ${scope.workspaceId}::uuid
           AND assignment.agent_id = ${run.agentId}::uuid
+          AND assignment.revoked_at IS NULL
         ORDER BY assignment.knowledge_base_id
         LIMIT ${MAX_PHASE_TWO_KNOWLEDGE_BASES + 1}
       ), policy_claims AS MATERIALIZED (

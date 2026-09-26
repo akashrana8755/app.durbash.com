@@ -1,0 +1,126 @@
+.ln-connection-screen {
+  min-height: 100dvh;
+  padding: 48px 20px;
+  display: grid;
+  place-items: center;
+  background: #f8f9fb;
+}
+.ln-connection-screen.is-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  overflow-y: auto;
+  background: rgb(248 249 251 / 94%);
+}
+.ln-connection-card {
+  width: min(100%, 550px);
+  padding: 36px;
+  border: 1px solid var(--ln-border);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 16px 70px rgb(25 25 24 / 5%);
+  display: flex;
+  flex-direction: column;
+  gap: 19px;
+}
+.ln-connection-card > img {
+  max-width: 100%;
+  height: auto;
+  margin-bottom: 10px;
+}
+.ln-connection-card h1 {
+  font-size: 26px;
+}
+.ln-connection-card p {
+  color: #666976;
+}
+.ln-connection-eyebrow {
+  color: var(--ln-brand);
+  letter-spacing: 1.6px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.ln-connection-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ln-connection-form label {
+  font-weight: 600;
+}
+.ln-connection-form input {
+  width: 100%;
+  border: 1px solid #ddd;
+  border-radius: 7px;
+  padding: 12px;
+}
+.ln-connection-form p {
+  font-size: 12px;
+}
+.ln-connection-form button {
+  justify-content: center;
+  margin-top: 6px;
+}
+.ln-connection-card .ln-connection-error {
+  background: #fff1eb;
+  padding: 13px;
+  border-radius: 8px;
+  color: #94391d;
+}
+.ln-connection-actions {
+  display: flex;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.ln-connection-dev {
+  font-size: 11px;
+  border-top: 1px solid var(--ln-border);
+  padding-top: 17px;
+}
+.ln-server-toolbar {
+  padding: 9px 30px;
+  background: #fff;
+  border-bottom: 1px solid var(--ln-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ln-server-toolbar > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ln-server-toolbar button {
+  font-size: 11px;
+  padding: 6px 10px;
+}
+.ln-save-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #387857;
+}
+.ln-save-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #49986e;
+}
+.ln-save-status.is-saving {
+  color: #94601c;
+}
+.ln-save-status.is-saving i {
+  background: #d28b2f;
+}
+@media (max-width: 600px) {
+  .ln-connection-card {
+    padding: 25px;
+  }
+  .ln-server-toolbar {
+    padding: 9px 16px;
+  }
+}

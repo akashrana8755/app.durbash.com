@@ -267,6 +267,21 @@ export const KernelConfigSchema = Type.Object(
       TwilioSmsChannelConfigSchema,
     ]),
     llm: Type.Union([FakeLlmConfigSchema, OpenAiLlmConfigSchema]),
+    knowledgeGeneration: Type.Object(
+      {
+        provider: Type.Union([
+          Type.Literal("extractive"),
+          Type.Literal("openai"),
+        ]),
+        apiKey: Type.Union([
+          Type.String({ minLength: 20, maxLength: 4096 }),
+          Type.Null(),
+        ]),
+        model: Type.String({ minLength: 1, maxLength: 128 }),
+        timeoutMs: Type.Integer({ minimum: 1000, maximum: 180000 }),
+      },
+      { additionalProperties: false },
+    ),
     logging: Type.Object(
       {
         level: Type.Union([

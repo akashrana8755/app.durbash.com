@@ -31,6 +31,7 @@ export type Page =
   | "AI Agents"
   | "Templates"
   | "Library"
+  | "Database"
   | "AI Insights";
 export interface Contact {
   id: string;
@@ -195,6 +196,12 @@ export interface ConversationMessage {
   sender: string;
   at: string;
   templateId?: string;
+  documentAttachment?: {
+    libraryDocumentId: string;
+    fileName: string;
+    mimeType: string;
+    byteSize: number;
+  };
 }
 export interface LoanData {
   version: 1;

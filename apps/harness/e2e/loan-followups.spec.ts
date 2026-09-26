@@ -454,7 +454,7 @@ test("conversation follow-up status reacts to takeover, completed documents and 
     .check();
   await expect(summary).toContainText("required action is complete");
   await page
-    .getByRole("combobox", { name: "Application stage", exact: true })
+    .getByRole("combobox", { name: "Lead stage", exact: true })
     .selectOption("Under review");
   await expect(summary).toContainText("Follow-ups are off for Under review");
   const after = await workspace(page);

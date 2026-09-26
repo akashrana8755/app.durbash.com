@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMessageSummaries } from "./ConversationHistory";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Agent,
   ApplicationStage,
@@ -23,6 +24,10 @@ import "./ManagePages.css";
 import { serializeAgentDocument } from "./agent-json";
 import { FollowUpEditor } from "./FollowUpEditor";
 import { FollowUpPreview } from "./FollowUpPreview";
+import { useWorkspaceActions } from "./WorkspaceActions";
+import { isSimulatorTemplate, templateStatusLabel } from "./template-status";
+import { useLoanLocation } from "./navigation";
+import { ConnectedLibraryPage } from "./LibraryPage";
 
 const languages = [
   "English",
@@ -44,6 +49,51 @@ const productIcon: Record<LoanProduct, string> = {
   "Education loan": "graduation",
   "Loan against property": "building",
 };
+
+/** Apply a destination once, so workspace refreshes cannot replace a draft or
+ * reopen a panel the user has closed. Delayed workspace data can still resolve
+ * an initially unavailable ID. Selection itself never writes workspace data. */
+function useLinkedEntitySelection<Entity extends { id: string }>(
+  page: Page,
+  parameter: string,
+  entities: readonly Entity[],
+  onSelect: (entity: Entity) => void,
+  panelId: string,
+) {
+  const location = useLoanLocation();
+  const requestedIds = location.params.getAll(parameter);
+  const requestedId =
+    location.page === page && requestedIds.length === 1
+      ? requestedIds[0]
+      : undefined;
+  const handledId = useRef<string | undefined>(undefined);
+  const select = useRef(onSelect);
+  select.current = onSelect;
+  const [focusRequest, setFocusRequest] = useState(0);
+
+  useEffect(() => {
+    if (requestedId === undefined) {
+      handledId.current = undefined;
+      return;
+    }
+    if (handledId.current === requestedId) return;
+    const entity = entities.find((item) => item.id === requestedId);
+    if (!entity) {
+      handledId.current = undefined;
+      return;
+    }
+    handledId.current = requestedId;
+    select.current(entity);
+    setFocusRequest((request) => request + 1);
+  }, [requestedId, entities]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const panel = document.getElementById(panelId);
+    panel?.scrollIntoView({ block: "start", behavior: "smooth" });
+    panel?.focus({ preventScroll: true });
+  }, [focusRequest, panelId]);
+}
 
 function FilterSearch({
   value,
@@ -68,6 +118,7 @@ function FilterSearch({
 }
 
 function FunnelsPage({ data, onChange }: WorkspacePageProps) {
+  const workspace = useWorkspaceActions();
   const [product, setProduct] = useState("All products");
   const [editing, setEditing] = useState<Funnel | null>(null);
   const creating = Boolean(
@@ -91,6 +142,19 @@ function FunnelsPage({ data, onChange }: WorkspacePageProps) {
     stage: ApplicationStage;
     config: StageFollowUp;
   } | null>(null);
+  useLinkedEntitySelection(
+    "Funnels",
+    "funnel",
+    data.funnels,
+    (funnel) => {
+      setEditing({ ...funnel, stages: [...funnel.stages] });
+      setProduct(funnel.product);
+      setFollowUpSelection(null);
+      setPreview(null);
+      setNotice("");
+    },
+    "linked-funnel-editor",
+  );
   const selectedFunnel = data.funnels.find(
     (funnel) => funnel.id === followUpSelection?.funnelId,
   );
@@ -223,7 +287,7 @@ function FunnelsPage({ data, onChange }: WorkspacePageProps) {
               ),
             }));
             setNotice(
-              `${stage} follow-ups saved for ${selectedFunnel.name}. Settings are saved in this browser; live scheduling is not connected.`,
+              `${stage} follow-ups saved for ${selectedFunnel.name}. ${workspace?.capabilities?.followUps ? "The Whap scheduler applies these rules to eligible new stage entries. Editing a running sequence cancels its remaining messages." : "The schedule is saved; an enabled sender and scheduler are required for delivery."}`,
             );
             setFollowUpSelection(null);
             setPreview(null);
@@ -246,6 +310,8 @@ function FunnelsPage({ data, onChange }: WorkspacePageProps) {
       {editing && (
         <form
           key={editing.id}
+          id="linked-funnel-editor"
+          tabIndex={-1}
           className="ln-panel ln-manage-editor"
           aria-label={creating ? "Create funnel" : "Edit funnel"}
           onSubmit={(event) => {
@@ -520,6 +586,17 @@ function AgentsPage({ data, onChange }: WorkspacePageProps) {
   const [editing, setEditing] = useState<Agent | null>(null);
   const [importing, setImporting] = useState<Agent | "new" | null>(null);
   const [notice, setNotice] = useState("");
+  useLinkedEntitySelection(
+    "AI Agents",
+    "agent",
+    data.agents,
+    (agent) => {
+      setEditing({ ...agent, languages: [...agent.languages] });
+      setImporting(null);
+      setNotice("");
+    },
+    "linked-agent-editor",
+  );
   return (
     <div className="ln-manage-page">
       <PageHeader
@@ -548,7 +625,7 @@ function AgentsPage({ data, onChange }: WorkspacePageProps) {
           <strong>Your agent, ready to import.</strong>
           <p>
             Generate your agent in ChatGPT, upload its JSON, and review the
-            conversation. Configurations are saved in this browser; no live
+            conversation. Configurations are saved to this workspace; no live
             agent runs.
           </p>
         </div>
@@ -610,6 +687,8 @@ function AgentsPage({ data, onChange }: WorkspacePageProps) {
       )}
       {editing && (
         <form
+          id="linked-agent-editor"
+          tabIndex={-1}
           className="ln-panel ln-manage-editor"
           onSubmit={(event) => {
             event.preventDefault();
@@ -871,6 +950,7 @@ function AgentsPage({ data, onChange }: WorkspacePageProps) {
 }
 
 function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
+  const workspace = useWorkspaceActions();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("All statuses");
   const [language, setLanguage] = useState("All languages");
@@ -885,6 +965,20 @@ function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
     category: "Marketing" as MessageTemplate["category"],
     body: "",
   });
+  useLinkedEntitySelection(
+    "Templates",
+    "template",
+    data.templates,
+    (template) => {
+      setSelectedId(template.id);
+      setSearch("");
+      setStatus("All statuses");
+      setLanguage("All languages");
+      setCreating(false);
+      setNotice("");
+    },
+    "linked-template-preview",
+  );
   const availableLanguages = [
     ...new Set(data.templates.map((template) => template.language)),
   ];
@@ -936,7 +1030,7 @@ function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
               ).length
             }
           </strong>
-          <span>Approved · sample data</span>
+          <span>Ready to use</span>
         </div>
         <div>
           <strong>
@@ -1090,7 +1184,7 @@ function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
               onChange={(event) => setStatus(event.target.value)}
             >
               <option>All statuses</option>
-              <option>Approved</option>
+              <option value="Approved">Ready to use</option>
               <option>Draft</option>
             </select>
           </label>
@@ -1133,7 +1227,7 @@ function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
               <Badge
                 tone={template.status === "Approved" ? "green" : "neutral"}
               >
-                {template.status}
+                {templateStatusLabel(template)}
               </Badge>
             </button>
           ))}
@@ -1156,7 +1250,11 @@ function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
             />
           )}
         </div>
-        <aside className="ln-panel ln-manage-template-preview">
+        <aside
+          id="linked-template-preview"
+          tabIndex={-1}
+          className="ln-panel ln-manage-template-preview"
+        >
           <div className="ln-manage-list-heading">
             <strong>Message preview</strong>
             <Icon name="message-circle" size={18} />
@@ -1201,14 +1299,42 @@ function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
                   <Badge
                     tone={selected.status === "Approved" ? "green" : "neutral"}
                   >
-                    {selected.status}
+                    {templateStatusLabel(selected)}
                   </Badge>
                 </div>
               </div>
               <p className="ln-manage-small-note">
-                Preview only. Existing approvals are sample data. New templates
-                stay in draft until reviewed through Meta.
+                {isSimulatorTemplate(selected)
+                  ? "Whap simulator only. This template has no Meta approval and is not approved for real WhatsApp outreach."
+                  : "Real WhatsApp templates require Meta review. The local simulator does not provide Meta approval."}
               </p>
+              {selected.status === "Draft" &&
+                workspace?.capabilities?.channel === "whap" && (
+                  <button
+                    className="ln-button-secondary"
+                    onClick={() => {
+                      onChange((current) => ({
+                        ...current,
+                        templates: current.templates.map((item) =>
+                          item.id === selected.id
+                            ? {
+                                ...item,
+                                name: isSimulatorTemplate(item)
+                                  ? item.name
+                                  : `simulator_${item.name}`,
+                                status: "Approved",
+                              }
+                            : item,
+                        ),
+                      }));
+                      setNotice(
+                        "Template is ready for Whap simulation only. No Meta approval was requested or granted.",
+                      );
+                    }}
+                  >
+                    Enable for simulator
+                  </button>
+                )}
               {selected.status === "Approved" && (
                 <button
                   className="ln-button-secondary ln-manage-card-action"
@@ -1230,7 +1356,26 @@ function TemplatesPage({ data, onChange, onNavigate }: WorkspacePageProps) {
   );
 }
 
-function LibraryPage({ data, onChange }: WorkspacePageProps) {
+function LibraryPage({ data, onChange, onNavigate }: WorkspacePageProps) {
+  const workspace = useWorkspaceActions();
+  return workspace ? (
+    <ConnectedLibraryPage
+      data={data}
+      onChange={onChange}
+      onNavigate={onNavigate}
+      onOpenContact={() => undefined}
+    />
+  ) : (
+    <DemoLibraryPage
+      data={data}
+      onChange={onChange}
+      onNavigate={onNavigate}
+      onOpenContact={() => undefined}
+    />
+  );
+}
+
+function DemoLibraryPage({ data, onChange, onNavigate }: WorkspacePageProps) {
   const [search, setSearch] = useState("");
   const [product, setProduct] = useState("All loan products");
   const [purpose, setPurpose] = useState("All purposes");
@@ -1244,6 +1389,20 @@ function LibraryPage({ data, onChange }: WorkspacePageProps) {
     purpose: "Customer handout" as LibraryDocument["purpose"],
     size: "Reference",
   });
+  useLinkedEntitySelection(
+    "Library",
+    "document",
+    data.documents,
+    (document) => {
+      setSelectedId(document.id);
+      setSearch("");
+      setProduct("All loan products");
+      setPurpose("All purposes");
+      setCreating(false);
+      setNotice("");
+    },
+    "linked-document-details",
+  );
   const documents = data.documents.filter(
     (document) =>
       document.name.toLowerCase().includes(search.toLowerCase()) &&
@@ -1284,6 +1443,12 @@ function LibraryPage({ data, onChange }: WorkspacePageProps) {
           </p>
         </div>
         <Badge>{data.documents.length} documents</Badge>
+        <button
+          className="ln-button-secondary"
+          onClick={() => onNavigate("Database")}
+        >
+          Knowledge database <Icon name="arrow-up-right" size={14} />
+        </button>
       </div>
       {notice && (
         <p className="ln-manage-notice" role="status">
@@ -1530,7 +1695,11 @@ function LibraryPage({ data, onChange }: WorkspacePageProps) {
         )}
       </div>
       {selected && (
-        <section className="ln-panel ln-manage-document-details">
+        <section
+          id="linked-document-details"
+          tabIndex={-1}
+          className="ln-panel ln-manage-document-details"
+        >
           <div className="ln-title-row">
             <div className="ln-manage-doc-detail-title">
               <div className="ln-manage-file-icon">
@@ -1591,21 +1760,18 @@ function InsightsPage({ data, onNavigate, onOpenContact }: WorkspacePageProps) {
   const missingDocuments = openApplications.filter((application) =>
     application.documents.some((document) => !document.received),
   );
-  const pendingReplies = useMemo(() => {
-    const latest = new Map<string, (typeof data.messages)[number]>();
-    for (const message of data.messages) {
-      if (message.direction === "note") continue;
-      const prior = latest.get(message.contactId);
-      if (
-        !prior ||
-        new Date(message.at).getTime() >= new Date(prior.at).getTime()
-      )
-        latest.set(message.contactId, message);
-    }
-    return [...latest.values()]
-      .filter((message) => message.direction === "inbound")
-      .sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
-  }, [data.messages]);
+  const summaries = useMessageSummaries();
+  const pendingReplies = useMemo(
+    () =>
+      [...summaries.values()]
+        .flatMap((summary) =>
+          summary.latestMessage?.direction === "inbound"
+            ? [summary.latestMessage]
+            : [],
+        )
+        .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
+    [summaries],
+  );
   const followUps = openTasks.filter((task) => task.kind === "Follow-up");
   const optedOut = data.contacts.filter(
     (contact) => contact.consent !== "Opted in",
@@ -1801,9 +1967,9 @@ function InsightsPage({ data, onNavigate, onOpenContact }: WorkspacePageProps) {
         </button>
       </section>
       <p className="ln-manage-small-note">
-        These are deterministic operational observations from demo records. They
-        do not assess creditworthiness, predict loan approval, or make lending
-        decisions.
+        These are deterministic operational observations from workspace records.
+        They do not assess creditworthiness, predict loan approval, or make
+        lending decisions.
       </p>
     </div>
   );

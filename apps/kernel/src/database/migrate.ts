@@ -14,8 +14,11 @@ interface AppliedMigration {
   checksum_sha256: string;
 }
 
-export async function migrate(databaseUrl: string): Promise<number> {
-  const migrations = await readMigrations(migrationsDirectory);
+export async function migrate(
+  databaseUrl: string,
+  directory = migrationsDirectory,
+): Promise<number> {
+  const migrations = await readMigrations(directory);
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   let migrationLockHeld = false;
@@ -100,6 +103,10 @@ function isMain(): boolean {
   const entry = process.argv[1];
   return (
     entry !== undefined &&
+    // A dedicated deployment bundle imports this runner. import.meta.url
+    // then belongs to that bundle, so only the original migration CLI may
+    // auto-execute the development configuration loader below.
+    /^migrate\.(?:ts|js|mjs|cjs)$/.test(path.basename(entry)) &&
     path.resolve(entry) === fileURLToPath(import.meta.url)
   );
 }

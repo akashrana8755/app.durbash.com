@@ -28,9 +28,13 @@ DECLARE
         'tool_runtime',
         'memory',
         'knowledge',
-        'context_engine'
+        'context_engine',
+        'loan'
     ]::text[];
     v_security_definer_functions text[] := ARRAY[
+        'loan.assert_current_actor(integer,text,text[])',
+        'loan.lock_context_knowledge(text,text)',
+        'knowledge.next_publication_job_id(uuid,uuid)',
         'infra.claim_jobs(text,text,integer,interval)',
         'infra.claim_outbox_events(text,integer,interval)',
         'infra.claim_job_by_id(text,text,uuid,uuid,interval)',
@@ -50,6 +54,21 @@ DECLARE
         'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
     ]::text[];
 BEGIN
+    IF NOT pg_catalog.has_function_privilege('durbash_app','loan.lock_context_knowledge(text,text)','EXECUTE')
+       OR pg_catalog.has_function_privilege('durbash_worker','loan.lock_context_knowledge(text,text)','EXECUTE') THEN
+       RAISE EXCEPTION 'loan knowledge fence must be callable only by the application role';
+    END IF;
+    IF NOT pg_catalog.has_function_privilege('durbash_app','loan.assert_current_actor(integer,text,text[])','EXECUTE')
+       OR pg_catalog.has_function_privilege('durbash_worker','loan.assert_current_actor(integer,text,text[])','EXECUTE') THEN
+       RAISE EXCEPTION 'loan actor fence must be callable only by the application role';
+    END IF;
+    IF pg_catalog.has_table_privilege('durbash_app', 'loan.messages', 'UPDATE')
+       OR pg_catalog.has_table_privilege('durbash_app', 'loan.messages', 'DELETE')
+       OR NOT pg_catalog.has_table_privilege('durbash_app', 'loan.messages', 'INSERT')
+       OR NOT pg_catalog.has_table_privilege('durbash_app', 'loan.messages', 'SELECT') THEN
+        RAISE EXCEPTION 'loan messages must be append-only for the application role';
+    END IF;
+
     SELECT oid INTO STRICT v_app_oid
     FROM pg_catalog.pg_roles
     WHERE rolname = 'durbash_app';
@@ -187,7 +206,7 @@ BEGIN
         END IF;
 
         IF NOT pg_catalog.has_schema_privilege('durbash_app', v_name, 'USAGE')
-           OR NOT pg_catalog.has_schema_privilege('durbash_worker', v_name, 'USAGE') THEN
+           OR (v_name <> 'loan' AND NOT pg_catalog.has_schema_privilege('durbash_worker', v_name, 'USAGE')) THEN
             RAISE EXCEPTION 'a runtime role lacks USAGE on schema %', v_name;
         END IF;
     END LOOP;
@@ -230,6 +249,9 @@ BEGIN
         'memory.memory_candidates',
         'knowledge.knowledge_bases',
         'knowledge.agent_knowledge_bases',
+        'knowledge.curated_documents',
+        'knowledge.curated_versions',
+        'knowledge.curated_qas',
         'knowledge.sources',
         'knowledge.document_versions',
         'knowledge.chunks',
@@ -240,7 +262,40 @@ BEGIN
         'knowledge.retrieval_runs',
         'knowledge.retrieval_candidates',
         'context_engine.context_builds',
-        'context_engine.context_items'
+        'context_engine.context_items',
+        'loan.workspaces',
+        'loan.contacts',
+        'loan.applications',
+        'loan.agents',
+        'loan.templates',
+        'loan.documents',
+        'loan.funnels',
+        'loan.campaigns',
+        'loan.tasks',
+        'loan.messages',
+        'loan.campaign_leads',
+        'loan.campaign_documents',
+        'loan.funnel_steps',
+        'loan.whatsapp_bindings',
+        'loan.whatsapp_binding_history',
+        'loan.whatsapp_admissions',
+        'loan.context_document_links',
+        'loan.context_agent_collections',
+        'loan.context_summaries',
+        'loan.context_builds',
+        'loan.lead_attachments',
+        'loan.tool_executions',
+        'loan.tool_audit',
+        'loan.crm_field_sources',
+        'loan.response_turns',
+        'loan.response_contact_locks',
+        'loan.response_outbox',
+        'loan.response_reconciliations',
+        'loan.response_attempts',
+        'loan.attachment_assignments',
+        'loan.document_extraction_jobs',
+        'loan.document_extraction_attempts',
+        'loan.document_extraction_retries'
     ]
     LOOP
         IF pg_catalog.to_regclass(v_name) IS NULL THEN
@@ -1239,9 +1294,9 @@ BEGIN
             FROM pg_catalog.pg_policy AS policy
             WHERE policy.polrelid = v_table.oid
               AND policy.polpermissive
-              AND pg_catalog.cardinality(policy.polroles) = 2
+              AND pg_catalog.cardinality(policy.polroles) = CASE WHEN v_table.nspname = 'loan' THEN 1 ELSE 2 END
               AND v_app_oid = ANY (policy.polroles)
-              AND v_worker_oid = ANY (policy.polroles)
+              AND (v_table.nspname = 'loan' OR v_worker_oid = ANY (policy.polroles))
               AND policy.polcmd = CASE
                   WHEN v_table.nspname = 'platform'
                     AND v_table.relname = 'workspaces' THEN 'r'::"char"
@@ -1281,7 +1336,7 @@ BEGIN
         END IF;
 
         IF NOT (
-            v_table.nspname = 'platform'
+            v_table.nspname IN ('platform', 'loan')
             AND v_table.relname = 'workspaces'
         ) AND COALESCE(v_pk_width, 0) < 2 THEN
             RAISE EXCEPTION 'tenant child table %.% must have a composite primary key',
@@ -1506,6 +1561,11 @@ BEGIN
                 v_name;
         END IF;
     END LOOP;
+
+    IF NOT pg_catalog.has_function_privilege('durbash_worker', 'knowledge.next_publication_job_id(uuid,uuid)', 'EXECUTE')
+       OR pg_catalog.has_function_privilege('durbash_app', 'knowledge.next_publication_job_id(uuid,uuid)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'Knowledge publication discovery grants are unsafe';
+    END IF;
 
     IF NOT pg_catalog.has_function_privilege(
         'durbash_app',
@@ -1897,8 +1957,11 @@ BEGIN
             ('memory.memory_evidence', 'durbash_app', ARRAY['SELECT']::text[]),
             ('memory.conversation_summaries', 'durbash_app', ARRAY['SELECT']::text[]),
             ('memory.memory_candidates', 'durbash_app', ARRAY['SELECT']::text[]),
-            ('knowledge.knowledge_bases', 'durbash_app', ARRAY['SELECT']::text[]),
-            ('knowledge.agent_knowledge_bases', 'durbash_app', ARRAY['SELECT']::text[]),
+            ('knowledge.knowledge_bases', 'durbash_app', ARRAY['INSERT', 'SELECT']::text[]),
+            ('knowledge.agent_knowledge_bases', 'durbash_app', ARRAY['INSERT', 'SELECT']::text[]),
+            ('knowledge.curated_documents', 'durbash_app', ARRAY['INSERT', 'SELECT']::text[]),
+            ('knowledge.curated_versions', 'durbash_app', ARRAY['INSERT', 'SELECT', 'UPDATE']::text[]),
+            ('knowledge.curated_qas', 'durbash_app', ARRAY['INSERT', 'SELECT', 'UPDATE']::text[]),
             ('knowledge.sources', 'durbash_app', ARRAY['SELECT']::text[]),
             ('knowledge.document_versions', 'durbash_app', ARRAY['SELECT']::text[]),
             ('knowledge.chunks', 'durbash_app', ARRAY['SELECT']::text[]),
@@ -2027,6 +2090,9 @@ BEGIN
                 'durbash_worker',
                 ARRAY['INSERT', 'SELECT', 'UPDATE']::text[]
             ),
+            ('knowledge.curated_documents', 'durbash_worker', ARRAY[]::text[]),
+            ('knowledge.curated_versions', 'durbash_worker', ARRAY[]::text[]),
+            ('knowledge.curated_qas', 'durbash_worker', ARRAY[]::text[]),
             ('knowledge.knowledge_bases', 'durbash_worker', ARRAY['SELECT']::text[]),
             (
                 'knowledge.agent_knowledge_bases',
@@ -2151,6 +2217,8 @@ BEGIN
     FOR v_grant IN
         SELECT *
         FROM (VALUES
+            ('knowledge.agent_knowledge_bases', 'durbash_app', ARRAY['UPDATE:revoked_at']::text[]),
+            ('knowledge.agent_knowledge_bases', 'durbash_worker', ARRAY[]::text[]),
             (
                 'conversation.channel_bindings',
                 'durbash_app',

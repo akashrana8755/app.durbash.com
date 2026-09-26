@@ -8,12 +8,13 @@ import {
   makeId,
   type ApplicationStage,
   type Contact,
-  type LoanProduct,
   type WorkspacePageProps,
 } from "./types";
 import "./OperationsPages.css";
 import { ApplicationExtraFields, CustomerProfile } from "./CustomerProfile";
 import { parseApplicationDetails } from "./crm-details";
+import { createLead } from "./campaign-leads";
+import { NeedsHumanReply } from "./NeedsHumanReply";
 import {
   activeApplicationStages,
   applicationOutcome,
@@ -85,7 +86,7 @@ export function DashboardPage({
       <PageHeader
         eyebrow="YOUR WORKSPACE AT A GLANCE"
         title="Dashboard"
-        description="Every conversation. Every application. One clear view."
+        description="Every conversation. Every lead. One clear view."
         action={
           <button
             className="ln-button ln-button-primary"
@@ -103,7 +104,7 @@ export function DashboardPage({
           <strong>Your next move, made clear.</strong>
           <p>
             {openTasks.length
-              ? `${openTasks.length} open tasks need your team’s attention across WhatsApp conversations and loan applications.`
+              ? `${openTasks.length} open tasks need your team’s attention across WhatsApp conversations and leads.`
               : "Your work queue is clear. Keep conversations moving from your inbox."}
           </p>
         </div>
@@ -118,7 +119,7 @@ export function DashboardPage({
       <div className="ln-metrics op-metrics">
         <div className="ln-metric">
           <span className="op-metric-label">
-            Active applications <Icon name="users" size={18} />
+            Active leads <Icon name="users" size={18} />
           </span>
           <strong>{activeApplications.length}</strong>
           <span className="ln-muted">
@@ -136,7 +137,7 @@ export function DashboardPage({
             Requested loan value <Icon name="arrow-up-right" size={18} />
           </span>
           <strong>{compactINR(pipelineValue)}</strong>
-          <span className="ln-muted">Open application amounts</span>
+          <span className="ln-muted">Open lead amounts</span>
         </div>
         <div className="ln-metric">
           <span className="op-metric-label">
@@ -170,9 +171,8 @@ export function DashboardPage({
             )}
           </strong>
           <span className="ln-muted">
-            {disbursed.length}{" "}
-            {disbursed.length === 1 ? "application" : "applications"} marked
-            disbursed
+            {disbursed.length} {disbursed.length === 1 ? "lead" : "leads"}{" "}
+            marked disbursed
           </span>
         </div>
       </div>
@@ -180,10 +180,10 @@ export function DashboardPage({
         <section className="ln-panel op-funnel-panel">
           <div className="op-panel-heading">
             <div>
-              <h2>Application pipeline</h2>
-              <p>Where your applications stand right now</p>
+              <h2>Lead pipeline</h2>
+              <p>Where your leads stand right now</p>
             </div>
-            <Badge>{data.applications.length} applications</Badge>
+            <Badge>{data.applications.length} leads</Badge>
           </div>
           <div className="op-stage-chart">
             {stageCounts.map(({ stage, count }) => (
@@ -318,7 +318,7 @@ export function DashboardPage({
           <div className="op-panel-heading">
             <div>
               <h2>Loan products</h2>
-              <p>Applications by product</p>
+              <p>Leads by product</p>
             </div>
           </div>
           {productCounts.length ? (
@@ -338,8 +338,8 @@ export function DashboardPage({
             </div>
           ) : (
             <EmptyState
-              title="No applications yet"
-              description="Add a loan application in CRM to see your product mix."
+              title="No leads yet"
+              description="Add a campaign lead in CRM to see your product mix."
             />
           )}
         </section>
@@ -383,8 +383,9 @@ export function DailyWorkPage({
       <PageHeader
         eyebrow="MAKE EVERY FOLLOW-UP COUNT"
         title="Daily work"
-        description="Your team’s next actions, in one focused queue."
+        description="Conversations that need your team, followed by your task list."
       />
+      <NeedsHumanReply data={data} onOpen={onOpenContact} />
       <div className="op-work-metrics">
         {[
           {
@@ -394,7 +395,7 @@ export function DailyWorkPage({
             icon: "check",
           },
           {
-            label: "Replies needed",
+            label: "Reply tasks",
             value: pending.filter((task) => task.kind === "Reply needed")
               .length,
             kind: "Reply needed",
@@ -597,7 +598,16 @@ export function CRMPage({
   const [funnelId, setFunnelId] = useState("");
   const [closedFrom, setClosedFrom] = useState("");
   const [closedTo, setClosedTo] = useState("");
-  const [newProduct, setNewProduct] = useState<LoanProduct>("Home loan");
+  const [newCampaignId, setNewCampaignId] = useState("");
+  const availableCampaigns = data.campaigns.filter(
+    (campaign) => campaign.status !== "Completed",
+  );
+  const newCampaign = availableCampaigns.find(
+    (campaign) => campaign.id === newCampaignId,
+  );
+  const newFunnel = data.funnels.find(
+    (funnel) => funnel.id === newCampaign?.funnelId,
+  );
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const groups = [
@@ -693,7 +703,7 @@ export function CRMPage({
     setForm(next);
     setError("");
     setNotice("");
-    setNewProduct("Home loan");
+    setNewCampaignId("");
   };
   const selectApplicationView = (next: "Active" | "Closed" | "All") => {
     setTab("Applications");
@@ -721,7 +731,7 @@ export function CRMPage({
       )
     ) {
       setError(
-        "A contact with this mobile number already exists. Search CRM to add another application to that customer.",
+        "A contact with this mobile number already exists. Search CRM to add another lead for that customer.",
       );
       return;
     }
@@ -773,34 +783,24 @@ export function CRMPage({
       );
       return;
     }
-    let details;
     try {
-      details = parseApplicationDetails(fields);
+      const details = parseApplicationDetails(fields);
+      onChange(
+        createLead(data, getString(fields, "campaignId"), {
+          id: makeId(),
+          contactId,
+          amount,
+          lender: getString(fields, "lender").trim() || "Not assigned",
+          details,
+          now: new Date().toISOString(),
+        }),
+      );
     } catch (cause) {
       setError(
-        cause instanceof Error
-          ? cause.message
-          : "Check the application details.",
+        cause instanceof Error ? cause.message : "Check the lead details.",
       );
       return;
     }
-    onChange((current) => ({
-      ...current,
-      applications: [
-        {
-          id: makeId(),
-          contactId,
-          product: fields.get("product") as LoanProduct,
-          amount,
-          lender: getString(fields, "lender", "").trim() || "Not assigned",
-          stage: "New enquiry",
-          stageEnteredAt: new Date().toISOString(),
-          documents: [],
-          details,
-        },
-        ...current.applications,
-      ],
-    }));
     setForm(null);
     setTab("Applications");
     setSearch("");
@@ -812,7 +812,7 @@ export function CRMPage({
     setFunnelId("");
     selectApplicationView("Active");
     setNotice(
-      "New loan application added. Open the customer to manage their conversation.",
+      `New lead added to ${newCampaign?.name}. Open the customer to manage their conversation.`,
     );
   };
   if (profile)
@@ -837,7 +837,7 @@ export function CRMPage({
       <PageHeader
         eyebrow="RELATIONSHIPS, WITH CONTEXT"
         title="CRM"
-        description="One customer record. Every loan application connected."
+        description="One customer record. Each lead connected to a campaign."
         action={
           <div className="op-header-actions">
             <button
@@ -851,7 +851,7 @@ export function CRMPage({
               disabled={!data.contacts.length}
               onClick={() => openForm("application")}
             >
-              <Icon name="plus" size={16} /> New application
+              <Icon name="plus" size={16} /> New lead
             </button>
           </div>
         }
@@ -873,15 +873,11 @@ export function CRMPage({
         <section className="ln-panel op-create-panel">
           <div className="op-panel-heading">
             <div>
-              <h2>
-                {form === "contact"
-                  ? "Add a customer"
-                  : "Start a loan application"}
-              </h2>
+              <h2>{form === "contact" ? "Add a customer" : "Create a lead"}</h2>
               <p>
                 {form === "contact"
                   ? "Keep a single record for each customer, across every campaign."
-                  : "Attach another loan enquiry to an existing customer."}
+                  : "Choose a campaign and customer. The campaign supplies the loan product and sales funnel."}
               </p>
             </div>
             <button
@@ -978,6 +974,29 @@ export function CRMPage({
               ) : (
                 <>
                   <label className="ln-field">
+                    Campaign
+                    <select
+                      name="campaignId"
+                      aria-label="Campaign"
+                      required
+                      value={newCampaignId}
+                      onChange={(event) => {
+                        setNewCampaignId(event.target.value);
+                        setError("");
+                      }}
+                    >
+                      <option disabled value="">
+                        Select a campaign
+                      </option>
+                      {availableCampaigns.map((campaign) => (
+                        <option value={campaign.id} key={campaign.id}>
+                          {campaign.name}
+                        </option>
+                      ))}
+                    </select>
+                    <small>Every new lead belongs to one campaign.</small>
+                  </label>
+                  <label className="ln-field">
                     Customer
                     <select name="contactId" required defaultValue="">
                       <option disabled value="">
@@ -992,17 +1011,19 @@ export function CRMPage({
                   </label>
                   <label className="ln-field">
                     Loan product
-                    <select
-                      name="product"
-                      value={newProduct}
-                      onChange={(event) =>
-                        setNewProduct(event.target.value as LoanProduct)
-                      }
-                    >
-                      {loanProducts.map((item) => (
-                        <option key={item}>{item}</option>
-                      ))}
-                    </select>
+                    <input
+                      readOnly
+                      value={newCampaign?.product ?? ""}
+                      placeholder="Select a campaign first"
+                    />
+                  </label>
+                  <label className="ln-field">
+                    Sales funnel
+                    <input
+                      readOnly
+                      value={newFunnel?.name ?? ""}
+                      placeholder="Selected by the campaign"
+                    />
                   </label>
                   <label className="ln-field">
                     Requested amount (₹)
@@ -1064,8 +1085,20 @@ export function CRMPage({
                   </label>
                 </div>
               </details>
-            ) : (
-              <ApplicationExtraFields product={newProduct} />
+            ) : newCampaign ? (
+              <ApplicationExtraFields product={newCampaign.product} />
+            ) : null}
+            {form === "application" && !availableCampaigns.length && (
+              <div className="op-notice" role="status">
+                <span>Create a campaign before adding a lead.</span>
+                <button
+                  type="button"
+                  className="ln-button-secondary"
+                  onClick={() => onNavigate("Campaigns")}
+                >
+                  Go to campaigns
+                </button>
+              </div>
             )}
             {error && (
               <p className="op-form-error" role="alert">
@@ -1080,14 +1113,18 @@ export function CRMPage({
               >
                 Cancel
               </button>
-              <button className="ln-button ln-button-primary" type="submit">
-                {form === "contact" ? "Save customer" : "Create application"}
+              <button
+                className="ln-button ln-button-primary"
+                type="submit"
+                disabled={form === "application" && !availableCampaigns.length}
+              >
+                {form === "contact" ? "Save customer" : "Create lead"}
               </button>
             </div>
           </form>
         </section>
       )}
-      <div className="op-crm-summary" aria-label="Application overview">
+      <div className="op-crm-summary" aria-label="Lead overview">
         {(["Active", "Closed", "All"] as const).map((view) => (
           <button
             key={view}
@@ -1105,7 +1142,7 @@ export function CRMPage({
                 }
                 size={18}
               />
-              {view} applications
+              {view} leads
             </span>
             <strong>
               {
@@ -1130,7 +1167,7 @@ export function CRMPage({
                 key={item}
                 onClick={() => setTab(item)}
               >
-                {item}
+                {item === "Applications" ? "Leads" : item}
                 <span>
                   {item === "Contacts"
                     ? data.contacts.length
@@ -1144,11 +1181,7 @@ export function CRMPage({
         </div>
         {tab === "Applications" && (
           <div className="op-application-views">
-            <div
-              className="ln-tabs"
-              role="tablist"
-              aria-label="Application status"
-            >
+            <div className="ln-tabs" role="tablist" aria-label="Lead status">
               {(["Active", "Closed", "All"] as const).map((view) => (
                 <button
                   key={view}
@@ -1163,10 +1196,10 @@ export function CRMPage({
             </div>
             <p>
               {applicationView === "Closed"
-                ? "Completed and closed applications, with their outcomes and history."
+                ? "Completed and closed leads, with their outcomes and history."
                 : applicationView === "Active"
                   ? "Every ongoing enquiry, including approved loans awaiting disbursement."
-                  : "All applications, across their full history."}
+                  : "All leads, across their full history."}
             </p>
           </div>
         )}
@@ -1192,7 +1225,7 @@ export function CRMPage({
               ))}
             </select>
             <select
-              aria-label="Filter by application stage"
+              aria-label="Filter by lead stage"
               value={stage}
               onChange={(event) => setStage(event.target.value)}
             >
@@ -1296,7 +1329,7 @@ export function CRMPage({
                 <thead>
                   <tr>
                     <th>Customer</th>
-                    <th>Applications</th>
+                    <th>Leads</th>
                     <th>Group</th>
                     <th>WhatsApp consent</th>
                     <th>Owner</th>
@@ -1335,8 +1368,8 @@ export function CRMPage({
                           <strong className="op-cell-strong">
                             {contactApplications.length}{" "}
                             {contactApplications.length === 1
-                              ? "application"
-                              : "applications"}
+                              ? "lead"
+                              : "leads"}
                           </strong>
                           <span className="op-cell-secondary">
                             {[
@@ -1416,6 +1449,7 @@ export function CRMPage({
                 <thead>
                   <tr>
                     <th>Customer</th>
+                    <th>Campaign</th>
                     <th>Loan product</th>
                     <th>Requested amount</th>
                     <th>Stage</th>
@@ -1432,6 +1466,11 @@ export function CRMPage({
                     const contact = data.contacts.find(
                       (item) => item.id === application.contactId,
                     )!;
+                    const linkedCampaigns = data.campaigns.filter((campaign) =>
+                      campaign.leads.some(
+                        (lead) => lead.applicationId === application.id,
+                      ),
+                    );
                     return (
                       <tr key={application.id}>
                         <td>
@@ -1452,6 +1491,23 @@ export function CRMPage({
                               <span>{contact.phone}</span>
                             </div>
                           </div>
+                        </td>
+                        <td>
+                          <strong className="op-cell-strong">
+                            {linkedCampaigns
+                              .map((campaign) => campaign.name)
+                              .join(", ") || "Unassigned campaign"}
+                          </strong>
+                          <span className="op-cell-secondary">
+                            {linkedCampaigns
+                              .map(
+                                (campaign) =>
+                                  data.funnels.find(
+                                    (funnel) => funnel.id === campaign.funnelId,
+                                  )?.name ?? "Funnel unavailable",
+                              )
+                              .join(", ")}
+                          </span>
                         </td>
                         <td>
                           <strong className="op-cell-strong">
@@ -1557,16 +1613,14 @@ export function CRMPage({
                                 </span>
                               </>
                             ) : (
-                              <span className="ln-muted">
-                                Active application
-                              </span>
+                              <span className="ln-muted">Active lead</span>
                             )}
                           </td>
                         )}
                         <td>
                           <button
                             className="ln-button-ghost"
-                            aria-label={`Open ${contact.name} application`}
+                            aria-label={`Open ${contact.name} lead`}
                             onClick={() =>
                               onOpenContact(contact.id, application.id)
                             }
@@ -1582,15 +1636,15 @@ export function CRMPage({
             </div>
           ) : (
             <EmptyState
-              title="No applications found"
-              description="Try different filters or create a loan application for an existing customer."
+              title="No leads found"
+              description="Try different filters or create a campaign lead for an existing customer."
               action={
                 data.contacts.length ? (
                   <button
                     className="ln-button-secondary"
                     onClick={() => openForm("application")}
                   >
-                    New application
+                    New lead
                   </button>
                 ) : (
                   <button
@@ -1624,7 +1678,7 @@ export function CRMPage({
                   <h3>{item.name}</h3>
                   <p>
                     {item.count} {item.count === 1 ? "customer" : "customers"} ·{" "}
-                    {item.applications} applications
+                    {item.applications} leads
                   </p>
                   <div>
                     <Badge tone="green">{item.optedIn} opted in</Badge>
@@ -1652,14 +1706,14 @@ export function CRMPage({
           {tab === "Contacts"
             ? `${contacts.length} customers shown`
             : tab === "Applications"
-              ? `${applications.length} applications shown`
+              ? `${applications.length} leads shown`
               : `${groups.length} customer groups`}
           <span>
             {tab === "Applications"
-              ? "Owner is shared across a customer’s applications"
+              ? "Owner is shared across a customer’s leads"
               : tab === "Groups"
                 ? "Select a group to view its customers"
-                : "One customer can have multiple loan applications"}
+                : "One customer can have a separate lead in each campaign"}
           </span>
         </div>
       </section>

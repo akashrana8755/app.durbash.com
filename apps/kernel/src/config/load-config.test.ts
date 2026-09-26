@@ -740,3 +740,58 @@ describe("loadConfig", () => {
     expect(worker.auth.secret).toBe("worker-process-does-not-load-jwt-secret");
   });
 });
+
+describe("knowledge Q&A generation configuration", () => {
+  const aiEnvironment = {
+    ...validEnv,
+    KERNEL_PROCESS_MODE: "api",
+    KNOWLEDGE_QA_PROVIDER: "openai",
+    KNOWLEDGE_QA_OPENAI_API_KEY: "test-only-knowledge-provider-key",
+    KNOWLEDGE_QA_DATA_EGRESS_ACKNOWLEDGED: "true",
+  };
+  it("defaults to clearly identified local extraction without retaining a provider credential", () => {
+    const config = loadRuntimeConfig({
+      ...validEnv,
+      KNOWLEDGE_QA_OPENAI_API_KEY: "unused-sensitive-key",
+    });
+    expect(config.knowledgeGeneration).toMatchObject({
+      provider: "extractive",
+      apiKey: null,
+      timeoutMs: 25000,
+    });
+  });
+  it("requires explicit egress opt-in and a dedicated credential for AI generation", () => {
+    expect(() =>
+      loadConfig({
+        ...aiEnvironment,
+        KNOWLEDGE_QA_DATA_EGRESS_ACKNOWLEDGED: undefined,
+      }),
+    ).toThrow(/KNOWLEDGE_QA_DATA_EGRESS_ACKNOWLEDGED/);
+    expect(() =>
+      loadConfig({ ...aiEnvironment, KNOWLEDGE_QA_OPENAI_API_KEY: undefined }),
+    ).toThrow(/KNOWLEDGE_QA_OPENAI_API_KEY/);
+    expect(() =>
+      loadConfig({ ...aiEnvironment, KNOWLEDGE_QA_MODEL: "unpinned-model" }),
+    ).toThrow(/KNOWLEDGE_QA_MODEL/);
+    expect(() =>
+      loadConfig({ ...aiEnvironment, KERNEL_PROCESS_MODE: "all" }),
+    ).toThrow(/isolated api and worker/);
+    expect(
+      loadRuntimeConfigForMode("api", aiEnvironment).knowledgeGeneration.apiKey,
+    ).toBe(aiEnvironment.KNOWLEDGE_QA_OPENAI_API_KEY);
+  });
+  it("does not expose the API generation key to the publication worker", () => {
+    expect(
+      loadRuntimeConfigForMode("worker", aiEnvironment).knowledgeGeneration
+        .apiKey,
+    ).toBeNull();
+  });
+  it.each(["0", "999", "180001", "not-a-number"])(
+    "rejects an invalid generation timeout: %s",
+    (timeout) => {
+      expect(() =>
+        loadConfig({ ...validEnv, KNOWLEDGE_QA_TIMEOUT_MS: timeout }),
+      ).toThrow();
+    },
+  );
+});

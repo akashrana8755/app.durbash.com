@@ -1516,3 +1516,12 @@
     scroll-behavior: auto !important;
   }
 }
+
+.ln-history-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}

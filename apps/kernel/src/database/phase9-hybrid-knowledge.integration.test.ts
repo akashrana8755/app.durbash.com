@@ -1,3 +1,4 @@
+import { KERNEL_MIGRATION_VERSION } from "../composition/schema-version.js";
 import pg from "pg";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -153,7 +154,7 @@ describe("Phase 9 hybrid Knowledge database contract", () => {
         ORDER BY constraint_row.conname`,
     );
 
-    expect(version.rows[0]?.version).toBe(36);
+    expect(version.rows[0]?.version).toBe(KERNEL_MIGRATION_VERSION);
     expect(embeddingColumn.rows).toHaveLength(1);
     expect(embeddingColumn.rows[0]?.formatted_type).toMatch(
       /^(?:public\.)?vector\(96\)$/,

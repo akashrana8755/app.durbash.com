@@ -1,0 +1,839 @@
+import { createHash, randomUUID } from "node:crypto";
+import { sql } from "kysely";
+import { tenantDatabase } from "@durbash/infra/postgres";
+import type { LoanWorkspaceData } from "@durbash/contracts";
+import {
+  applicationFailure,
+  type ActorContext,
+  type Clock,
+  type TenantScope,
+  type TenantUnitOfWork,
+} from "@durbash/shared";
+import {
+  canonicalWhatsappPhone,
+  boundedWhatsappText,
+} from "../loan-whatsapp/webhook.js";
+import type { LoanResponseSender } from "../loan-response/contracts.js";
+import {
+  loanFollowUpConfigHash,
+  type LaunchLoanCampaign,
+  type LoanOutboundResult,
+  type ReconcileLoanOutbound,
+  type SendAdvisorMessage,
+  type SendLoanFollowUp,
+} from "../loan-outbound/contracts.js";
+import type { PostgresLoanWhatsappService } from "./postgres-loan-whatsapp-service.js";
+import { validAgentGraph } from "../loan-context/builder.js";
+import type {
+  LoanLibrarySendService,
+  LibraryFile,
+} from "../loan-library/contracts.js";
+
+type Campaign = LoanWorkspaceData["campaigns"][number];
+type Target = {
+  contactId: string;
+  leadId: string;
+  expectedBindingVersion: string;
+};
+type Command = {
+  commandId: string;
+  contactId: string;
+  leadId: string;
+  campaignId: string;
+  bindingVersion: string;
+  kind: "LAUNCH" | "ADVISOR" | "FOLLOW_UP";
+  templateId?: string;
+  text?: string;
+  libraryDocumentId?: string;
+  document?: {
+    libraryDocumentId: string;
+    fileName: string;
+    mimeType: string;
+    byteSize: number;
+    sha256: string;
+  };
+  followUp?: SendLoanFollowUp;
+};
+type Row = {
+  command_id: string;
+  contact_id: string;
+  campaign_id: string;
+  lead_id: string;
+  binding_version: string;
+  request_json: Command;
+  kind: Command["kind"];
+  account_id: string;
+  recipient: string;
+  reply_text: string;
+  template_id: string | null;
+  outbound_message_id: string;
+  status: LoanOutboundResult["status"];
+  provider_message_id: string | null;
+  processing_token: string;
+  reason: string | null;
+  created_at: Date;
+  sent_at: Date | null;
+};
+type State = {
+  contact: LoanWorkspaceData["contacts"][number];
+  campaign: Campaign;
+  lead: LoanWorkspaceData["applications"][number];
+  agent: LoanWorkspaceData["agents"][number];
+  funnel: LoanWorkspaceData["funnels"][number];
+  active: boolean;
+  binding_version: string;
+  binding_campaign_id: string;
+  binding_lead_id: string;
+  human: boolean;
+  latest_inbound_position: string;
+  latest_inbound_at: Date | null;
+  outbound_count: number;
+};
+
+/** Instantiated only by the explicitly opted-in local Whap server. Provider attempts
+ * have a committed intent; timeout/commit loss remains UNKNOWN until owner review. */
+export class PostgresLoanOutboundService {
+  constructor(
+    private readonly unitOfWork: TenantUnitOfWork,
+    private readonly whatsapp: PostgresLoanWhatsappService,
+    private readonly sender: LoanResponseSender,
+    private readonly accountId: string,
+    private readonly clock: Clock = { now: () => new Date() },
+    private readonly library?: LoanLibrarySendService,
+  ) {}
+
+  async launch(
+    actor: ActorContext,
+    input: LaunchLoanCampaign,
+  ): Promise<{
+    campaignId: string;
+    status: "COMPLETE" | "PARTIAL";
+    results: LoanOutboundResult[];
+  }> {
+    uuid(input.commandId);
+    identifier(input.campaignId);
+    const launch = await this.unitOfWork.withActor(actor, async (scope) => {
+      await assertActor(scope, actor);
+      const db = tenantDatabase(scope);
+      await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
+        db,
+      );
+      const saved = await sql<{
+        campaign_id: string;
+        template_id: string;
+        targets: Target[];
+      }>`SELECT * FROM loan.outbound_launches WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid`.execute(
+        db,
+      );
+      if (saved.rows[0]) {
+        if (
+          saved.rows[0].campaign_id !== input.campaignId ||
+          (input.templateId !== undefined &&
+            saved.rows[0].template_id !== input.templateId)
+        )
+          throw failure("COMMAND_CONFLICT");
+        return saved.rows[0];
+      }
+      const rows = await sql<{
+        payload: Campaign;
+        agent: LoanWorkspaceData["agents"][number];
+        funnel: LoanWorkspaceData["funnels"][number];
+      }>`SELECT c.payload,a.payload AS agent,f.payload AS funnel FROM loan.campaigns c JOIN loan.agents a ON a.workspace_id=c.workspace_id AND a.id=c.agent_id JOIN loan.funnels f ON f.workspace_id=c.workspace_id AND f.id=c.payload->>'funnelId' WHERE c.workspace_id=${scope.workspaceId}::uuid AND c.id=${input.campaignId}`.execute(
+        db,
+      );
+      const row = rows.rows[0];
+      if (
+        !row ||
+        row.payload.status === "Completed" ||
+        !row.agent.active ||
+        !row.agent.configuration ||
+        !validAgentGraph(row.agent.configuration.document) ||
+        row.funnel.product !== row.payload.product ||
+        !row.payload.leads.length
+      )
+        throw failure("CAMPAIGN_NOT_READY");
+      const campaign = row.payload;
+      const templateId = input.templateId ?? campaign.templateId;
+      if (templateId !== campaign.templateId)
+        throw failure("TEMPLATE_MISMATCH");
+      const template = await readTemplate(scope, templateId);
+      const targets: Target[] = [];
+      const seen = new Set<string>();
+      for (const member of campaign.leads) {
+        if (!member.applicationId || seen.has(member.contactId))
+          throw failure("LEAD_AMBIGUOUS");
+        seen.add(member.contactId);
+        const candidate = await sql<{
+          contact: LoanWorkspaceData["contacts"][number];
+          lead: LoanWorkspaceData["applications"][number];
+          version: string;
+          human: boolean;
+        }>`SELECT c.payload AS contact,l.payload AS lead,coalesce(b.binding_version,0)::text AS version,COALESCE((SELECT (payload->>'text') LIKE '%advisor%' FROM loan.messages WHERE workspace_id=c.workspace_id AND contact_id=c.id AND is_handoff ORDER BY position DESC LIMIT 1),false) AS human FROM loan.contacts c JOIN loan.applications l ON l.workspace_id=c.workspace_id AND l.contact_id=c.id AND l.id=${member.applicationId} LEFT JOIN loan.whatsapp_bindings b ON b.workspace_id=c.workspace_id AND b.contact_id=c.id WHERE c.workspace_id=${scope.workspaceId}::uuid AND c.id=${member.contactId}`.execute(
+          db,
+        );
+        const target = candidate.rows[0];
+        if (
+          !target ||
+          target.contact.consent !== "Opted in" ||
+          target.human ||
+          target.lead.closure ||
+          ["Closed", "Disbursed"].includes(target.lead.stage) ||
+          target.lead.product !== campaign.product
+        )
+          throw failure("LEAD_NOT_READY");
+        crmPhone(target.contact.phone);
+        renderTemplate(template, target.contact, campaign);
+        if (!target.lead.stageEnteredAt)
+          await sql`UPDATE loan.applications SET payload=jsonb_set(payload,'{stageEnteredAt}',${JSON.stringify(this.clock.now().toISOString())}::jsonb) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${member.applicationId}`.execute(
+            db,
+          );
+        targets.push({
+          contactId: member.contactId,
+          leadId: member.applicationId,
+          expectedBindingVersion: target.version,
+        });
+      }
+      await sql`UPDATE loan.campaigns SET payload=jsonb_set(payload,'{status}','"Active"'::jsonb) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${campaign.id}`.execute(
+        db,
+      );
+      await revision(scope, actor);
+      await sql`INSERT INTO loan.outbound_launches(workspace_id,command_id,campaign_id,template_id,targets,principal_id) VALUES(${scope.workspaceId}::uuid,${input.commandId}::uuid,${campaign.id},${templateId},${JSON.stringify(targets)}::jsonb,${actor.principalId}::uuid)`.execute(
+        db,
+      );
+      return { campaign_id: campaign.id, template_id: templateId, targets };
+    });
+    const results: LoanOutboundResult[] = [];
+    for (const target of launch.targets) {
+      const commandId = derivedId(input.commandId, `send:${target.contactId}`);
+      try {
+        const binding = await this.whatsapp.activate(actor, {
+          activationId: derivedId(
+            input.commandId,
+            `activate:${target.contactId}`,
+          ),
+          contactId: target.contactId,
+          campaignId: launch.campaign_id,
+          leadId: target.leadId,
+          expectedBindingVersion: target.expectedBindingVersion,
+        });
+        results.push(
+          await this.send(actor, {
+            commandId,
+            kind: "LAUNCH",
+            contactId: target.contactId,
+            leadId: target.leadId,
+            campaignId: launch.campaign_id,
+            bindingVersion: binding.bindingVersion,
+            templateId: launch.template_id,
+          }),
+        );
+      } catch (error) {
+        const code =
+          typeof error === "object" && error !== null && "code" in error
+            ? String(error.code)
+            : "LOAN_OUTBOUND_LAUNCH_FAILED";
+        results.push({
+          commandId,
+          contactId: target.contactId,
+          status: "CANCELLED",
+          reason: code,
+        });
+      }
+    }
+    return {
+      campaignId: launch.campaign_id,
+      status: results.every((r) => r.status === "SENT")
+        ? "COMPLETE"
+        : "PARTIAL",
+      results,
+    };
+  }
+
+  async sendAdvisor(
+    actor: ActorContext,
+    input: SendAdvisorMessage,
+  ): Promise<LoanOutboundResult> {
+    uuid(input.commandId);
+    identifier(input.contactId);
+    identifier(input.leadId);
+    if (input.libraryDocumentId) {
+      uuid(input.libraryDocumentId);
+      if (
+        input.templateId ||
+        typeof input.text !== "string" ||
+        input.text.length > 1024
+      )
+        throw failure("INVALID_COMMAND");
+      if (input.text.trim()) boundedWhatsappText(input.text);
+    } else boundedWhatsappText(input.text);
+    const command = await this.unitOfWork.withActor(actor, async (scope) => {
+      await assertActor(scope, actor);
+      const replay = await read(scope, input.commandId);
+      if (replay) {
+        const old = replay.request_json;
+        if (
+          old.kind !== "ADVISOR" ||
+          old.contactId !== input.contactId ||
+          old.leadId !== input.leadId ||
+          old.text !== input.text ||
+          old.templateId !== input.templateId ||
+          old.libraryDocumentId !== input.libraryDocumentId
+        )
+          throw failure("COMMAND_CONFLICT");
+        return old;
+      }
+      const rows = await sql<{
+        campaign_id: string;
+        lead_id: string;
+        binding_version: string;
+      }>`SELECT campaign_id,lead_id,binding_version::text FROM loan.whatsapp_bindings WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${input.contactId} AND active`.execute(
+        tenantDatabase(scope),
+      );
+      const b = rows.rows[0];
+      if (!b || b.lead_id !== input.leadId) throw failure("STALE_BINDING");
+      return {
+        ...input,
+        kind: "ADVISOR" as const,
+        campaignId: b.campaign_id,
+        bindingVersion: b.binding_version,
+      };
+    });
+    return this.send(actor, command);
+  }
+
+  sendFollowUp(
+    actor: ActorContext,
+    input: SendLoanFollowUp,
+  ): Promise<LoanOutboundResult> {
+    uuid(input.commandId);
+    identifier(input.contactId);
+    identifier(input.leadId);
+    identifier(input.campaignId);
+    if (
+      !/^\d{1,19}$/.test(input.bindingVersion) ||
+      !/^(?:-1|\d{1,19})$/.test(input.baselineInboundPosition) ||
+      !Number.isFinite(Date.parse(input.stageEnteredAt))
+    )
+      throw failure("INVALID_COMMAND");
+    return this.send(actor, {
+      commandId: input.commandId,
+      kind: "FOLLOW_UP",
+      contactId: input.contactId,
+      campaignId: input.campaignId,
+      leadId: input.leadId,
+      bindingVersion: input.bindingVersion,
+      templateId: input.templateId,
+      followUp: input,
+    });
+  }
+
+  async get(
+    actor: ActorContext,
+    commandId: string,
+  ): Promise<LoanOutboundResult> {
+    uuid(commandId);
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await assertActor(scope, actor);
+      const row = await read(scope, commandId, true);
+      if (!row) throw failure("NOT_FOUND");
+      return result(await expire(scope, row));
+    });
+  }
+
+  async reconcile(
+    actor: ActorContext,
+    input: ReconcileLoanOutbound,
+  ): Promise<LoanOutboundResult> {
+    uuid(input.commandId);
+    uuid(input.reconciliationId);
+    if (actor.membershipRole !== "OWNER")
+      throw failure("OWNER_REQUIRED", false, "AUTHORIZATION");
+    if (
+      !input.reason.trim() ||
+      input.reason.length > 1000 ||
+      (input.outcome === "CONFIRMED_SENT" &&
+        !validProviderId(input.providerMessageId))
+    )
+      throw failure("INVALID_COMMAND");
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await assertActor(scope, actor);
+      const db = tenantDatabase(scope);
+      const original = await read(scope, input.commandId);
+      if (!original) throw failure("NOT_FOUND");
+      await lock(scope, original.contact_id, original.kind === "LAUNCH");
+      const row = await expire(
+        scope,
+        (await read(scope, input.commandId, true))!,
+      );
+      const prior = await sql<{
+        command_id: string;
+        outcome: string;
+        provider_message_id: string | null;
+        reason: string;
+      }>`SELECT * FROM loan.outbound_reconciliations WHERE workspace_id=${scope.workspaceId}::uuid AND reconciliation_id=${input.reconciliationId}::uuid`.execute(
+        db,
+      );
+      if (prior.rows[0]) {
+        const p = prior.rows[0];
+        if (
+          p.command_id !== input.commandId ||
+          p.outcome !== input.outcome ||
+          p.provider_message_id !== (input.providerMessageId ?? null) ||
+          p.reason !== input.reason
+        )
+          throw failure("COMMAND_CONFLICT");
+        return result(row);
+      }
+      if (row.status !== "UNKNOWN")
+        throw failure("RECONCILIATION_NOT_REQUIRED");
+      await sql`INSERT INTO loan.outbound_reconciliations(workspace_id,reconciliation_id,command_id,outcome,provider_message_id,reason,principal_id) VALUES(${scope.workspaceId}::uuid,${input.reconciliationId}::uuid,${input.commandId}::uuid,${input.outcome},${input.providerMessageId ?? null},${input.reason},${actor.principalId}::uuid)`.execute(
+        db,
+      );
+      if (input.outcome === "CONFIRMED_SENT")
+        await persistSent(scope, row, input.providerMessageId!, row.created_at);
+      else
+        await sql`UPDATE loan.outbound_commands SET status='CANCELLED',reason='OWNER_CANCELLED' WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid`.execute(
+          db,
+        );
+      return result((await read(scope, input.commandId))!);
+    });
+  }
+
+  private async send(
+    actor: ActorContext,
+    input: Command,
+  ): Promise<LoanOutboundResult> {
+    const token = randomUUID();
+    const prepared = await this.unitOfWork.withActor(actor, async (scope) => {
+      await assertActor(scope, actor);
+      await lock(scope, input.contactId, input.kind === "LAUNCH");
+      const old = await read(scope, input.commandId, true);
+      if (old) {
+        if (
+          loanFollowUpConfigHash({
+            ...old.request_json,
+            document: undefined,
+          }) !== loanFollowUpConfigHash({ ...input, document: undefined })
+        )
+          throw failure("COMMAND_CONFLICT");
+        return { row: await expire(scope, old), fresh: false };
+      }
+      if (
+        input.libraryDocumentId &&
+        (!this.library || !this.sender.sendDocument)
+      )
+        throw failure("DOCUMENT_TRANSPORT_UNAVAILABLE");
+      const target = await guard(
+        scope,
+        actor,
+        input,
+        this.clock.now(),
+        undefined,
+        this.library,
+      );
+      const command = {
+        ...input,
+        ...(target.document
+          ? { document: documentMetadata(target.document) }
+          : {}),
+      };
+      const messageId = randomUUID();
+      await sql`INSERT INTO loan.outbound_commands(workspace_id,command_id,kind,contact_id,campaign_id,lead_id,binding_version,request_json,account_id,recipient,reply_text,template_id,outbound_message_id,status,processing_token,principal_id) VALUES(${scope.workspaceId}::uuid,${input.commandId}::uuid,${input.kind},${input.contactId},${input.campaignId},${input.leadId},${input.bindingVersion}::bigint,${JSON.stringify(command)}::jsonb,${this.accountId},${target.recipient},${target.text},${input.templateId ?? null},${messageId},'SENDING',${token}::uuid,${actor.principalId}::uuid)`.execute(
+        tenantDatabase(scope),
+      );
+      return { row: (await read(scope, input.commandId))!, fresh: true };
+    });
+    if (!prepared.fresh) return result(prepared.row);
+    let attempted = false;
+    try {
+      return await this.unitOfWork.withActor(actor, async (scope) => {
+        await assertActor(scope, actor);
+        await lock(scope, input.contactId, input.kind === "LAUNCH");
+        const row = (await read(scope, input.commandId, true))!;
+        if (row.status !== "SENDING" || row.processing_token !== token)
+          return result(row);
+        const target = await guard(
+          scope,
+          actor,
+          input,
+          this.clock.now(),
+          input.commandId,
+          this.library,
+        );
+        if (
+          target.recipient !== row.recipient ||
+          target.text !== row.reply_text ||
+          loanFollowUpConfigHash(
+            target.document ? documentMetadata(target.document) : null,
+          ) !== loanFollowUpConfigHash(row.request_json.document ?? null)
+        )
+          throw failure("SOURCE_CHANGED");
+        attempted = true;
+        const sent =
+          target.document && target.bytes
+            ? await this.sender.sendDocument!({
+                accountId: row.account_id,
+                recipient: row.recipient,
+                caption: row.request_json.text ?? "",
+                fileName: target.document.fileName,
+                mimeType: target.document.mimeType,
+                bytes: target.bytes,
+              })
+            : await this.sender.sendText({
+                accountId: row.account_id,
+                recipient: row.recipient,
+                text: row.reply_text,
+              });
+        if (!validProviderId(sent.providerMessageId))
+          throw failure("INVALID_PROVIDER_RESULT");
+        await persistSent(scope, row, sent.providerMessageId, this.clock.now());
+        return result((await read(scope, input.commandId))!);
+      });
+    } catch (error) {
+      return this.unitOfWork.withActor(actor, async (scope) => {
+        const row = (await read(scope, input.commandId, true))!;
+        if (row.status === "SENDING") {
+          const reason = attempted
+            ? "DELIVERY_UNKNOWN"
+            : typeof error === "object" && error !== null && "code" in error
+              ? String(error.code)
+              : "PRE_SEND_CHANGED";
+          await sql`UPDATE loan.outbound_commands SET status=${attempted ? "UNKNOWN" : "CANCELLED"},reason=${reason} WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid`.execute(
+            tenantDatabase(scope),
+          );
+        }
+        return result((await read(scope, input.commandId))!);
+      });
+    }
+  }
+}
+
+async function guard(
+  scope: TenantScope,
+  actor: ActorContext,
+  input: Command,
+  now: Date,
+  ownCommandId?: string,
+  library?: LoanLibrarySendService,
+): Promise<{
+  recipient: string;
+  text: string;
+  document?: LibraryFile;
+  bytes?: Uint8Array;
+}> {
+  const db = tenantDatabase(scope);
+  const busy = await sql<{
+    busy: boolean;
+    unknown: boolean;
+  }>`SELECT EXISTS(SELECT 1 FROM loan.response_contact_locks WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${input.contactId} AND lease_until>clock_timestamp()) AS busy,EXISTS(SELECT 1 FROM loan.outbound_commands WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${input.contactId} AND status IN ('UNKNOWN','SENDING') AND command_id<>${ownCommandId ?? input.commandId}::uuid) OR EXISTS(SELECT 1 FROM loan.response_turns WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${input.contactId} AND status='UNKNOWN') AS unknown`.execute(
+    db,
+  );
+  if (busy.rows[0]?.busy) throw failure("RESPONSE_BUSY", true);
+  if (busy.rows[0]?.unknown) throw failure("EARLIER_DELIVERY_PENDING", true);
+  const state =
+    await sql<State>`SELECT c.payload AS contact,p.payload AS campaign,l.payload AS lead,a.payload AS agent,f.payload AS funnel,b.active,b.binding_version::text,b.campaign_id AS binding_campaign_id,b.lead_id AS binding_lead_id,
+    COALESCE((SELECT (payload->>'text') LIKE '%advisor%' FROM loan.messages WHERE workspace_id=c.workspace_id AND contact_id=c.id AND is_handoff ORDER BY position DESC LIMIT 1),false) AS human,
+    COALESCE((SELECT max(position) FROM loan.messages WHERE workspace_id=c.workspace_id AND contact_id=c.id AND direction='inbound'),-1)::text AS latest_inbound_position,
+    (SELECT max(occurred_at) FROM loan.messages WHERE workspace_id=c.workspace_id AND contact_id=c.id AND direction='inbound') AS latest_inbound_at,
+    (SELECT count(*)::integer FROM loan.messages WHERE workspace_id=c.workspace_id AND contact_id=c.id AND direction='outbound' AND occurred_at>${new Date(now.valueOf() - 86400000)}) AS outbound_count
+    FROM loan.contacts c JOIN loan.whatsapp_bindings b ON b.workspace_id=c.workspace_id AND b.contact_id=c.id
+    JOIN loan.campaigns p ON p.workspace_id=c.workspace_id AND p.id=${input.campaignId}
+    JOIN loan.applications l ON l.workspace_id=c.workspace_id AND l.id=${input.leadId} AND l.contact_id=c.id
+    JOIN loan.agents a ON a.workspace_id=p.workspace_id AND a.id=p.agent_id AND a.id=b.agent_id
+    JOIN loan.funnels f ON f.workspace_id=p.workspace_id AND f.id=p.payload->>'funnelId'
+    WHERE c.workspace_id=${scope.workspaceId}::uuid AND c.id=${input.contactId}`.execute(
+      db,
+    );
+  const row = state.rows[0];
+  if (
+    !row ||
+    !row.active ||
+    row.binding_version !== input.bindingVersion ||
+    row.binding_campaign_id !== input.campaignId ||
+    row.binding_lead_id !== input.leadId
+  )
+    throw failure("STALE_BINDING");
+  if (row.contact.consent !== "Opted in") throw failure("CONSENT_REQUIRED");
+  if (row.lead.closure || ["Closed", "Disbursed"].includes(row.lead.stage))
+    throw failure("LEAD_CLOSED");
+  if (row.lead.product !== row.campaign.product)
+    throw failure("PRODUCT_MISMATCH");
+  const members = row.campaign.leads.filter(
+    (l) => l.contactId === input.contactId,
+  );
+  if (members.length !== 1 || members[0]?.applicationId !== input.leadId)
+    throw failure("LEAD_AMBIGUOUS");
+  if (
+    input.kind !== "ADVISOR" &&
+    (row.human || row.campaign.status !== "Active" || !row.agent.active)
+  )
+    throw failure(row.human ? "HUMAN_TAKEOVER" : "CAMPAIGN_INACTIVE");
+  if (
+    input.kind === "ADVISOR" &&
+    !["Active", "Paused"].includes(row.campaign.status)
+  )
+    throw failure("CAMPAIGN_INACTIVE");
+  if (input.kind === "FOLLOW_UP") {
+    const expected = input.followUp!;
+    if (
+      row.lead.stage !== expected.stage ||
+      Date.parse(row.lead.stageEnteredAt ?? "") !==
+        Date.parse(expected.stageEnteredAt)
+    )
+      throw failure("STAGE_CHANGED");
+    if (row.latest_inbound_position !== expected.baselineInboundPosition)
+      throw failure("REPLIED");
+    if (
+      row.lead.stage === "Documents pending" &&
+      row.lead.documents.length > 0 &&
+      row.lead.documents.every((d) => d.received)
+    )
+      throw failure("ACTION_COMPLETED");
+    const config = row.funnel.followUps?.[row.lead.stage];
+    if (
+      !config?.enabled ||
+      (expected.stepId !== undefined &&
+        !config.steps.some(
+          (s) => s.id === expected.stepId && s.templateId === input.templateId,
+        )) ||
+      (expected.followUpConfigHash !== undefined &&
+        loanFollowUpConfigHash(config) !== expected.followUpConfigHash)
+    )
+      throw failure("FOLLOW_UP_CHANGED");
+    if (row.outbound_count >= 2) throw failure("RATE_LIMIT", true);
+    if (!withinWindow(now, config.sendingWindow))
+      throw failure("WINDOW_CLOSED", true);
+  }
+  const template = input.templateId
+    ? await readTemplate(scope, input.templateId)
+    : null;
+  const file = input.libraryDocumentId
+    ? await library?.loadForSendInScope(actor, scope, {
+        libraryDocumentId: input.libraryDocumentId,
+        campaignId: input.campaignId,
+        ai: false,
+      })
+    : undefined;
+  if (input.libraryDocumentId && !file) throw failure("DOCUMENT_UNAVAILABLE");
+  const text = template
+    ? renderTemplate(template, row.contact, row.campaign)
+    : boundedWhatsappText(
+        file && !input.text?.trim()
+          ? file.document.fileName
+          : (input.text ?? ""),
+      );
+  if (input.kind === "ADVISOR") {
+    if (template && input.text !== text)
+      throw failure("TEMPLATE_TEXT_MISMATCH");
+    if (
+      !template &&
+      (!row.latest_inbound_at ||
+        now.valueOf() - row.latest_inbound_at.valueOf() >= 86400000)
+    )
+      throw failure("TEMPLATE_REQUIRED");
+  }
+  // Keep the actor fence inside the same transaction as the provider attempt.
+  await assertActor(scope, actor);
+  return { recipient: crmPhone(row.contact.phone), text, ...file };
+}
+function documentMetadata(
+  document: LibraryFile,
+): NonNullable<Command["document"]> {
+  return {
+    libraryDocumentId: document.id,
+    fileName: document.fileName,
+    mimeType: document.mimeType,
+    byteSize: document.byteSize,
+    sha256: document.sha256,
+  };
+}
+async function lock(
+  scope: TenantScope,
+  contactId: string,
+  exclusive = false,
+): Promise<void> {
+  const db = tenantDatabase(scope);
+  await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid ${exclusive ? sql`FOR UPDATE` : sql`FOR SHARE`}`.execute(
+    db,
+  );
+  const found =
+    await sql`SELECT id FROM loan.contacts WHERE workspace_id=${scope.workspaceId}::uuid AND id=${contactId} FOR UPDATE`.execute(
+      db,
+    );
+  if (!found.rows.length) throw failure("CONTACT_NOT_FOUND");
+  await sql`INSERT INTO loan.response_contact_locks(workspace_id,contact_id) VALUES(${scope.workspaceId}::uuid,${contactId}) ON CONFLICT DO NOTHING`.execute(
+    db,
+  );
+  await sql`SELECT contact_id FROM loan.response_contact_locks WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${contactId} FOR UPDATE`.execute(
+    db,
+  );
+}
+async function read(
+  scope: TenantScope,
+  id: string,
+  locked = false,
+): Promise<Row | undefined> {
+  return (
+    await sql<Row>`SELECT *,binding_version::text FROM loan.outbound_commands WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${id}::uuid ${locked ? sql`FOR UPDATE` : sql``}`.execute(
+      tenantDatabase(scope),
+    )
+  ).rows[0];
+}
+async function expire(scope: TenantScope, row: Row): Promise<Row> {
+  if (row.status === "SENDING")
+    await sql`UPDATE loan.outbound_commands SET status='UNKNOWN',reason='INTERRUPTED_DELIVERY' WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${row.command_id}::uuid AND created_at<clock_timestamp()-interval '30 seconds'`.execute(
+      tenantDatabase(scope),
+    );
+  return (await read(scope, row.command_id))!;
+}
+async function readTemplate(
+  scope: TenantScope,
+  id: string,
+): Promise<LoanWorkspaceData["templates"][number]> {
+  const rows = await sql<{
+    payload: LoanWorkspaceData["templates"][number];
+  }>`SELECT payload FROM loan.templates WHERE workspace_id=${scope.workspaceId}::uuid AND id=${id}`.execute(
+    tenantDatabase(scope),
+  );
+  if (!rows.rows[0] || rows.rows[0].payload.status !== "Approved")
+    throw failure("TEMPLATE_NOT_READY");
+  return rows.rows[0].payload;
+}
+function renderTemplate(
+  template: LoanWorkspaceData["templates"][number],
+  contact: LoanWorkspaceData["contacts"][number],
+  campaign: Campaign,
+): string {
+  const text = template.body
+    .replace(/\{\{\s*name\s*\}\}/g, contact.name)
+    .replace(/\{\{\s*loan_type\s*\}\}/g, campaign.product);
+  if (/\{\{|\}\}/.test(text)) throw failure("TEMPLATE_VARIABLE_UNSUPPORTED");
+  return boundedWhatsappText(text);
+}
+async function persistSent(
+  scope: TenantScope,
+  row: Row,
+  providerId: string,
+  at: Date,
+): Promise<void> {
+  const db = tenantDatabase(scope);
+  const payload = {
+    id: row.outbound_message_id,
+    contactId: row.contact_id,
+    text: row.reply_text,
+    direction: "outbound",
+    sender: row.kind === "ADVISOR" ? "Advisor" : "Campaign assistant",
+    at: at.toISOString(),
+    ...(row.template_id ? { templateId: row.template_id } : {}),
+    ...(row.request_json.document
+      ? {
+          documentAttachment: {
+            libraryDocumentId: row.request_json.document.libraryDocumentId,
+            fileName: row.request_json.document.fileName,
+            mimeType: row.request_json.document.mimeType,
+            byteSize: row.request_json.document.byteSize,
+          },
+        }
+      : {}),
+  };
+  await sql`INSERT INTO loan.messages(workspace_id,id,payload,occurred_at) VALUES(${scope.workspaceId}::uuid,${row.outbound_message_id},${JSON.stringify(payload)}::jsonb,${at}) ON CONFLICT(workspace_id,id) DO NOTHING`.execute(
+    db,
+  );
+  await sql`UPDATE loan.outbound_commands SET status='SENT',provider_message_id=${providerId},sent_at=${at},reason=NULL WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${row.command_id}::uuid`.execute(
+    db,
+  );
+  if (row.kind === "LAUNCH") {
+    await sql`UPDATE loan.campaigns SET payload=jsonb_set(payload,'{leads}',(SELECT jsonb_agg(CASE WHEN member->>'contactId'=${row.contact_id} AND member->>'applicationId'=${row.lead_id} THEN jsonb_set(member,'{delivery}','"Delivered"'::jsonb) ELSE member END ORDER BY ordinal) FROM jsonb_array_elements(payload->'leads') WITH ORDINALITY AS members(member,ordinal))) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${row.campaign_id}`.execute(
+      db,
+    );
+    await sql`UPDATE loan.workspaces SET revision=revision+1,updated_at=clock_timestamp(),updated_by_principal_id=platform.current_principal_id() WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
+      db,
+    );
+  }
+}
+function result(row: Row): LoanOutboundResult {
+  return {
+    commandId: row.command_id,
+    contactId: row.contact_id,
+    status: row.status,
+    ...(row.status === "SENT" ? { messageId: row.outbound_message_id } : {}),
+    ...(row.provider_message_id
+      ? { providerMessageId: row.provider_message_id }
+      : {}),
+    ...(row.reason ? { reason: row.reason } : {}),
+  };
+}
+async function assertActor(
+  scope: TenantScope,
+  actor: ActorContext,
+): Promise<void> {
+  if (
+    !actor.grantedPermissions.includes("loan:read") ||
+    !actor.grantedPermissions.includes("loan:write")
+  )
+    throw failure("FORBIDDEN", false, "AUTHORIZATION");
+  const rows = await sql<{
+    allowed: boolean;
+  }>`SELECT loan.assert_current_actor(${actor.permissionsVersion},${actor.principalType},${[...new Set([...actor.grantedPermissions, "loan:read", "loan:write"])]}::text[]) AS allowed`.execute(
+    tenantDatabase(scope),
+  );
+  if (!rows.rows[0]?.allowed)
+    throw failure("ACTOR_CHANGED", false, "AUTHORIZATION");
+}
+async function revision(
+  scope: TenantScope,
+  actor: ActorContext,
+): Promise<void> {
+  await sql`UPDATE loan.workspaces SET revision=revision+1,updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
+    tenantDatabase(scope),
+  );
+}
+function uuid(value: string): void {
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      value,
+    )
+  )
+    throw failure("INVALID_COMMAND");
+}
+function identifier(value: string): void {
+  if (!value.trim() || value.length > 128) throw failure("INVALID_COMMAND");
+}
+function validProviderId(value: unknown): value is string {
+  return typeof value === "string" && /^[^\s\p{Cc}]{1,256}$/u.test(value);
+}
+function derivedId(commandId: string, suffix: string): string {
+  const h = createHash("sha256").update(`${commandId}:${suffix}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+function withinWindow(
+  now: Date,
+  window: { start: string; end: string; days: number[] },
+): boolean {
+  const ist = new Date(now.valueOf() + 330 * 60000);
+  const time = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  const minutes = (s: string) =>
+    Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
+  return (
+    window.days.includes(ist.getUTCDay()) &&
+    time >= minutes(window.start) &&
+    time < minutes(window.end)
+  );
+}
+function failure(
+  code: string,
+  retryable = false,
+  category: "CONFLICT" | "AUTHORIZATION" = "CONFLICT",
+): Error {
+  return applicationFailure({
+    code: `LOAN_OUTBOUND_${code}`,
+    category,
+    retryable,
+    safeMessage: "The local WhatsApp outbound command could not be completed.",
+  });
+}
+
+function crmPhone(value: string): string {
+  const digits = value.replace(/[\s()+.-]/gu, "");
+  return canonicalWhatsappPhone(digits.length === 10 ? `91${digits}` : digits);
+}

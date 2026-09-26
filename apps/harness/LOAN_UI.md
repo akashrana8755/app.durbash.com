@@ -4,11 +4,15 @@ The React/Vite frontend now opens the India loan-agency workspace at `/`. The ex
 
 ## Run locally
 
+For the normal PostgreSQL-backed workspace, follow [the setup guide](../../docs/runbooks/loan-ui-postgres.md). After configuring `.env`, migrating, and seeding local access:
+
 ```sh
-pnpm dev:harness
+pnpm dev
 ```
 
-Use the URL printed by Vite. The loan UI works without starting the kernel. Navigation uses URL hashes, such as `/#campaigns` and `/#daily-work`.
+Generate a local access token with `pnpm auth:token` in another terminal and paste it into **Connect workspace**. The normal UI needs the kernel API and PostgreSQL. Navigation uses URL hashes, such as `/#campaigns` and `/#daily-work`.
+
+An explicitly separate preview remains available with `VITE_LOAN_DATA_MODE=demo pnpm dev:harness`. Its loan records use local demo storage. The Database page always requires an authorized server session and never substitutes sample knowledge. Production builds should use `VITE_LOAN_DEPLOYMENT=true`, which forces server mode and excludes the developer harness.
 
 ## Implemented UI
 
@@ -18,9 +22,10 @@ Use the URL printed by Vite. The loan UI works without starting the kernel. Navi
 - CRM contacts, customer groups, and multiple loan applications per customer; Active/Closed/All application views, editable customer profiles, optional loan details, closure history, and document checklist verification.
 - Campaign list, performance detail, lead filters, and a five-step creation flow with customer groups or CSV import, consent exclusions, deduplication, AI/human assignment, document selection, product-specific funnels, approved-template preview, and IST scheduling preference.
 - Funnels, AI agent configuration, templates, document library, and data-derived operational insights.
+- Knowledge database with source uploads, generated Q&A review, evidence, publication, replacement versions, agent assignments, and retrieval testing.
 - AI agent creation from JSON, import preview and validation, full configuration persistence, replacement, and JSON export; a copyable/downloadable ChatGPT prompt and valid loan enquiry example.
 - Per-stage funnel follow-up sequences with independent delays, approved templates, IST sending hours, and an interactive timing/stopping-rule preview.
-- Responsive layouts, keyboard navigation, and persistent local demo changes.
+- Responsive layouts, keyboard navigation, and authenticated PostgreSQL persistence with save/error/conflict feedback; a separate opt-in offline demo.
 
 The theme reuses Durbash's existing icon and brand colors: `#ff4b1f`, `#ec3508`, `#191918`, and neutral surfaces. Assets are included in `public/`; the frontend has no dependency on another checkout.
 
@@ -28,13 +33,23 @@ The sidebar uses the exact [full logo from durbash.com](https://durbash.com/durb
 
 ## Data boundary
 
-This is a functional frontend using fictional fixtures, saved under the browser-local key `durbash.loan-workspace.v1`. It does not send WhatsApp messages, connect to a lender, perform loan decisions, or store applicant documents. Shared-library uploads retain file metadata only. Template approvals and campaign delivery statistics in the seed are sample data, not external service responses. New templates remain drafts; campaign creation saves drafts with scheduling preferences.
+The normal UI loads and saves through authenticated `GET`/`POST /api/v1/loan-workspace`. PostgreSQL is the source of truth. Migration 0037 adds tenant-scoped `loan` tables for contacts, applications, campaigns, agents, templates, library metadata, funnels, tasks, and messages, plus relationship tables. Each record has its own row; flexible details and agent configurations use JSONB. Migration 0038 lets the migration role inspect the new schema during the security audit. Workspace identity comes from the authenticated principal's active membership, with separate `loan:read` and `loan:write` permissions and forced row-level security.
 
-The customer is the shared CRM/chat identity. Loan applications hold product-specific amounts, stages, and document checklists. Campaign leads refer to customers and optional application IDs; opening an application preserves that application context in the shared conversation.
+A save is one transaction with an expected workspace revision. Concurrent stale saves return 409 instead of overwriting newer data. The UI serializes its writes, keeps newer pending edits, and shows **Saved to PostgreSQL** only after acknowledgment. Errors pause editing and offer retry where appropriate, download of an unsaved draft, or explicit reload. Pending data is held in memory, so download it before closing a failed save. Other sessions see changes after **Refresh latest** or reopening; this is not realtime collaborative editing.
 
-Live integration will require authenticated APIs for these records, WhatsApp account/template/consent and delivery integration, server-side scheduling, and secure document storage. The existing kernel API and SMS integration were not changed by this UI work.
+A newly connected server workspace starts empty. **Import browser workspace** is offered only if the server is empty and an old browser copy exists. The user reviews counts and confirms the import; the browser copy is retained. Server mode never silently seeds demo customers, falls back to browser storage, or resets shared data from the demo reset control. Access tokens stay in tab session storage, not bundled frontend configuration. Customer records are not saved to local storage in server mode.
 
-Use the workspace information control to reset local demo data. If browser storage is unavailable, the interface displays a persistence notice.
+Metadata saves accept a bounded snapshot (4 MiB maximum HTTP body), validate references, and upsert stable record IDs atomically. Migration 0041 separates append-only messages: `POST /api/v1/loan-workspace/messages` saves one record with idempotent retries, and `GET` reads indexed contact-scoped pages (50 by default, maximum 100). Metadata snapshots contain `messages: []` plus small conversation summaries, so history size does not enlarge ordinary loads or saves. The Inbox and CRM history offer **Load older messages** and **Refresh messages**. Pending retries retain their ID across navigation, and refreshing the workspace is blocked until they resolve. Metadata writes do not execute agent JSON, schedule follow-ups, send WhatsApp messages, or activate kernel conversations. Loan UI records remain separate from the kernel's agent/conversation runtime records. Library and applicant-document records still retain metadata and receipt/verification status only; private applicant-file bytes need a separate storage integration. Knowledge source uploads use their own authenticated knowledge endpoints.
+
+In explicit **demo** mode only, fictional fixtures and local changes use `durbash.loan-workspace.v1`, and the workspace information control can reset them. Template approvals and campaign delivery statistics in those fixtures are samples, not external service responses.
+
+## Knowledge database
+
+Open **Database** to create a knowledge collection, upload a text PDF/TXT/Markdown source (up to 512 KB), paste source text, or add a manual FAQ. Review the generated question/answer drafts against their source passages, edit or approve answers, and publish the reviewed version. Replacements retain the previous version history. **Test knowledge** retrieves published answers and their evidence; unsupported or conflicting results are shown explicitly. Scanned PDFs require text extraction before upload.
+
+Database uses the same `durbash.loan-access-token` session as the loan workspace, with the server enforcing knowledge permissions. It has no separate login, developer token fallback, or local demo knowledge. Expired sessions should be reconnected through the workspace connection. **Assign agents** lists agents registered for live execution; uploading an agent JSON in the loan UI does not register that agent with the runtime.
+
+The existing **Library** remains accessible for campaign handouts and document metadata, with links between Library and Database. Knowledge uploads and published answers are separate from Library metadata and the aggregate loan workspace save.
 
 ## CRM profiles and application outcomes
 
@@ -52,11 +67,11 @@ Use **Configure → Upload JSON** to attach a file to a seeded agent. **Replace 
 
 Validation checks required fields, supported conversation/end nodes, unique IDs, one start, outcome-to-edge agreement, valid endpoints, reachable steps, and paths to an end. Loops with exits are supported. The reference `durbash-agent.json` format is accepted without changing its instructions; voice wording produces a WhatsApp review notice. Nonempty executable `flow.functions` and unsupported action node types are rejected. Uploaded instructions are displayed as text and never executed by this frontend.
 
-The whole configuration is retained in browser-local workspace data, not just upload metadata. No model requests, WhatsApp execution, shared server storage, or production publishing are added by this feature. Server-side validation and an authenticated runtime integration are still required for live agents.
+The full configuration is retained in PostgreSQL in server mode, not just upload metadata. It remains in browser storage only in explicit demo mode. Server-side structure, size, graph-reference, and workspace validation run before persistence. Model requests, WhatsApp execution, and production agent publishing still require a runtime integration.
 
 ## Funnel follow-ups
 
-Use **Funnels → Create funnel** to enter a unique name, choose a loan product, and select/reorder stages. New funnels are saved locally and are immediately available in campaign setup for that product. Follow-ups begin unconfigured. Cancelling the form leaves existing data unchanged. Funnel card application totals are explicitly product-level; campaign totals are specific to the funnel. Conversation follow-up previews use the application's unambiguous campaign-linked funnel, or the sole funnel for its product; multiple possible funnels require reviewing campaign assignments.
+Use **Funnels → Create funnel** to enter a unique name, choose a loan product, and select/reorder stages. New funnels are saved to the connected workspace and are immediately available in campaign setup for that product. Follow-ups begin unconfigured. Cancelling the form leaves existing data unchanged. Funnel card application totals are explicitly product-level; campaign totals are specific to the funnel. Conversation follow-up previews use the application's unambiguous campaign-linked funnel, or the sole funnel for its product; multiple possible funnels require reviewing campaign assignments.
 
 Open **Funnels**, then click a stage such as **Documents pending**. Enable the sequence and configure up to five messages. Each message has its own approved template, language, wait, and hours/days unit. The first wait starts at stage entry (zero means the next allowed sending time); subsequent waits start after the previous message is successfully sent. The suggested initial setup is one message at entry, then two reminders after 24 and another 48 hours. Reordering preserves each message’s settings; a zero-delay message moved after the first must be corrected before saving.
 
@@ -75,6 +90,7 @@ pnpm --filter @durbash/harness typecheck
 pnpm --filter @durbash/harness test:unit
 pnpm --filter @durbash/harness build
 pnpm --filter @durbash/harness test:e2e
+pnpm --filter @durbash/harness test:e2e:server
 ```
 
 If the machine has Chrome but lacks the Playwright Chromium download, run:
@@ -90,3 +106,5 @@ Agent import unit tests cover invalid structures and routing; browser tests cove
 Follow-up tests cover independent and actual-send delays, IST windows/weekends, shared limits, stopping conditions, invalid templates/settings, persisted stage sequences, and responsive editing/preview.
 
 CRM profile tests cover minimal intake, optional information and draft cancellation, shared contact versus separate application details, document verification, closed/active filtering, close/reopen history, and terminal-stage follow-up cancellation.
+
+Persistence tests cover authenticated API admission, tenant isolation, real PostgreSQL record/JSON round trips, concurrency conflicts, transactional rollback, UI save serialization, connection failures, authentication expiry, explicit browser import, and fresh-session loads. The server-mode browser suite mocks HTTP responses for deterministic failure cases; database integration tests exercise real PostgreSQL.

@@ -6,6 +6,7 @@ import type { LoanDocumentExtractionConfig } from "./extraction-config.js";
 import { NativePdfLoanDocumentExtractor } from "./extraction-native.js";
 import {
   deriveLoanDocumentData,
+  unclassifiedLoanDocumentData,
   LoanDocumentDataWireSchema,
   STRUCTURED_DOCUMENT_PROMPT,
 } from "./structured-facts.js";
@@ -176,14 +177,15 @@ export class OpenAiLoanDocumentExtractor implements LoanDocumentExtractor {
       )
         throw invalidResponse();
     }
-    const warnings = [...wire.warnings];
+    const warnings: string[] = [...wire.warnings];
     if (
       wire.pages.some((page) => page.text.trim().length === 0) &&
       !warnings.includes("UNREADABLE_TEXT")
     )
       warnings.push("UNREADABLE_TEXT");
     const pages = wire.pages.map((page) => ({ ...page, confidence: null }));
-    const documentData = deriveLoanDocumentData(wire.documentData, pages);
+    const { documentData, rejected } = deriveOrReview(wire.documentData, pages);
+    if (rejected) warnings.push("STRUCTURED_DATA_REJECTED");
     return boundExtractionResult({
       provider: this.provider,
       providerVersion: this.version,
@@ -216,12 +218,16 @@ export class OpenAiLoanDocumentExtractor implements LoanDocumentExtractor {
       providerSchema(LoanDocumentDataWireSchema),
       STRUCTURED_DOCUMENT_PROMPT,
     );
-    const documentData = deriveLoanDocumentData(wire, result.pages);
+    const { documentData, rejected } = deriveOrReview(wire, result.pages);
     return boundExtractionResult({
       ...result,
       provider: `${result.provider}-openai`,
       providerVersion: `${result.providerVersion};${this.version}`,
       documentData,
+      warnings: [
+        ...result.warnings,
+        ...(rejected ? ["STRUCTURED_DATA_REJECTED"] : []),
+      ],
       needsReview:
         result.needsReview === true || documentData.status === "NEEDS_REVIEW",
     });
@@ -388,5 +394,29 @@ async function boundedJson(response: Response): Promise<unknown> {
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   } catch {
     throw invalidResponse();
+  }
+}
+
+/** Keep validated transcription when classification fails its stricter evidence
+ * rules. Rejected proposals never become usable structured facts or CRM values. */
+function deriveOrReview(
+  raw: unknown,
+  pages: LoanDocumentExtractionResult["pages"],
+) {
+  try {
+    return {
+      documentData: deriveLoanDocumentData(raw, pages),
+      rejected: false,
+    };
+  } catch (error) {
+    if (
+      !(error instanceof LoanDocumentExtractionError) ||
+      error.code !== "EXTRACTION_INVALID_RESPONSE"
+    )
+      throw error;
+    return {
+      documentData: unclassifiedLoanDocumentData(pages),
+      rejected: true,
+    };
   }
 }

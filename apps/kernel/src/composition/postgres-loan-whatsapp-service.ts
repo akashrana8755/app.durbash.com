@@ -57,9 +57,10 @@ export class PostgresLoanWhatsappService {
   activate(
     actor: ActorContext,
     input: ActivateLoanWhatsappBinding,
+    fence?: (scope: TenantScope) => Promise<void>,
   ): Promise<LoanWhatsappBinding> {
     validateCommand(input);
-    return this.changeBinding(actor, input, true);
+    return this.changeBinding(actor, input, true, fence);
   }
   deactivate(
     actor: ActorContext,
@@ -73,9 +74,11 @@ export class PostgresLoanWhatsappService {
     actor: ActorContext,
     input: ActivateLoanWhatsappBinding | DeactivateLoanWhatsappBinding,
     active: boolean,
+    fence?: (scope: TenantScope) => Promise<void>,
   ): Promise<LoanWhatsappBinding> {
     return this.unitOfWork.withActor(actor, async (scope) => {
       await lockContact(scope, input.contactId);
+      await fence?.(scope);
       const db = tenantDatabase(scope);
       // Command replay is resolved before checking current epoch. Old commands cannot reactivate anything.
       const replay = await sql<

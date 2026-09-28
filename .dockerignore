@@ -16,3 +16,7 @@ evaluation/reports
 agent_prompt.txt
 
 .pnpm-store
+output
+tmp
+deploy/contabo/private-files
+deploy/contabo/backups

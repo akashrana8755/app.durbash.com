@@ -40,4 +40,17 @@ export default tseslint.config(
       "@typescript-eslint/no-non-null-assertion": "off",
     },
   },
+  {
+    ...tseslint.configs.disableTypeChecked,
+    files: ["deploy/contabo/*.mjs"],
+    languageOptions: {
+      parserOptions: { project: false, projectService: false },
+      globals: {
+        process: "readonly",
+        Buffer: "readonly",
+        URL: "readonly",
+        console: "readonly",
+      },
+    },
+  },
 );

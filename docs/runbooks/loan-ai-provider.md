@@ -9,7 +9,7 @@ documents and funnel settings remain separate.
 
 ## Server setup
 
-Apply migrations through the current schema (**0059**) using the migration role. Configure a stable
+Apply migrations through the current schema (**0062**) using the migration role. Configure a stable
 `LOAN_AI_PROVIDER_ENCRYPTION_KEY`: exactly 32 random bytes encoded as canonical
 base64, stored in the server's protected environment or secret manager. Keep it
 outside PostgreSQL and Git. Back it up separately from the database. Losing or

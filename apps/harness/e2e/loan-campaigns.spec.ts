@@ -117,7 +117,7 @@ test("creates a complete group campaign draft and restores it after reload", asy
     .getByRole("combobox", { name: "Template language", exact: true })
     .selectOption("English");
   await wizard
-    .getByRole("combobox", { name: "Approved template", exact: true })
+    .getByRole("combobox", { name: "Message template", exact: true })
     .selectOption("template-3");
   await expect(wizard.locator(".ln-template-bubble")).toContainText("Ananya");
   await expect(wizard.locator(".ln-template-bubble")).toContainText(
@@ -174,9 +174,11 @@ test("creates a complete group campaign draft and restores it after reload", asy
   ).toEqual(before.applications);
   expect(saved.messages).toEqual(before.messages);
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
-  await expect(page.getByRole("status")).toContainText(
-    /no WhatsApp messages were sent/i,
-  );
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: /no WhatsApp messages were sent/i }),
+  ).toBeVisible();
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(5);
   await expect(page.getByLabel("Campaign configuration")).toContainText(
     "Arjun Mehta",
@@ -185,14 +187,24 @@ test("creates a complete group campaign draft and restores it after reload", asy
     "Welcome to Durbash",
   );
   await page.reload();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "All campaigns", exact: true })
+    .click();
   await page
     .getByRole("button", { name: `View campaign ${name}`, exact: true })
     .click();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(5);
   await expect(page.getByLabel("Campaign configuration")).toContainText(
-    "1 shared documents",
+    "1 assigned document",
   );
+  await expect(
+    page.getByRole("link", {
+      name: "Open shared document Home loan advisor guide.pdf",
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(page.getByText("Draft", { exact: true })).toBeVisible();
 });
 

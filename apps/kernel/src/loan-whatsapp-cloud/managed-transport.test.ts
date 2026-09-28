@@ -216,12 +216,11 @@ describe("managed WhatsApp runtime policy", () => {
     const { transport, fetcher } = setup({ recent: false });
     fetcher
       .mockResolvedValueOnce(new Response(JSON.stringify({ data: [template] })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [template] })))
       .mockResolvedValueOnce(response());
     await expect(transport.sendTemplate!(templateSend)).resolves.toEqual({
       providerMessageId: "wamid.response",
     });
-    const body = JSON.parse(fetcher.mock.calls[2]?.[1]?.body as string) as {
+    const body = JSON.parse(fetcher.mock.calls[1]?.[1]?.body as string) as {
       template: unknown;
     };
     expect(body.template).toEqual({

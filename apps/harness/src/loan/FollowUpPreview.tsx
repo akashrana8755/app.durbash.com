@@ -426,8 +426,8 @@ export function ApplicationFollowUpSummary({
             {timingUnavailable
               ? "Preview unavailable"
               : plan?.status === "planned"
-              ? "Preview only"
-              : (plan?.status ?? "Needs start time")}
+                ? "Preview only"
+                : (plan?.status ?? "Needs start time")}
           </Badge>
           <p>
             {plan?.reason ??

@@ -291,6 +291,130 @@ describe("WhatsApp Cloud transport", () => {
     expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
+  it("bounds the complete validation operation across individually timely Graph requests", async () => {
+    vi.useFakeTimers();
+    try {
+      const responses = [
+        {
+          data: {
+            is_valid: true,
+            app_id: credentials.appId,
+            scopes: [
+              "whatsapp_business_messaging",
+              "whatsapp_business_management",
+            ],
+            expires_at: 0,
+            data_access_expires_at: 0,
+          },
+        },
+        {
+          data: [
+            {
+              id: credentials.phoneNumberId,
+              display_phone_number: "+1 555 1234567",
+              verified_name: "Example",
+            },
+          ],
+        },
+        { data: [approved] },
+      ];
+      const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 110));
+        return json(responses.shift());
+      });
+      const adapter = createCloudWhatsappAdapter(credentials, fetcher, {
+        requestTimeoutMs: 200,
+        operationTimeoutMs: 300,
+      });
+      const failed = expect(adapter.validateConnection()).rejects.toThrow(
+        "timed out",
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      await failed;
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      expect(fetcher.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+      // Budgets belong to an operation, not to the lifetime of a reusable adapter.
+      fetcher.mockResolvedValueOnce(json(sendResult));
+      expect(
+        await adapter.sendText({ recipient: "15551234567", text: "Hello" }),
+      ).toEqual({ providerMessageId: "wamid.cloud-message" });
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["explicit", "resolved"] as const)(
+    "shares the %s template lookup/send budget and never retries an uncertain send",
+    async (kind) => {
+      vi.useFakeTimers();
+      try {
+        const fetcher = vi
+          .fn<typeof fetch>()
+          .mockImplementationOnce(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 110));
+            return json({
+              data: [
+                { ...approved, components: [{ type: "BODY", text: "Hello" }] },
+              ],
+            });
+          })
+          .mockImplementationOnce(() => new Promise<Response>(() => {}));
+        const adapter = createCloudWhatsappAdapter(credentials, fetcher, {
+          requestTimeoutMs: 200,
+          operationTimeoutMs: 250,
+        });
+        const message = {
+          recipient: "15551234567",
+          template: { name: approved.name, language: approved.language },
+          requireStaticBody: true,
+        };
+        const operation =
+          kind === "explicit"
+            ? adapter.sendTemplate(message)
+            : adapter.sendResolvedTemplate({
+                recipient: message.recipient,
+                resolve: () => ({ template: message.template }),
+              });
+        const failed = expect(operation).rejects.toThrow("timed out");
+        await vi.advanceTimersByTimeAsync(250);
+        await failed;
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(fetcher.mock.calls[1]?.[1]?.method).toBe("POST");
+        expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(fetcher).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    { components: approved.components },
+    {
+      components: [
+        { type: "BODY", text: "Hello" },
+        { type: "HEADER", text: "Header" },
+      ],
+    },
+    { components: [] },
+  ])(
+    "refuses unsupported explicit test templates before sending %#",
+    async ({ components }) => {
+      const fetcher = mocked(json({ data: [{ ...approved, components }] }));
+      await expect(
+        createCloudWhatsappAdapter(credentials, fetcher).sendTemplate({
+          recipient: "15551234567",
+          template: { name: approved.name, language: approved.language },
+          requireStaticBody: true,
+        }),
+      ).rejects.toThrow("only static body text");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([
     { phoneNumberId: "../123" },
     { wabaId: "https://evil.example" },

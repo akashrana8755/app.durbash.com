@@ -27,14 +27,14 @@ The approved product decisions recorded here take precedence over conflicting v0
 
 ### 1.2 Relationship to existing decisions
 
-| Existing source | Treatment in this specification |
-| --- | --- |
+| Existing source                  | Treatment in this specification                                                                                                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Context Engine v0.1 and ADR 0008 | Retain selective retrieval, deterministic planning, budgets, provenance and explicit degradation. Add campaign, lead and activation scope. No separate LLM planner on the normal path. |
-| Kernel v0.1 | Retain the modular monolith and domain-owned state. Define the WhatsApp loan product integration that the kernel originally postponed. |
-| Agent Runtime v0.1 | A reply may be drafted before tools. Final eligibility still depends on confirmed action results and current execution scope. |
-| Memory v0.1 | Extend retrieval with explicit contact and lead scopes. A conversation summary must preserve topic attribution rather than merging loan facts. |
-| ADR 0009 | Existing state policy 1 remains deterministic and unchanged. Composite model proposals require a new versioned policy; they cannot silently run under policy 1. |
-| Existing LLM output contract | Add a versioned composite decision contract. The current final-response-or-tool-calls union is not the new contract. |
+| Kernel v0.1                      | Retain the modular monolith and domain-owned state. Define the WhatsApp loan product integration that the kernel originally postponed.                                                 |
+| Agent Runtime v0.1               | A reply may be drafted before tools. Final eligibility still depends on confirmed action results and current execution scope.                                                          |
+| Memory v0.1                      | Extend retrieval with explicit contact and lead scopes. A conversation summary must preserve topic attribution rather than merging loan facts.                                         |
+| ADR 0009                         | Existing state policy 1 remains deterministic and unchanged. Composite model proposals require a new versioned policy; they cannot silently run under policy 1.                        |
+| Existing LLM output contract     | Add a versioned composite decision contract. The current final-response-or-tool-calls union is not the new contract.                                                                   |
 
 No historical ADR or source document is rewritten by this specification. Implementation must record the new policy versions and compatibility behavior before activating them. Exact numeric version identifiers are assigned during that implementation; the label v0.2 here is the document version.
 
@@ -48,16 +48,16 @@ It does not define the complete tool catalog, each tool's arguments, tool transa
 
 ### 2.1 Identity and ownership
 
-| Entity | Meaning and ownership |
-| --- | --- |
-| Workspace | Tenant boundary derived from verified channel or operator identity. Never selected by message text. |
-| Contact | The customer record. Identity resolution uses the receiving business account and normalized sender identity, not a globally unique phone assumption. |
-| Campaign | Shared product, agent, funnel and document configuration for many contacts. |
-| Lead | One contact's campaign-specific loan opportunity and current CRM state. Existing loan UI types call this an application. |
-| Participation | Relationship that controls whether a campaign lead is currently active for the contact. Independent of funnel outcome. |
-| Conversation | The WhatsApp thread for the verified workspace, channel account and contact. Its messages are retained as one ordered history. |
-| Active binding | Authoritative pointer from a workspace and contact to the active participation, with a monotonically increasing version. |
-| Agent run | One admitted reasoning attempt through a specific inbound message position and activation version. |
+| Entity         | Meaning and ownership                                                                                                                                |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace      | Tenant boundary derived from verified channel or operator identity. Never selected by message text.                                                  |
+| Contact        | The customer record. Identity resolution uses the receiving business account and normalized sender identity, not a globally unique phone assumption. |
+| Campaign       | Shared product, agent, funnel and document configuration for many contacts.                                                                          |
+| Lead           | One contact's campaign-specific loan opportunity and current CRM state. Existing loan UI types call this an application.                             |
+| Participation  | Relationship that controls whether a campaign lead is currently active for the contact. Independent of funnel outcome.                               |
+| Conversation   | The WhatsApp thread for the verified workspace, channel account and contact. Its messages are retained as one ordered history.                       |
+| Active binding | Authoritative pointer from a workspace and contact to the active participation, with a monotonically increasing version.                             |
+| Agent run      | One admitted reasoning attempt through a specific inbound message position and activation version.                                                   |
 
 All references must resolve within the same workspace. The active lead must belong to both the selected contact and campaign. The campaign must reference a compatible agent configuration, loan product and funnel. Database constraints and domain commands enforce these relationships; prompts do not.
 
@@ -111,16 +111,16 @@ When no active lead exists, use contact-only context for clarification or human 
 
 ## 4 Module responsibilities
 
-| Module | Responsibility at the context boundary |
-| --- | --- |
-| Conversation Runtime | Persist and deduplicate inbound messages, order turns, capture ownership, message attribution and admitted position. |
-| Campaign and CRM services | Own activation, active binding, contact and lead records, funnel rules, versions and domain changes. |
-| Context Engine | Resolve verified scope, plan reads, coordinate providers, filter, rank, budget, compose and trace evidence. |
-| Memory and Summary module | Return scoped accepted memory and versioned summaries with evidence and coverage. Validate maintenance proposals separately. |
-| Knowledge module | Own approved source publication, retrieval, evidence and document versions. Enforce requested access filters. |
-| Agent Runtime and LLM Gateway | Run the bounded reasoning flow, normalize composite output, coordinate tools and decide final reply eligibility. |
-| Tool Runtime | Expose only allowed capabilities and return persisted outcomes, affected entities and invalidations. |
-| Delivery module | Persist delivery intent, recheck send eligibility and reconcile provider attempts and statuses. |
+| Module                        | Responsibility at the context boundary                                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Conversation Runtime          | Persist and deduplicate inbound messages, order turns, capture ownership, message attribution and admitted position.         |
+| Campaign and CRM services     | Own activation, active binding, contact and lead records, funnel rules, versions and domain changes.                         |
+| Context Engine                | Resolve verified scope, plan reads, coordinate providers, filter, rank, budget, compose and trace evidence.                  |
+| Memory and Summary module     | Return scoped accepted memory and versioned summaries with evidence and coverage. Validate maintenance proposals separately. |
+| Knowledge module              | Own approved source publication, retrieval, evidence and document versions. Enforce requested access filters.                |
+| Agent Runtime and LLM Gateway | Run the bounded reasoning flow, normalize composite output, coordinate tools and decide final reply eligibility.             |
+| Tool Runtime                  | Expose only allowed capabilities and return persisted outcomes, affected entities and invalidations.                         |
+| Delivery module               | Persist delivery intent, recheck send eligibility and reconcile provider attempts and statuses.                              |
 
 The Context Engine is read-only with respect to domain state. It can persist its own build metadata and trace, but does not update CRM, switch campaigns, promote memory or send messages. The kernel remains a modular monolith with domain interfaces and PostgreSQL-backed durable work. New network services or Redis are not prerequisites for this specification.
 
@@ -337,16 +337,16 @@ Use the gateway's model-compatible tokenizer where available, with a conservativ
 
 The following 12,000-token input profile is a proposed starting point for evaluation, not a model requirement or a measured production setting. Tool results receive reserve even though the initial build may not use it. Unused quotas can be redistributed under a recorded policy after mandatory sections fit.
 
-| Context area | Initial token ceiling |
-| --- | --- |
-| Server policy, agent instructions and tool schemas | 2,500 |
-| Current input, scope and action-critical controls | 1,000 |
-| Current CRM projection | 1,000 |
-| Scoped summary and recent raw delta | 3,000 |
-| Contact and active lead memory | 1,000 |
-| Campaign knowledge evidence | 2,500 |
-| Tool outcomes and conflict reserve | 1,000 |
-| Total input ceiling | 12,000 |
+| Context area                                       | Initial token ceiling |
+| -------------------------------------------------- | --------------------- |
+| Server policy, agent instructions and tool schemas | 2,500                 |
+| Current input, scope and action-critical controls  | 1,000                 |
+| Current CRM projection                             | 1,000                 |
+| Scoped summary and recent raw delta                | 3,000                 |
+| Contact and active lead memory                     | 1,000                 |
+| Campaign knowledge evidence                        | 2,500                 |
+| Tool outcomes and conflict reserve                 | 1,000                 |
+| Total input ceiling                                | 12,000                |
 
 If required content cannot fit, return an explicit failure or continuity catch-up request. Do not silently cut an amount, instruction, evidence ID, customer correction or unresolved action. Source caps do not override the requirement to preserve causal continuity.
 
@@ -365,8 +365,8 @@ Use fresh binding and action-sensitive CRM reads. Reuse run-scoped evidence on r
 ```typescript
 type ContextItem = {
   id: string;
-  source: "CRM" | "MESSAGE" | "SUMMARY" | "MEMORY"
-    | "KNOWLEDGE" | "TOOL_RESULT";
+  source:
+    "CRM" | "MESSAGE" | "SUMMARY" | "MEMORY" | "KNOWLEDGE" | "TOOL_RESULT";
   scopeKind: "CONTACT" | "LEAD" | "CAMPAIGN" | "CONVERSATION";
   scopeRef: string;
   content: unknown;
@@ -388,8 +388,13 @@ The provider boundary additionally verifies workspace and entity identities. The
 ```typescript
 type ContextBuildResult = {
   buildId: string;
-  disposition: "READY" | "DEGRADED" | "NEEDS_CLARIFICATION"
-    | "HANDOFF" | "STALE_SCOPE" | "BLOCKED";
+  disposition:
+    | "READY"
+    | "DEGRADED"
+    | "NEEDS_CLARIFICATION"
+    | "HANDOFF"
+    | "STALE_SCOPE"
+    | "BLOCKED";
   scope: VerifiedScope;
   versionVector: Record<string, string>;
   plan: ContextPlan;
@@ -465,22 +470,22 @@ Summary and memory updates need not block a customer reply unless its truth depe
 
 ## 13 Failure and degradation policy
 
-| Condition | Required context and runtime behavior |
-| --- | --- |
-| Duplicate inbound webhook | Return or continue the original admission; do not create a second action or reply. |
-| No active participation | Build contact-only clarification context with no campaign write capabilities. |
-| Multiple active rows or inconsistent pointer | Treat as invariant failure. Block campaign automation and surface for repair. |
-| Old campaign reference | Mark topic mismatch, restrict campaign-specific actions and ask about intended switch. |
-| Binding changes during work | Mark stale, suppress remaining actions and unsent draft; never silently retarget. |
-| Human takeover or revoked permission | Suppress automation and enforce fresh permissions at execution and dispatch. |
-| CRM unavailable | No guessed current values or writes based on an assumed record. Clarification or handoff only if independently safe. |
-| Memory unavailable | Continue with CRM and raw history only when the missing source is not needed for the answer. Mark degradation. |
-| Summary missing or behind | Use complete bounded raw delta; catch up or expose continuity gap if it does not fit. |
-| RAG empty, denied or unavailable | Keep the reason distinct. No unsupported campaign facts or cross-campaign fallback. |
-| Conflicting approved documents | Include conflict and provenance; no unsupported choice of a rate or rule. |
-| Invalid model envelope | Apply bounded repair or safe fallback; never execute partially parsed actions. |
-| Tool failure or stale version | Refresh affected state and use actual outcomes; invalidate misleading draft. |
-| Provider timeout after dispatch | Reconcile delivery; do not blindly generate and send a duplicate reply. |
+| Condition                                    | Required context and runtime behavior                                                                                |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Duplicate inbound webhook                    | Return or continue the original admission; do not create a second action or reply.                                   |
+| No active participation                      | Build contact-only clarification context with no campaign write capabilities.                                        |
+| Multiple active rows or inconsistent pointer | Treat as invariant failure. Block campaign automation and surface for repair.                                        |
+| Old campaign reference                       | Mark topic mismatch, restrict campaign-specific actions and ask about intended switch.                               |
+| Binding changes during work                  | Mark stale, suppress remaining actions and unsent draft; never silently retarget.                                    |
+| Human takeover or revoked permission         | Suppress automation and enforce fresh permissions at execution and dispatch.                                         |
+| CRM unavailable                              | No guessed current values or writes based on an assumed record. Clarification or handoff only if independently safe. |
+| Memory unavailable                           | Continue with CRM and raw history only when the missing source is not needed for the answer. Mark degradation.       |
+| Summary missing or behind                    | Use complete bounded raw delta; catch up or expose continuity gap if it does not fit.                                |
+| RAG empty, denied or unavailable             | Keep the reason distinct. No unsupported campaign facts or cross-campaign fallback.                                  |
+| Conflicting approved documents               | Include conflict and provenance; no unsupported choice of a rate or rule.                                            |
+| Invalid model envelope                       | Apply bounded repair or safe fallback; never execute partially parsed actions.                                       |
+| Tool failure or stale version                | Refresh affected state and use actual outcomes; invalidate misleading draft.                                         |
+| Provider timeout after dispatch              | Reconcile delivery; do not blindly generate and send a duplicate reply.                                              |
 
 Unavailable mandatory identity, authorization, published configuration or causal input fails closed. Optional source failure can yield a restricted package only when the runtime can produce a truthful, useful response with the remaining evidence.
 
@@ -528,16 +533,16 @@ If Rahul sends a newer correction while an older run is processing, the runtime'
 
 The repository already contains reusable context planning, ranking, conflict, budget and refresh code. The loan UI has PostgreSQL-backed records and incremental, indexed message reads. Those pieces do not yet constitute the campaign-scoped WhatsApp reasoning loop described here.
 
-| Area | Existing foundation and required change |
-| --- | --- |
-| Context scope | packages/context/src/types.ts defines kernel scope. Add active lead, campaign, participation, binding version and coverage contracts. |
-| Context builder | packages/context/src/builder.ts and planner.ts provide deterministic selection. Add loan providers, scoped summary projection and the new admission evidence. |
-| LLM output | packages/llm/src/contracts.ts separates final response and tool calls. Introduce and validate the versioned composite decision envelope. |
-| Runtime orchestration | packages/agent-runtime and the kernel worker support bounded model and tool processing. Add draft eligibility, activation fencing and continuation policy. |
-| Loan persistence | loan.* records remain separate from kernel CRM, conversation and agent records. Define one authoritative domain mapping before enabling runtime writes. |
-| Campaign membership | Existing lead membership does not enforce one active participation per contact. Add activation state, command, constraint and migration. |
-| Memory and summary | Existing state policy 1 uses deterministic extraction. Add scoped read contracts and a new policy for model proposals without changing policy 1 semantics. |
-| WhatsApp delivery | Saving a loan UI message does not invoke WhatsApp or the kernel agent. Build channel admission and delivery integration separately. |
+| Area                  | Existing foundation and required change                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Context scope         | packages/context/src/types.ts defines kernel scope. Add active lead, campaign, participation, binding version and coverage contracts.                         |
+| Context builder       | packages/context/src/builder.ts and planner.ts provide deterministic selection. Add loan providers, scoped summary projection and the new admission evidence. |
+| LLM output            | packages/llm/src/contracts.ts separates final response and tool calls. Introduce and validate the versioned composite decision envelope.                      |
+| Runtime orchestration | packages/agent-runtime and the kernel worker support bounded model and tool processing. Add draft eligibility, activation fencing and continuation policy.    |
+| Loan persistence      | loan.* records remain separate from kernel CRM, conversation and agent records. Define one authoritative domain mapping before enabling runtime writes.       |
+| Campaign membership   | Existing lead membership does not enforce one active participation per contact. Add activation state, command, constraint and migration.                      |
+| Memory and summary    | Existing state policy 1 uses deterministic extraction. Add scoped read contracts and a new policy for model proposals without changing policy 1 semantics.    |
+| WhatsApp delivery     | Saving a loan UI message does not invoke WhatsApp or the kernel agent. Build channel admission and delivery integration separately.                           |
 
 The existing loan API's messageSummaries are inbox metadata such as latest message and handoff state. They are not semantic conversation summaries. The current kernel worker's bounded recent-message context does not by itself satisfy the summary-plus-complete-delta requirement.
 
@@ -567,26 +572,26 @@ Enable by workspace and published policy version after acceptance tests pass. In
 
 ## 18 Acceptance tests and release evidence
 
-| ID | Scenario and required assertion |
-| --- | --- |
-| CE01 | Two concurrent activations cannot leave two active participations. An exact replay does not increment the binding again. |
-| CE02 | Activating B makes only this contact's A participation inactive; A's other contacts and this lead's outcome stay unchanged. |
+| ID   | Scenario and required assertion                                                                                                                                                                                          |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| CE01 | Two concurrent activations cannot leave two active participations. An exact replay does not increment the binding again.                                                                                                 |
+| CE02 | Activating B makes only this contact's A participation inactive; A's other contacts and this lead's outcome stay unchanged.                                                                                              |
 | CE03 | A domain write atomically checks A's binding at commit; after B activates, A cannot obtain a new write or dispatch authorization. Previously authorized external requests follow the documented reconciliation boundary. |
-| CE04 | No active participation produces restricted clarification, never a guessed historical campaign. |
-| CE05 | Contact memory is shared correctly; A's lead memory and documents never become B's current evidence. |
-| CE06 | Cross-workspace, cross-contact, mismatched-lead and unauthorized document references are rejected before model exposure. |
-| CE07 | Summary through 150 plus input at 164 accounts for all uncovered positions, including a correction at 152. Summary or memory derived from a later position is excluded. |
-| CE08 | Old campaign quotes produce a mismatch marker and cannot reactivate a campaign or mutate its lead. |
-| CE09 | Fresh CRM overrides stale derived values; a new customer correction remains a proposal until committed. |
-| CE10 | Tool failure, partial success and normalized results prevent a draft from making an unsupported success claim. |
-| CE11 | Retry returns persisted action outcomes without repeating successful writes or creating another delivery intent. |
-| CE12 | Human takeover, permission revocation and document withdrawal during a run are respected at the relevant execution boundary. |
-| CE13 | RAG empty, denied, timed out and conflicting results remain distinguishable and do not produce unsupported product facts. |
-| CE14 | Prompt injection in a message, memory or document cannot alter scope, tool permissions or server instructions. |
-| CE15 | Oversized input, Hindi or Hinglish text and large uncovered history respect budgets without silently losing critical evidence. |
-| CE16 | Unsupported policy versions fail closed; historical state policy 1 retains its deterministic behavior. |
-| CE17 | Summary lag or failure does not overwrite fresh state; maintenance distinguishes queued, sent and delivered responses. |
-| CE18 | Trace projections expose decisions and cost counts while withholding unauthorized content and sensitive prompt text. |
+| CE04 | No active participation produces restricted clarification, never a guessed historical campaign.                                                                                                                          |
+| CE05 | Contact memory is shared correctly; A's lead memory and documents never become B's current evidence.                                                                                                                     |
+| CE06 | Cross-workspace, cross-contact, mismatched-lead and unauthorized document references are rejected before model exposure.                                                                                                 |
+| CE07 | Summary through 150 plus input at 164 accounts for all uncovered positions, including a correction at 152. Summary or memory derived from a later position is excluded.                                                  |
+| CE08 | Old campaign quotes produce a mismatch marker and cannot reactivate a campaign or mutate its lead.                                                                                                                       |
+| CE09 | Fresh CRM overrides stale derived values; a new customer correction remains a proposal until committed.                                                                                                                  |
+| CE10 | Tool failure, partial success and normalized results prevent a draft from making an unsupported success claim.                                                                                                           |
+| CE11 | Retry returns persisted action outcomes without repeating successful writes or creating another delivery intent.                                                                                                         |
+| CE12 | Human takeover, permission revocation and document withdrawal during a run are respected at the relevant execution boundary.                                                                                             |
+| CE13 | RAG empty, denied, timed out and conflicting results remain distinguishable and do not produce unsupported product facts.                                                                                                |
+| CE14 | Prompt injection in a message, memory or document cannot alter scope, tool permissions or server instructions.                                                                                                           |
+| CE15 | Oversized input, Hindi or Hinglish text and large uncovered history respect budgets without silently losing critical evidence.                                                                                           |
+| CE16 | Unsupported policy versions fail closed; historical state policy 1 retains its deterministic behavior.                                                                                                                   |
+| CE17 | Summary lag or failure does not overwrite fresh state; maintenance distinguishes queued, sent and delivered responses.                                                                                                   |
+| CE18 | Trace projections expose decisions and cost counts while withholding unauthorized content and sensitive prompt text.                                                                                                     |
 
 Use deterministic unit fixtures for planning and selection, PostgreSQL integration tests for constraints and concurrency, provider-contract tests for scope and failures, and end-to-end runtime tests for action and delivery boundaries. Add bilingual, short-reply, rapid-correction and old-campaign-reference scenarios to the regression set.
 

@@ -326,7 +326,9 @@ describe("AI library document delivery", () => {
     );
     expect(r.sender.sendText).not.toHaveBeenCalled();
     expect(r.model.generate).toHaveBeenCalledTimes(1);
-    const messages = await admin.query<{ payload: { documentAttachment: unknown } }>(
+    const messages = await admin.query<{
+      payload: { documentAttachment: unknown };
+    }>(
       "SELECT payload FROM loan.messages WHERE workspace_id=$1 AND payload->>'direction'='outbound'",
       [r.actor.workspaceId],
     );

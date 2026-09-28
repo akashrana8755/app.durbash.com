@@ -68,7 +68,11 @@ services:
       LOAN_DOCUMENT_EXTRACTION_ENABLED: ${LOAN_DOCUMENT_EXTRACTION_ENABLED:-false}
       LOAN_DOCUMENT_OCR_PROVIDER: ${LOAN_DOCUMENT_OCR_PROVIDER:-disabled}
     volumes:
-      - ./private-files:/data/loan-private
+      - type: bind
+        source: ./private-files
+        target: /data/loan-private
+        bind:
+          create_host_path: false
     depends_on:
       postgres: { condition: service_healthy }
     networks: [database, application, identity]
@@ -78,6 +82,7 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 512m
     pids_limit: 100
+    stop_grace_period: 45s
     healthcheck:
       test:
         [

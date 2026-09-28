@@ -69,9 +69,13 @@ import type {
 import type { VerifiedWhatsappMessage } from "../loan-whatsapp/webhook.js";
 import type { LoanMediaProvider } from "../loan-documents/contracts.js";
 import type { LoanWhatsappCloudRuntime } from "../loan-whatsapp-cloud/contracts.js";
-import { createCloudWhatsappAdapter } from "../loan-whatsapp-cloud/adapter.js";
+import {
+  CloudWhatsappTemplateUnavailableError,
+  createCloudWhatsappAdapter,
+} from "../loan-whatsapp-cloud/adapter.js";
 import { createManagedWhatsappTransport } from "../loan-whatsapp-cloud/managed-transport.js";
 import {
+  assertCloudAdmissionEnabled,
   campaignMessagingAccount,
   cloudRoutingFailure,
 } from "../loan-whatsapp-cloud/routing.js";
@@ -243,35 +247,23 @@ export async function createLoanApplication(
               sendTest: async (credentials, message) => {
                 try {
                   const adapter = createCloudWhatsappAdapter(credentials);
-                  const templates = await adapter.listApprovedTemplates();
-                  const selected = templates.find(
-                    (t) =>
-                      t.name === message.templateName &&
-                      t.language === message.language,
-                  );
-                  if (
-                    !selected ||
-                    selected.components.some(
-                      (c) =>
-                        c["type"] !== "BODY" ||
-                        typeof c["text"] !== "string" ||
-                        /\{\{/.test(c["text"]),
-                    )
-                  )
-                    return {
-                      success: false,
-                      errorCode: "TEMPLATE_UNAVAILABLE",
-                    };
                   const result = await adapter.sendTemplate({
                     recipient: message.recipient,
                     template: {
-                      name: selected.name,
-                      language: selected.language,
+                      name: message.templateName,
+                      language: message.language,
                     },
+                    requireStaticBody: true,
                   });
                   return { success: true, errorCode: null, ...result };
-                } catch {
-                  return { success: false, errorCode: "PROVIDER_UNAVAILABLE" };
+                } catch (error) {
+                  return {
+                    success: false,
+                    errorCode:
+                      error instanceof CloudWhatsappTemplateUnavailableError
+                        ? "TEMPLATE_UNAVAILABLE"
+                        : "PROVIDER_UNAVAILABLE",
+                  };
                 }
               },
             },
@@ -362,13 +354,7 @@ export async function createLoanApplication(
               return;
             if (message.accountId.startsWith("meta:")) {
               const current = await cloudConnection();
-              if (
-                !current?.enabled ||
-                !current.enabledAt ||
-                Date.parse(message.occurredAt) <
-                  Math.floor(Date.parse(current.enabledAt) / 1000) * 1000
-              )
-                throw cloudRoutingFailure("WHATSAPP_CLOUD_DISABLED");
+              assertCloudAdmissionEnabled(current, message.occurredAt);
             }
             if (
               !campaignId ||
@@ -599,6 +585,25 @@ export async function createLoanApplication(
       lifecycle,
     });
     lifecycle.markReady();
+    let launchRun: Promise<void> | undefined;
+    const launchTimer = outboundService
+      ? setInterval(() => {
+          if (launchRun || !lifecycle.readiness().acceptingRequests) return;
+          launchRun = (async () => {
+            await outboundService.tickLaunches(await automationActor());
+          })()
+            .catch(() =>
+              http.log.warn(
+                { code: "LOAN_LAUNCH_TICK_FAILED" },
+                "Campaign launch processing will retry",
+              ),
+            )
+            .finally(() => {
+              launchRun = undefined;
+            });
+        }, 2000)
+      : undefined;
+    launchTimer?.unref();
     let followUpRun: Promise<void> | undefined;
     const followUpTimer =
       followUpService === undefined
@@ -687,11 +692,13 @@ export async function createLoanApplication(
       async close(): Promise<void> {
         closing ??= (async () => {
           lifecycle.beginDrain();
+          if (launchTimer !== undefined) clearInterval(launchTimer);
           if (followUpTimer !== undefined) clearInterval(followUpTimer);
           if (extractionTimer !== undefined) clearInterval(extractionTimer);
           if (cloudTimer !== undefined) clearInterval(cloudTimer);
           try {
             await http.close();
+            await launchRun;
             await followUpRun;
             await extractionRun;
             await cloudRun;

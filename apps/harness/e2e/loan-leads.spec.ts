@@ -65,9 +65,11 @@ test("a CRM lead requires a campaign and appears in that campaign with its own p
     .getByLabel("Requested amount (₹)", { exact: true })
     .fill("1400000");
   await submit.click();
-  await expect(page.getByRole("status")).toContainText(
-    "New lead added to Business growth · September",
-  );
+  await expect(
+    page.getByRole("status").filter({
+      hasText: "New lead added to Business growth · September",
+    }),
+  ).toBeVisible();
   const saved = await workspace(page);
   const created = saved.applications.find(
     (lead) => !initial.applications.some((existing) => existing.id === lead.id),

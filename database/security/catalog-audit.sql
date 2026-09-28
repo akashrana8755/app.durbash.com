@@ -57,6 +57,13 @@ DECLARE
         'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
     ]::text[];
 BEGIN
+    IF NOT pg_catalog.has_table_privilege('durbash_app','loan.outbound_launch_jobs','SELECT')
+       OR NOT pg_catalog.has_table_privilege('durbash_app','loan.outbound_launch_jobs','INSERT')
+       OR NOT pg_catalog.has_table_privilege('durbash_app','loan.outbound_launch_jobs','UPDATE')
+       OR pg_catalog.has_table_privilege('durbash_app','loan.outbound_launch_jobs','DELETE')
+       OR pg_catalog.has_table_privilege('durbash_worker','loan.outbound_launch_jobs','SELECT,INSERT,UPDATE,DELETE') THEN
+       RAISE EXCEPTION 'Campaign launch jobs must be tenant-scoped application work without delete access';
+    END IF;
     IF NOT pg_catalog.has_function_privilege('durbash_app','loan.staff_update_profile(text,integer)','EXECUTE')
        OR pg_catalog.has_function_privilege('durbash_worker','loan.staff_update_profile(text,integer)','EXECUTE')
        OR pg_catalog.has_column_privilege('durbash_app','loan.staff_bindings','display_name','UPDATE') THEN

@@ -8,6 +8,7 @@ import type {
   LoanWhatsappCloudService,
   LoanWhatsappCloudTestMessage,
 } from "./contracts.js";
+import { CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS } from "./timeouts.js";
 const revision = Type.Integer({ minimum: 0, maximum: 2147483646 });
 const revisionSchema = Type.Object(
   { revision },
@@ -69,10 +70,20 @@ export function registerLoanWhatsappCloudRoutes(
 ): void {
   const url = "/api/v1/loan-whatsapp-cloud";
   const options = { preHandler: [deps.authenticate] };
+  const providerOptions = {
+    preHandler: [
+      deps.authenticate,
+      async (request: Parameters<preHandlerAsyncHookHandler>[0]) => {
+        // Applied only after authentication. Fastify restores its normal timeout
+        // when a keep-alive socket returns to the server after this response.
+        request.raw.socket.setTimeout(CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS);
+      },
+    ],
+  };
   app.post<{ Body: LoanWhatsappCloudRevision & { templateId: string } }>(
     `${url}/templates/import`,
     {
-      ...options,
+      ...providerOptions,
       bodyLimit: 2048,
       schema: {
         body: Type.Object(
@@ -93,7 +104,7 @@ export function registerLoanWhatsappCloudRoutes(
       return deps.service.importTemplate(requireActor(request), request.body);
     },
   );
-  app.get(`${url}/templates`, options, async (request, reply) => {
+  app.get(`${url}/templates`, providerOptions, async (request, reply) => {
     reply.header("cache-control", "no-store");
     return deps.service.templates(requireActor(request));
   });
@@ -111,7 +122,7 @@ export function registerLoanWhatsappCloudRoutes(
   );
   app.post<{ Body: LoanWhatsappCloudRevision }>(
     `${url}/validate`,
-    { ...options, schema: { body: revisionSchema } },
+    { ...providerOptions, schema: { body: revisionSchema } },
     async (request, reply) => {
       reply.header("cache-control", "no-store");
       return deps.service.validate(requireActor(request), request.body);
@@ -119,7 +130,7 @@ export function registerLoanWhatsappCloudRoutes(
   );
   app.post<{ Body: LoanWhatsappCloudTestMessage }>(
     `${url}/test-message`,
-    { ...options, bodyLimit: 4096, schema: { body: testSchema } },
+    { ...providerOptions, bodyLimit: 4096, schema: { body: testSchema } },
     async (request, reply) => {
       reply.header("cache-control", "no-store");
       return deps.service.sendTest(requireActor(request), request.body);

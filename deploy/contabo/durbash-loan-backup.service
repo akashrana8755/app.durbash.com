@@ -1,10 +1,11 @@
 [Unit]
-Description=Back up Durbash loan PostgreSQL
+Description=Encrypt Durbash loan database, private files and recovery configuration
 Requires=docker.service
 After=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=1h
 ExecStart=/opt/durbash-loan/backup.sh
 User=root
 UMask=0077

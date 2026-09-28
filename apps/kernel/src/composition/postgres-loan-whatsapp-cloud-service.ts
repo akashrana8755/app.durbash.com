@@ -427,7 +427,9 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
           "CONFLICT",
           "Select existing campaigns with no simulator history, messages, admissions or pending jobs.",
         );
-      await sql`UPDATE loan.whatsapp_cloud_settings SET revision=revision+1,enabled=true,enabled_at=clock_timestamp(),campaign_ids=${input.campaignIds}::text[],updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
+      // Extending a live connection must not invalidate messages already queued
+      // for its existing campaigns. A true reactivation starts a new receive fence.
+      await sql`UPDATE loan.whatsapp_cloud_settings SET revision=revision+1,enabled=true,enabled_at=CASE WHEN enabled THEN enabled_at ELSE clock_timestamp() END,campaign_ids=${input.campaignIds}::text[],updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
         tenantDatabase(scope),
       );
       await advanceWorkspaceRevision(scope, actor);

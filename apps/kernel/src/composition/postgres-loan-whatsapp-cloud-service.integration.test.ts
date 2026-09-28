@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { sql } from "kysely";
 import {
@@ -28,6 +28,14 @@ import {
 } from "@durbash/shared";
 import { loadTestConfig } from "../testing/test-environment.js";
 import { PostgresLoanWhatsappCloudService } from "./postgres-loan-whatsapp-cloud-service.js";
+import { PostgresLoanWhatsappService } from "./postgres-loan-whatsapp-service.js";
+import { PostgresLoanCloudInbox } from "./postgres-loan-cloud-inbox.js";
+import { LoanWhatsappIncomingHandler } from "../loan-whatsapp/incoming-handler.js";
+import {
+  assertCloudAdmissionEnabled,
+  campaignMessagingAccount,
+  cloudRoutingFailure,
+} from "../loan-whatsapp-cloud/routing.js";
 import type { LoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
 import type { LoanWhatsappCloudProbeResult } from "../loan-whatsapp-cloud/contracts.js";
 const database = loadTestConfig();
@@ -432,6 +440,157 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
         revision: 3,
       }),
     ).toBe(false);
+  });
+  it("admits queued campaign messages after extending a live connection but fences them after reactivation", async () => {
+    const campaign = await createCampaign();
+    await createCampaign("campaign-b");
+    const runtime = await ready();
+    await service.activate(owner, { revision: 1, campaignIds: [campaign.id] });
+    // Distinct provider seconds make this independent of clock/scheduler timing.
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const occurredAt = new Date(Date.now() - 30_000).toISOString();
+    await admin.query(
+      "UPDATE loan.whatsapp_cloud_settings SET enabled_at=$2 WHERE workspace_id=$1",
+      [tenant, started],
+    );
+    await admin.query(
+      'UPDATE loan.contacts SET payload=payload || \'{"consent":"Opted in"}\'::jsonb WHERE workspace_id=$1 AND id=$2',
+      [tenant, campaign.contactId],
+    );
+    await admin.query(
+      "UPDATE loan.agents SET payload=payload || '{\"active\":true}'::jsonb WHERE workspace_id=$1",
+      [tenant],
+    );
+    await admin.query(
+      "INSERT INTO loan.applications(workspace_id,id,position,payload) VALUES($1,'lead-a',0,$2)",
+      [
+        tenant,
+        JSON.stringify({
+          id: "lead-a",
+          contactId: campaign.contactId,
+          product: "Home loan",
+          stage: "New lead",
+          amount: 1000000,
+        }),
+      ],
+    );
+    await admin.query(
+      "UPDATE loan.campaigns SET payload=payload || $3::jsonb WHERE workspace_id=$1 AND id=$2",
+      [
+        tenant,
+        campaign.id,
+        JSON.stringify({
+          status: "Active",
+          leads: [{ contactId: campaign.contactId, applicationId: "lead-a" }],
+        }),
+      ],
+    );
+    const whatsapp = new PostgresLoanWhatsappService(
+      uow,
+      async (scope, message, campaignId) => {
+        assertCloudAdmissionEnabled(
+          await service.resolveForRuntime(automation),
+          message.occurredAt,
+        );
+        if (
+          !campaignId ||
+          (await campaignMessagingAccount(scope, campaignId)) !==
+            message.accountId
+        )
+          throw cloudRoutingFailure("WHATSAPP_CONNECTION_MISMATCH");
+      },
+    );
+    await whatsapp.activate(automation, {
+      activationId: randomUUID(),
+      contactId: campaign.contactId,
+      campaignId: campaign.id,
+      leadId: "lead-a",
+      expectedBindingVersion: "0",
+    });
+    const consume = vi.fn().mockResolvedValue({ disposition: "READY" });
+    const handler = new LoanWhatsappIncomingHandler(
+      whatsapp,
+      { build: consume },
+      async () => automation,
+    );
+    const inbox = new PostgresLoanCloudInbox(uow);
+    const fields = {
+      accountId: runtime.accountId,
+      providerMessageId: "wamid.before-extension",
+      sender: "919900000000",
+      text: "Please continue my application",
+      occurredAt,
+    };
+    const first = {
+      ...fields,
+      payloadHash: createHash("sha256")
+        .update(JSON.stringify(fields))
+        .digest("hex"),
+    };
+    await inbox.enqueue(automation, [first]);
+    const extended = await service.activate(owner, {
+      revision: 2,
+      campaignIds: [campaign.id, "campaign-b"],
+    });
+    expect(Date.parse(extended.enabledAt!)).toBe(Date.parse(started));
+    await inbox.tick(automation, handler);
+    expect(consume).toHaveBeenCalledOnce();
+    expect(
+      (
+        await admin.query(
+          "SELECT state FROM loan.whatsapp_cloud_inbox WHERE workspace_id=$1 AND provider_message_id=$2",
+          [tenant, first.providerMessageId],
+        )
+      ).rows,
+    ).toEqual([{ state: "DONE" }]);
+    expect(
+      (
+        await admin.query(
+          "SELECT status,campaign_id FROM loan.whatsapp_admissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows,
+    ).toEqual([{ status: "COMPLETED", campaign_id: campaign.id }]);
+
+    const nextFields = {
+      ...fields,
+      providerMessageId: "wamid.before-reactivation",
+    };
+    const second = {
+      ...nextFields,
+      payloadHash: createHash("sha256")
+        .update(JSON.stringify(nextFields))
+        .digest("hex"),
+    };
+    await inbox.enqueue(automation, [second]);
+    await service.deactivate(owner, { revision: 3 });
+    const reactivated = await service.activate(owner, {
+      revision: 4,
+      campaignIds: [campaign.id, "campaign-b"],
+    });
+    expect(Date.parse(reactivated.enabledAt!)).toBeGreaterThan(
+      Date.parse(occurredAt),
+    );
+    await inbox.tick(automation, handler);
+    expect(consume).toHaveBeenCalledOnce();
+    expect(
+      (
+        await admin.query(
+          "SELECT state,last_error_code FROM loan.whatsapp_cloud_inbox WHERE workspace_id=$1 AND provider_message_id=$2",
+          [tenant, second.providerMessageId],
+        )
+      ).rows,
+    ).toEqual([
+      { state: "IGNORED", last_error_code: "WHATSAPP_CLOUD_DISABLED" },
+    ]);
+    expect(
+      (
+        await admin.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM loan.whatsapp_admissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows[0]!.count,
+    ).toBe(1);
   });
   it("rejects simulator messages on shared contacts and pending campaign jobs", async () => {
     const dirty = await createCampaign("old-campaign");

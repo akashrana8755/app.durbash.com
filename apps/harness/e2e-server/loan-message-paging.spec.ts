@@ -416,7 +416,9 @@ test("appends internal notes through the message endpoint and keeps loaded histo
   await page
     .getByRole("combobox", { name: "Lead stage", exact: true })
     .selectOption("Under review");
-  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(
+    page.getByLabel("Workspace storage").getByText("Saved", { exact: true }),
+  ).toBeVisible();
   expect(state.metadataWrites).toHaveLength(1);
   expect(state.metadataWrites[0]!.messages).toEqual([]);
   expect(

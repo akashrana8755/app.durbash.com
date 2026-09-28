@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
+import { Agent, request as httpRequest } from "node:http";
 import { TypeBoxValidatorCompiler } from "@fastify/type-provider-typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -12,6 +13,7 @@ import {
 import { installErrorHandler } from "../http/error-handler.js";
 import { registerLoanWhatsappCloudRoutes } from "./routes.js";
 import type { LoanWhatsappCloudService } from "./contracts.js";
+import { CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS } from "./timeouts.js";
 const actor: ActorContext = {
   requestId: requestId("00000000-0000-7000-8000-000000000011"),
   traceId: traceId("00000000-0000-7000-8000-000000000012"),
@@ -54,7 +56,7 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
       revision: 1,
     });
     templates.mockResolvedValue({ templates: [] });
-    app = Fastify();
+    app = Fastify({ connectionTimeout: 50, keepAliveTimeout: 5000 });
     app.setValidatorCompiler(TypeBoxValidatorCompiler);
     app.decorateRequest("actor", null);
     app.decorateRequest("durbashRequestId", actor.requestId);
@@ -187,5 +189,84 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
     expect(save).not.toHaveBeenCalled();
     expect(sendTest).not.toHaveBeenCalled();
     expect(activate).not.toHaveBeenCalled();
+  });
+
+  it("keeps an authenticated slow test send open and restores the ordinary timeout on the same socket", async () => {
+    const observed: { route: string; timeout: number | undefined }[] = [];
+    const completedTimeouts: (number | undefined)[] = [];
+    app.addHook("preHandler", async (request) => {
+      observed.push({
+        route: request.routeOptions.url!,
+        timeout: request.raw.socket.timeout,
+      });
+    });
+    app.addHook("onSend", async (request, _reply, payload) => {
+      completedTimeouts.push(request.raw.socket.timeout);
+      return payload;
+    });
+    sendTest.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { success: true };
+    });
+    get.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { revision: 0 };
+    });
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const sockets: unknown[] = [];
+    const request = (path: string, payload?: object) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const body = payload ? JSON.stringify(payload) : undefined;
+        const outgoing = httpRequest(
+          `${origin}/api/v1/loan-whatsapp-cloud${path}`,
+          {
+            agent,
+            method: payload ? "POST" : "GET",
+            headers: {
+              authorization: "owner",
+              ...(body
+                ? {
+                    "content-type": "application/json",
+                    "content-length": Buffer.byteLength(body),
+                  }
+                : {}),
+            },
+          },
+          (response) => {
+            let text = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk: string) => {
+              text += chunk;
+            });
+            response.on("end", () =>
+              resolve({ status: response.statusCode!, body: text }),
+            );
+          },
+        );
+        outgoing.on("socket", (socket) => sockets.push(socket));
+        outgoing.on("error", reject);
+        outgoing.end(body);
+      });
+    try {
+      expect(
+        await request("/test-message", {
+          revision: 1,
+          recipient: "919999999999",
+          templateName: "hello_world",
+          language: "en_US",
+        }),
+      ).toEqual({ status: 200, body: '{"success":true}' });
+      expect(sendTest).toHaveBeenCalledOnce();
+      await expect(request("")).rejects.toMatchObject({ code: "ECONNRESET" });
+      expect(sockets[1]).toBe(sockets[0]);
+      expect(observed).toEqual([
+        { route: "/api/v1/loan-whatsapp-cloud/test-message", timeout: 50 },
+        { route: "/api/v1/loan-whatsapp-cloud", timeout: 50 },
+      ]);
+      expect(completedTimeouts[0]).toBe(CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS);
+    } finally {
+      agent.destroy();
+    }
   });
 });

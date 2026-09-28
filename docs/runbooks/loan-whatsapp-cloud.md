@@ -80,7 +80,9 @@ paths with access logging disabled; these changes do not deploy automatically.
   preserve the provider message ID; admissions and send intents deduplicate.
   Events received while disabled remain ignored. Events predating the current
   activation cannot restart automation after reactivation (provider timestamps
-  have second precision).
+  have second precision). Adding campaigns to an already enabled connection
+  preserves its activation time, so queued replies to existing campaigns remain
+  eligible for processing.
 - Free-text/document replies require a recent inbound message on the same Cloud
   account within the customer-service window. Campaign and follow-up templates
   are sent as actual templates after checking Meta's current approved definition.
@@ -95,6 +97,12 @@ paths with access logging disabled; these changes do not deploy automatically.
 - Known local pre-send refusals cancel/suppress the send; uncertain network or
   commit outcomes remain UNKNOWN and require the existing reconciliation flow.
   They are never automatically retried as a new send.
+- Owner validation, template listing/import and test-message routes allow a
+  45-second socket timeout after authentication. Each provider operation has one
+  30-second total budget across pagination and sending, with at most 10 seconds
+  per request. The explicit test action validates its static template and sends
+  once within that budget; an uncertain send is not retried automatically.
+  Other production routes retain the normal short connection timeout.
 
 ## Verification performed
 
@@ -103,6 +111,9 @@ webhooks, host/account isolation, and messaging windows. Isolated PostgreSQL tes
 exercise Owner/RLS controls, revision races, assignment guards, template import,
 durable queue recovery, duplicate events, receipt ordering and immutable message
 history. Existing Whap admission, response, outbound and follow-up suites pass.
+Regression coverage exercises queued replies across live campaign additions and
+true reactivation, aggregate provider timeouts, and a real keep-alive socket that
+allows a slow authenticated test send then restores the ordinary route timeout.
 The Owner settings page was checked in the local browser at desktop and mobile
 widths. A real Meta round trip still requires credentials and public webhook setup.
 

@@ -14,6 +14,14 @@ export interface LaunchLoanCampaign {
   campaignId: string;
   templateId?: string;
 }
+export interface LoanCampaignLaunchResult {
+  commandId: string;
+  campaignId: string;
+  status: "QUEUED" | "PROCESSING" | "COMPLETE" | "PARTIAL";
+  total: number;
+  completed: number;
+  results: LoanOutboundResult[];
+}
 export interface SendAdvisorMessage {
   commandId: string;
   contactId: string;
@@ -63,11 +71,15 @@ export interface LoanOutboundHttpService {
   launch(
     actor: ActorContext,
     input: LaunchLoanCampaign,
-  ): Promise<{
-    campaignId: string;
-    status: "COMPLETE" | "PARTIAL";
-    results: LoanOutboundResult[];
-  }>;
+  ): Promise<LoanCampaignLaunchResult>;
+  getLaunch(
+    actor: ActorContext,
+    commandId: string,
+  ): Promise<LoanCampaignLaunchResult>;
+  latestLaunch(
+    actor: ActorContext,
+    campaignId: string,
+  ): Promise<{ launch: LoanCampaignLaunchResult | null }>;
   sendAdvisor(
     actor: ActorContext,
     input: SendAdvisorMessage,

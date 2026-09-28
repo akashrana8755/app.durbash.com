@@ -21,7 +21,11 @@ import { PostgresLoanWorkspaceService } from "../composition/postgres-loan-works
 import { PostgresLoanWhatsappService } from "../composition/postgres-loan-whatsapp-service.js";
 import { PostgresLoanOutboundService } from "../composition/postgres-loan-outbound-service.js";
 import { PostgresLoanContextService } from "../composition/postgres-loan-context-service.js";
-import { loanFollowUpConfigHash, type SendLoanFollowUp } from "./contracts.js";
+import {
+  loanFollowUpConfigHash,
+  type LaunchLoanCampaign,
+  type SendLoanFollowUp,
+} from "./contracts.js";
 import type { LibraryFile } from "../loan-library/contracts.js";
 import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
 import { cloudRoutingFailure } from "../loan-whatsapp-cloud/routing.js";
@@ -32,6 +36,7 @@ const admin = new pg.Client({
 });
 const principal = principalId(randomUUID());
 const workspaces: string[] = [];
+const extraPrincipals: string[] = [];
 let db: PostgresConnection;
 let uow: PostgresTenantUnitOfWork;
 let workspace: PostgresLoanWorkspaceService;
@@ -78,9 +83,10 @@ afterAll(async () => {
       "DELETE FROM platform.workspaces WHERE workspace_id=ANY($1::uuid[])",
       [workspaces],
     );
-  await admin.query("DELETE FROM iam.principals WHERE principal_id=$1", [
-    principal,
-  ]);
+  await admin.query(
+    "DELETE FROM iam.principals WHERE principal_id=ANY($1::uuid[])",
+    [[principal, ...extraPrincipals]],
+  );
   await admin.end();
 });
 function runtime(
@@ -142,6 +148,15 @@ function documentRuntime(
       libraryDocumentId: document.id,
     },
   };
+}
+async function launchAndProcess(
+  service: PostgresLoanOutboundService,
+  actor: ActorContext,
+  input: LaunchLoanCampaign,
+) {
+  await service.launch(actor, input);
+  await service.tickLaunches(actor, { limit: 10 });
+  return service.getLaunch(actor, input.commandId);
 }
 async function incoming(actor: ActorContext, text = "Hello", quote?: string) {
   const id = randomUUID();
@@ -208,7 +223,7 @@ describe("operational local Whap sending", () => {
     const actor = await fixture();
     const { service, sender } = runtime();
     const input = { commandId: randomUUID(), campaignId: "campaign-a" };
-    const first = await service.launch(actor, input);
+    const first = await launchAndProcess(service, actor, input);
     expect(first.status).toBe("COMPLETE");
     expect(first.results[0]?.status).toBe("SENT");
     expect(sender.sendText).toHaveBeenCalledTimes(1);
@@ -228,10 +243,351 @@ describe("operational local Whap sending", () => {
       binding_version: "2",
     });
   });
+  it("uses one saved stage timestamp for legacy leads even when the clock advances", async () => {
+    const actor = await fixture();
+    await admin.query(
+      "UPDATE loan.applications SET payload=payload-'stageEnteredAt' WHERE workspace_id=$1 AND id='lead-a'",
+      [actor.workspaceId],
+    );
+    let ticks = 0;
+    const advancingClock = {
+      now: () => new Date(now.valueOf() + ticks++ * 10),
+    };
+    const sender = {
+      sendText: vi.fn(async () => ({ providerMessageId: "wamid.advancing" })),
+    };
+    const service = new PostgresLoanOutboundService(
+      uow,
+      whatsapp,
+      sender,
+      "whap-account",
+      advancingClock,
+    );
+    const result = await launchAndProcess(service, actor, {
+      commandId: randomUUID(),
+      campaignId: "campaign-a",
+    });
+    expect(result).toMatchObject({ status: "COMPLETE", completed: 1 });
+    expect(sender.sendText).toHaveBeenCalledOnce();
+  });
+  it("queues without sending, resumes in a new worker one target at a time, and discovers persisted progress", async () => {
+    const actor = await fixture(true);
+    const first = runtime();
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    expect(await first.service.latestLaunch(actor, "campaign-a")).toEqual({
+      launch: null,
+    });
+    const queued = await first.service.launch(actor, input);
+    expect(queued).toMatchObject({
+      status: "QUEUED",
+      total: 2,
+      completed: 0,
+      results: [],
+    });
+    expect(first.sender.sendText).not.toHaveBeenCalled();
+    expect(await first.service.launch(actor, input)).toEqual(queued);
+    const restarted = runtime();
+    expect(await restarted.service.latestLaunch(actor, "campaign-a")).toEqual({
+      launch: queued,
+    });
+    expect(await restarted.service.tickLaunches(actor)).toEqual({
+      processed: 1,
+    });
+    expect(
+      await restarted.service.getLaunch(actor, input.commandId),
+    ).toMatchObject({ status: "PROCESSING", total: 2, completed: 1 });
+    expect(restarted.sender.sendText).toHaveBeenCalledTimes(1);
+    await restarted.service.tickLaunches(actor);
+    expect(
+      await restarted.service.getLaunch(actor, input.commandId),
+    ).toMatchObject({ status: "COMPLETE", total: 2, completed: 2 });
+    expect(restarted.sender.sendText).toHaveBeenCalledTimes(2);
+    expect(await runtime().service.tickLaunches(actor)).toEqual({
+      processed: 0,
+    });
+    const other = await fixture();
+    await expect(
+      restarted.service.getLaunch(other, input.commandId),
+    ).rejects.toMatchObject({ code: "LOAN_OUTBOUND_LAUNCH_NOT_FOUND" });
+    await expect(
+      restarted.service.latestLaunch(
+        {
+          ...actor,
+          membershipRole: "OPERATOR",
+          grantedPermissions: ["loan:read", "loan:write", "staff:advisor"],
+        },
+        "campaign-a",
+      ),
+    ).rejects.toMatchObject({ code: "LOAN_STAFF_FORBIDDEN" });
+  });
+  it("excludes another worker during delivery and recovers an expired acknowledgement without rebinding or resending", async () => {
+    const actor = await fixture();
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = runtime(async () => {
+      entered();
+      await blocked;
+      return { providerMessageId: "wamid.leased" };
+    });
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    await first.service.launch(actor, input);
+    const running = first.service.tickLaunches(actor);
+    await started;
+    const restarted = runtime();
+    try {
+      expect(await restarted.service.tickLaunches(actor)).toEqual({
+        processed: 0,
+      });
+    } finally {
+      release();
+    }
+    await running;
+    await activate(actor, "campaign-b", "1");
+    // Simulate process loss after the committed provider result and before job acknowledgement.
+    await admin.query(
+      "UPDATE loan.outbound_launch_jobs SET state='PROCESSING',results='[]',lease_token=$2,lease_until=clock_timestamp()-interval '1 second' WHERE workspace_id=$1",
+      [actor.workspaceId, randomUUID()],
+    );
+    await restarted.service.tickLaunches(actor);
+    expect(
+      await restarted.service.getLaunch(actor, input.commandId),
+    ).toMatchObject({ status: "COMPLETE", completed: 1 });
+    expect(first.sender.sendText).toHaveBeenCalledTimes(1);
+    expect(restarted.sender.sendText).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query(
+          "SELECT campaign_id,binding_version::text FROM loan.whatsapp_bindings WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
+      ).rows[0],
+    ).toMatchObject({ campaign_id: "campaign-b", binding_version: "2" });
+  });
+  it.each(["pause", "stage", "consent"] as const)(
+    "cancels queued outreach after a %s change",
+    async (change) => {
+      const actor = await fixture();
+      const { service, sender } = runtime();
+      const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+      await service.launch(actor, input);
+      if (change === "pause")
+        await admin.query(
+          "UPDATE loan.campaigns SET payload=jsonb_set(payload,'{status}','\"Paused\"') WHERE workspace_id=$1 AND id='campaign-a'",
+          [actor.workspaceId],
+        );
+      if (change === "stage")
+        await admin.query(
+          "UPDATE loan.applications SET payload=jsonb_set(payload,'{stage}','\"Interested\"') WHERE workspace_id=$1 AND id='lead-a'",
+          [actor.workspaceId],
+        );
+      if (change === "consent")
+        await admin.query(
+          "UPDATE loan.contacts SET payload=jsonb_set(payload,'{consent}','\"Opted out\"') WHERE workspace_id=$1",
+          [actor.workspaceId],
+        );
+      await service.tickLaunches(actor);
+      expect(await service.getLaunch(actor, input.commandId)).toMatchObject({
+        status: "PARTIAL",
+        completed: 1,
+        results: [{ status: "CANCELLED" }],
+      });
+      expect(sender.sendText).not.toHaveBeenCalled();
+      expect(
+        (
+          await admin.query(
+            "SELECT contact_id FROM loan.whatsapp_bindings WHERE workspace_id=$1",
+            [actor.workspaceId],
+          )
+        ).rows,
+      ).toEqual([]);
+    },
+  );
+  it("fences revocation between requester resolution and activation before changing any binding", async () => {
+    const actor = await fixture();
+    const { service, sender } = runtime();
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    await service.launch(actor, input);
+    const original = whatsapp.activate.bind(whatsapp);
+    const intercepted = vi
+      .spyOn(whatsapp, "activate")
+      .mockImplementationOnce(async (requester, activation, fence) => {
+        await admin.query(
+          "UPDATE iam.workspace_memberships SET permissions_version=permissions_version+1 WHERE workspace_id=$1 AND principal_id=$2",
+          [actor.workspaceId, actor.principalId],
+        );
+        return original(requester, activation, fence);
+      });
+    try {
+      await service.tickLaunches(actor);
+    } finally {
+      intercepted.mockRestore();
+    }
+    expect(
+      await service.getLaunch(
+        { ...actor, permissionsVersion: 2 },
+        input.commandId,
+      ),
+    ).toMatchObject({
+      status: "PARTIAL",
+      completed: 1,
+      results: [{ status: "CANCELLED", reason: "LOAN_OUTBOUND_ACTOR_CHANGED" }],
+    });
+    expect(
+      (
+        await admin.query(
+          "SELECT contact_id FROM loan.whatsapp_bindings WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(sender.sendText).not.toHaveBeenCalled();
+  });
+  it("serializes competing command IDs so an unfinished campaign gets only one job", async () => {
+    const actor = await fixture();
+    const { service, sender } = runtime();
+    const requests = await Promise.allSettled(
+      [randomUUID(), randomUUID()].map((commandId) =>
+        service.launch(actor, { commandId, campaignId: "campaign-a" }),
+      ),
+    );
+    expect(
+      requests.filter((request) => request.status === "fulfilled"),
+    ).toHaveLength(1);
+    expect(
+      requests.find((request) => request.status === "rejected"),
+    ).toMatchObject({
+      reason: { code: "LOAN_OUTBOUND_LAUNCH_ALREADY_ACTIVE" },
+    });
+    expect(
+      (
+        await admin.query(
+          "SELECT command_id FROM loan.outbound_launch_jobs WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
+      ).rows,
+    ).toHaveLength(1);
+    expect(sender.sendText).not.toHaveBeenCalled();
+  });
+  it("backs off a busy response before creating an intent and sends the same target once after it clears", async () => {
+    const actor = await fixture();
+    await activate(actor);
+    const accepted = await incoming(actor);
+    const turnId = randomUUID();
+    await admin.query(
+      "INSERT INTO loan.response_turns(workspace_id,turn_id,admission_id,contact_id) VALUES($1,$2,$3,'customer')",
+      [actor.workspaceId, turnId, accepted.identity!.admissionId],
+    );
+    await admin.query(
+      "INSERT INTO loan.response_contact_locks(workspace_id,contact_id,turn_id,processing_token,lease_until) VALUES($1,'customer',$2,$3,clock_timestamp()+interval '1 minute')",
+      [actor.workspaceId, turnId, randomUUID()],
+    );
+    const { service, sender } = runtime();
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    await service.launch(actor, input);
+    await service.tickLaunches(actor);
+    expect(await service.getLaunch(actor, input.commandId)).toMatchObject({
+      status: "QUEUED",
+      completed: 0,
+      results: [],
+    });
+    expect(
+      (
+        await admin.query(
+          "SELECT command_id FROM loan.outbound_commands WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(await service.tickLaunches(actor)).toEqual({ processed: 0 });
+    expect(sender.sendText).not.toHaveBeenCalled();
+    await admin.query(
+      "UPDATE loan.response_contact_locks SET turn_id=NULL,processing_token=NULL,lease_until=NULL WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    await admin.query(
+      "UPDATE loan.outbound_launch_jobs SET available_at=clock_timestamp() WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    await service.tickLaunches(actor);
+    expect(await service.getLaunch(actor, input.commandId)).toMatchObject({
+      status: "COMPLETE",
+      completed: 1,
+    });
+    expect(sender.sendText).toHaveBeenCalledOnce();
+  });
+  it("cancels revoked requester work under a separate automation actor", async () => {
+    const actor = await fixture();
+    const id = principalId(randomUUID());
+    extraPrincipals.push(id);
+    await admin.query(
+      "INSERT INTO iam.principals(principal_id,principal_type,identity_provider,external_subject,display_name) VALUES($1::uuid,'SERVICE','outbound-worker',$1::text,'Launch worker')",
+      [id],
+    );
+    await admin.query(
+      "INSERT INTO iam.workspace_memberships(workspace_id,principal_id,role,permissions) VALUES($1,$2,'SERVICE',ARRAY['loan:read','loan:write'])",
+      [actor.workspaceId, id],
+    );
+    const worker: ActorContext = {
+      ...actor,
+      principalId: id,
+      principalType: "SERVICE",
+      membershipRole: "SERVICE",
+    };
+    const { service, sender } = runtime();
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    await service.launch(actor, input);
+    await admin.query(
+      "UPDATE iam.workspace_memberships SET status='SUSPENDED',permissions_version=permissions_version+1 WHERE workspace_id=$1 AND principal_id=$2",
+      [actor.workspaceId, actor.principalId],
+    );
+    await service.tickLaunches(worker);
+    expect(await service.getLaunch(worker, input.commandId)).toMatchObject({
+      status: "PARTIAL",
+      completed: 1,
+      results: [
+        {
+          status: "CANCELLED",
+          reason: "LOAN_OUTBOUND_LAUNCH_REQUESTER_CHANGED",
+        },
+      ],
+    });
+    expect(sender.sendText).not.toHaveBeenCalled();
+  });
+  it("never queues historical snapshots during upgrade or replays them on POST", async () => {
+    const actor = await fixture();
+    const { service, sender } = runtime();
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    await service.launch(actor, input);
+    await admin.query(
+      "DELETE FROM loan.outbound_launch_jobs WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(await service.tickLaunches(actor)).toEqual({ processed: 0 });
+    expect(await service.launch(actor, input)).toMatchObject({
+      status: "PARTIAL",
+      completed: 1,
+      results: [{ status: "CANCELLED", reason: "LEGACY_LAUNCH_NOT_QUEUED" }],
+    });
+    expect(sender.sendText).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query(
+          "SELECT command_id FROM loan.outbound_launch_jobs WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
   it("attributes launch messages and quotes to their original campaign for context", async () => {
     const actor = await fixture();
     const { service } = runtime();
-    const sent = await service.launch(actor, {
+    const sent = await launchAndProcess(service, actor, {
       commandId: randomUUID(),
       campaignId: "campaign-a",
     });
@@ -284,10 +640,13 @@ describe("operational local Whap sending", () => {
       throw new Error("Ambiguous timeout");
     });
     const launch = { commandId: randomUUID(), campaignId: "campaign-a" };
-    const first = await service.launch(actor, launch);
+    const first = await launchAndProcess(service, actor, launch);
     const command = first.results[0]!;
     expect(command.status).toBe("UNKNOWN");
     await service.launch(actor, launch);
+    expect(await runtime().service.tickLaunches(actor)).toEqual({
+      processed: 0,
+    });
     expect(sender.sendText).toHaveBeenCalledTimes(1);
     expect(
       (
@@ -612,7 +971,7 @@ describe("cloud outbound routing and delivery fences", () => {
     const actor = await fixture();
     const { service, sender } = cloudRuntime();
     const input = { commandId: randomUUID(), campaignId: "campaign-a" };
-    const sent = await service.launch(actor, input);
+    const sent = await launchAndProcess(service, actor, input);
     expect(sent.results[0]).toMatchObject({ status: "SENT" });
     expect(sender.sendText).not.toHaveBeenCalled();
     expect(sender.sendTemplate).toHaveBeenCalledExactlyOnceWith({
@@ -691,7 +1050,7 @@ describe("cloud outbound routing and delivery fences", () => {
       throw cloudRoutingFailure("WHATSAPP_TEMPLATE_DEFINITION_MISMATCH");
     });
     const input = { commandId: randomUUID(), campaignId: "campaign-a" };
-    const sent = await service.launch(actor, input);
+    const sent = await launchAndProcess(service, actor, input);
     expect(sent.results[0]).toMatchObject({
       status: "CANCELLED",
       reason: "WHATSAPP_TEMPLATE_DEFINITION_MISMATCH",
@@ -713,7 +1072,7 @@ describe("cloud outbound routing and delivery fences", () => {
       throw new Error("Connection lost after request");
     });
     const input = { commandId: randomUUID(), campaignId: "campaign-a" };
-    const sent = await service.launch(actor, input);
+    const sent = await launchAndProcess(service, actor, input);
     expect(sent.results[0]).toMatchObject({
       status: "UNKNOWN",
       reason: "DELIVERY_UNKNOWN",
@@ -731,7 +1090,7 @@ describe("cloud outbound routing and delivery fences", () => {
   });
 });
 
-async function fixture(): Promise<ActorContext> {
+async function fixture(secondRecipient = false): Promise<ActorContext> {
   const id = workspaceId(randomUUID());
   workspaces.push(id);
   await admin.query(
@@ -885,6 +1244,24 @@ async function fixture(): Promise<ActorContext> {
       createdAt: now.toISOString(),
     })),
   };
+  if (secondRecipient) {
+    data.contacts.push({
+      ...data.contacts[0]!,
+      id: "customer-2",
+      phone: "+91 99999 99998",
+    });
+    data.applications.push({
+      ...data.applications[0]!,
+      id: "lead-2",
+      contactId: "customer-2",
+    });
+    data.campaigns[0]!.leads.push({
+      contactId: "customer-2",
+      applicationId: "lead-2",
+      delivery: "Pending",
+      replied: false,
+    });
+  }
   await workspace.save(actor, { expectedRevision: 0, data });
   return actor;
 }

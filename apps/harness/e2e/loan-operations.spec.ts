@@ -25,9 +25,9 @@ async function addCustomer(page: Page) {
   await page
     .getByRole("button", { name: "Save customer", exact: true })
     .click();
-  await expect(page.getByRole("status")).toContainText(
-    `${customerName} was added`,
-  );
+  await expect(
+    page.getByRole("status").filter({ hasText: `${customerName} was added` }),
+  ).toBeVisible();
 }
 
 async function addLead(page: Page, campaignId: string, amount: string) {
@@ -40,7 +40,9 @@ async function addLead(page: Page, campaignId: string, amount: string) {
     .selectOption(campaignId);
   await page.getByLabel("Requested amount (₹)", { exact: true }).fill(amount);
   await page.getByRole("button", { name: "Create lead", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("New lead added");
+  await expect(
+    page.getByRole("status").filter({ hasText: "New lead added" }),
+  ).toBeVisible();
 }
 
 test("all loan workspace navigation pages render without runtime errors", async ({

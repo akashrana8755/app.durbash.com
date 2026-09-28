@@ -6,6 +6,7 @@ import type {
   preHandlerHookHandler,
 } from "fastify";
 import { requireActor } from "../http/request-context.js";
+import { CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS } from "../loan-whatsapp-cloud/timeouts.js";
 import type {
   LaunchLoanCampaign,
   LoanOutboundHttpService,
@@ -59,8 +60,51 @@ export function registerLoanOutboundRoutes(
         ),
       },
     },
-    (request) =>
-      dependencies.service.launch(requireActor(request), request.body),
+    async (request, reply) => {
+      const launch = await dependencies.service.launch(
+        requireActor(request),
+        request.body,
+      );
+      reply.header("cache-control", "no-store");
+      return reply
+        .code(
+          launch.status === "QUEUED" || launch.status === "PROCESSING"
+            ? 202
+            : 200,
+        )
+        .send(launch);
+    },
+  );
+  app.get<{ Querystring: { campaignId: string } }>(
+    "/api/v1/loan-workspace/outbound/launches",
+    {
+      preHandler: read,
+      schema: { querystring: Type.Object({ campaignId: id }, closed) },
+    },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      return dependencies.service.latestLaunch(
+        requireActor(request),
+        request.query.campaignId,
+      );
+    },
+  );
+  app.get<{ Params: { commandId: string } }>(
+    "/api/v1/loan-workspace/outbound/launches/:commandId",
+    {
+      preHandler: read,
+      schema: {
+        querystring: empty,
+        params: Type.Object({ commandId: UuidSchema }, closed),
+      },
+    },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      return dependencies.service.getLaunch(
+        requireActor(request),
+        request.params.commandId,
+      );
+    },
   );
   app.post<{ Body: SendAdvisorMessage }>(
     "/api/v1/loan-workspace/outbound/advisor",
@@ -82,8 +126,13 @@ export function registerLoanOutboundRoutes(
         ),
       },
     },
-    (request) =>
-      dependencies.service.sendAdvisor(requireActor(request), request.body),
+    (request) => {
+      request.raw.socket.setTimeout(CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS);
+      return dependencies.service.sendAdvisor(
+        requireActor(request),
+        request.body,
+      );
+    },
   );
   app.get<{ Params: { commandId: string } }>(
     "/api/v1/loan-workspace/outbound/:commandId",

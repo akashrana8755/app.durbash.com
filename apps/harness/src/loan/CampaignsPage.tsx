@@ -22,7 +22,9 @@ import { Avatar, Badge, EmptyState, Icon, PageHeader } from "./ui";
 import { importCampaignAudience, type AudienceImport } from "./campaigns-utils";
 import { createLead, initialCampaignStage } from "./campaign-leads";
 import { useWorkspaceActions } from "./WorkspaceActions";
-import { outboundRequest, type CampaignLaunchResult } from "./outbound-api";
+import { campaignLaunchSummary } from "./outbound-api";
+import { useCampaignLaunch } from "./useCampaignLaunch";
+import { useStaff } from "./Staff";
 import { templateStatusLabel } from "./template-status";
 import { loanPageHref, useLoanLocation } from "./navigation";
 import {
@@ -96,8 +98,6 @@ export function CampaignsPage({
   const [wizard, setWizard] = useState(false);
   const [notice, setNotice] = useState("");
   const workspace = useWorkspaceActions();
-  const [launching, setLaunching] = useState(false);
-  const pendingLaunches = useRef(new Map<string, string>());
   const [leadSearch, setLeadSearch] = useState("");
   const [stage, setStage] = useState("All stages");
   const [owner, setOwner] = useState("All owners");
@@ -105,6 +105,13 @@ export function CampaignsPage({
   const selected = data.campaigns.find(
     (campaign) => campaign.id === selectedId,
   );
+  const staff = useStaff();
+  const launch = useCampaignLaunch(
+    workspace,
+    selected,
+    staff?.session.user.principalId ?? "",
+  );
+  const launching = launch.busy && launch.enabled;
   const openCampaign = (id: string) => {
     window.location.hash = loanPageHref("Campaigns", { campaign: id });
     setLeadSearch("");
@@ -142,52 +149,6 @@ export function CampaignsPage({
         : `“${campaign.name}” is ${next.toLowerCase()} in this workspace. No message was sent.`,
     );
   };
-  async function launchCampaign(campaign: Campaign) {
-    if (
-      !workspace?.ready ||
-      !workspace.capabilities?.campaignLaunch ||
-      launching
-    )
-      return;
-    const commandId = pendingLaunches.current.get(campaign.id) ?? makeId();
-    pendingLaunches.current.set(campaign.id, commandId);
-    setLaunching(true);
-    setNotice("");
-    try {
-      const result = await outboundRequest<CampaignLaunchResult>(
-        workspace.token,
-        "/launch",
-        {
-          commandId,
-          campaignId: campaign.id,
-          templateId: campaign.templateId,
-        },
-      );
-      if (!Array.isArray(result.results) || result.campaignId !== campaign.id)
-        throw new Error(
-          "The server returned an invalid campaign launch response. Check the same launch again.",
-        );
-      const sent = result.results.filter(
-        (item) => item.status === "SENT",
-      ).length;
-      const uncertain = result.results.some((item) =>
-        ["UNKNOWN", "SENDING"].includes(item.status),
-      );
-      if (!uncertain) pendingLaunches.current.delete(campaign.id);
-      await workspace.refreshMetadata();
-      setNotice(
-        `${sent} of ${result.results.length} opening messages sent through the campaign’s messaging connection. ${uncertain ? "Some deliveries need confirmation. Check this launch again; uncertain messages require owner reconciliation and will not be resent." : result.status === "PARTIAL" ? "Some contacts were skipped; check their consent, active lead and campaign setup." : "The campaign is active and ready for replies."}`,
-      );
-    } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? error.message
-          : "The campaign launch has not been confirmed. Check this same launch again.",
-      );
-    } finally {
-      setLaunching(false);
-    }
-  }
 
   let content: ReactNode;
   if (selected) {
@@ -243,25 +204,31 @@ export function CampaignsPage({
               </Badge>
               {(selected.status === "Draft" ||
                 selected.status === "Scheduled" ||
-                pendingLaunches.current.has(selected.id)) && (
+                launch.commandId !== null ||
+                launch.launch !== null) && (
                 <button
                   className="ln-button ln-button-primary"
                   disabled={
                     launching ||
-                    !workspace?.ready ||
-                    !workspace.capabilities?.campaignLaunch
+                    !launch.enabled ||
+                    !launch.discovered ||
+                    launch.denied
                   }
                   title={
-                    workspace?.capabilities?.campaignLaunch
-                      ? "Activate eligible leads and send the opening template through the campaign’s connection"
-                      : "Connect a workspace with outbound delivery to start this campaign"
+                    launch.commandId || launch.launch
+                      ? "Check the saved launch without submitting another request"
+                      : workspace?.capabilities?.campaignLaunch
+                        ? "Queue eligible leads for the opening template through the campaign’s connection"
+                        : "Connect a workspace with outbound delivery to start this campaign"
                   }
-                  onClick={() => void launchCampaign(selected)}
+                  onClick={launch.start}
                 >
                   <Icon name="play" size={15} />{" "}
                   {launching
-                    ? "Starting…"
-                    : pendingLaunches.current.has(selected.id)
+                    ? launch.discovered
+                      ? "Checking launch…"
+                      : "Checking previous launch…"
+                    : launch.commandId !== null || launch.launch !== null
                       ? "Check launch"
                       : "Start campaign"}
                 </button>
@@ -286,6 +253,51 @@ export function CampaignsPage({
             </div>
           }
         />
+        {launch.enabled &&
+          (launch.launch || launch.error || launch.commandId) && (
+            <div
+              className="ln-campaign-notice"
+              role={launch.error ? "alert" : "status"}
+              aria-label="Campaign launch status"
+            >
+              <div>
+                {launch.error ? (
+                  <p>{launch.error}</p>
+                ) : launch.launch ? (
+                  <p>{campaignLaunchSummary(launch.launch)}</p>
+                ) : (
+                  <p>
+                    Submitting the campaign launch. No delivery has been
+                    confirmed yet.
+                  </p>
+                )}
+                {launch.error && launch.commandId && (
+                  <p>
+                    Request {launch.commandId} is retained. Checking its status
+                    will not resend messages.
+                  </p>
+                )}
+              </div>
+              {launch.retryAvailable && !launch.denied && (
+                <button
+                  className="ln-button-secondary"
+                  disabled={launch.busy}
+                  onClick={launch.retry}
+                >
+                  Retry same launch request
+                </button>
+              )}
+              {!launch.denied && (launch.error || launch.launch) && (
+                <button
+                  className="ln-button-secondary"
+                  disabled={launch.busy}
+                  onClick={launch.check}
+                >
+                  Refresh launch status
+                </button>
+              )}
+            </div>
+          )}
         <div className="ln-campaign-metrics">
           <Metric
             label="Audience"

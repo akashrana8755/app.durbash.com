@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
 import { applicationFailure, type TenantScope } from "@durbash/shared";
+import type { LoanWhatsappCloudRuntime } from "./contracts.js";
 
 export function cloudRoutingFailure(code: string) {
   return Object.assign(
@@ -12,6 +13,21 @@ export function cloudRoutingFailure(code: string) {
     }),
     { providerAttempted: false as const },
   );
+}
+
+/** Provider timestamps have second precision; only a disabled-to-enabled transition advances this fence. */
+export function assertCloudAdmissionEnabled(
+  connection:
+    Pick<LoanWhatsappCloudRuntime, "enabled" | "enabledAt"> | undefined,
+  occurredAt: string,
+): void {
+  if (
+    !connection?.enabled ||
+    !connection.enabledAt ||
+    Date.parse(occurredAt) <
+      Math.floor(Date.parse(connection.enabledAt) / 1000) * 1000
+  )
+    throw cloudRoutingFailure("WHATSAPP_CLOUD_DISABLED");
 }
 /** Called under the workspace transaction fence. Assignments survive disabling. */
 export async function campaignMessagingAccount(

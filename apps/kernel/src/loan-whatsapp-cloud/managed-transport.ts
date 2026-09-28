@@ -87,52 +87,55 @@ export function createManagedWhatsappTransport(input: {
     async sendTemplate(message) {
       await recipient(message.accountId, message.recipient, false);
       const cloud = adapter(await connection(message.accountId));
-      const templates = await cloud.listApprovedTemplates();
-      const languages: Record<string, string[]> = {
-        English: ["en", "en_US", "en_GB"],
-        Hindi: ["hi"],
-        Marathi: ["mr"],
-        Tamil: ["ta"],
-        Telugu: ["te"],
-        Kannada: ["kn"],
-        Bengali: ["bn"],
-        Gujarati: ["gu"],
-        Malayalam: ["ml"],
-        Punjabi: ["pa"],
-      };
-      const candidates = templates.filter(
-        (t) =>
-          t.name === message.template.name &&
-          (t.language === message.template.language ||
-            languages[message.template.language]?.includes(t.language)),
-      );
-      if (candidates.length !== 1)
-        throw cloudRoutingFailure("WHATSAPP_APPROVED_TEMPLATE_REQUIRED");
-      const template = candidates[0]!;
-      const body = template.components.find((c) => c["type"] === "BODY");
-      // Only body text templates are supported by the app editor. Never omit provider-required components.
-      if (
-        !body ||
-        body["text"] !== message.template.body ||
-        template.components.some((c) => c["type"] !== "BODY")
-      )
-        throw cloudRoutingFailure("WHATSAPP_TEMPLATE_DEFINITION_MISMATCH");
-      const names = [
-        ...new Set(
-          [...message.template.body.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)].map(
-            (m) => m[1]!,
-          ),
-        ),
-      ];
-      if (names.some((name) => name !== "name" && name !== "loan_type"))
-        throw cloudRoutingFailure("WHATSAPP_TEMPLATE_VARIABLE_UNSUPPORTED");
-      return cloud.sendTemplate({
+      return cloud.sendResolvedTemplate({
         recipient: message.recipient,
-        template: { name: template.name, language: template.language },
-        parameters: names.map((name) => ({
-          text: message.variables[name as "name" | "loan_type"],
-          parameterName: name,
-        })),
+        resolve: (templates) => {
+          const languages: Record<string, string[]> = {
+            English: ["en", "en_US", "en_GB"],
+            Hindi: ["hi"],
+            Marathi: ["mr"],
+            Tamil: ["ta"],
+            Telugu: ["te"],
+            Kannada: ["kn"],
+            Bengali: ["bn"],
+            Gujarati: ["gu"],
+            Malayalam: ["ml"],
+            Punjabi: ["pa"],
+          };
+          const candidates = templates.filter(
+            (t) =>
+              t.name === message.template.name &&
+              (t.language === message.template.language ||
+                languages[message.template.language]?.includes(t.language)),
+          );
+          if (candidates.length !== 1)
+            throw cloudRoutingFailure("WHATSAPP_APPROVED_TEMPLATE_REQUIRED");
+          const template = candidates[0]!;
+          const body = template.components.find((c) => c["type"] === "BODY");
+          // Only body text templates are supported by the app editor. Never omit provider-required components.
+          if (
+            !body ||
+            body["text"] !== message.template.body ||
+            template.components.some((c) => c["type"] !== "BODY")
+          )
+            throw cloudRoutingFailure("WHATSAPP_TEMPLATE_DEFINITION_MISMATCH");
+          const names = [
+            ...new Set(
+              [
+                ...message.template.body.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g),
+              ].map((m) => m[1]!),
+            ),
+          ];
+          if (names.some((name) => name !== "name" && name !== "loan_type"))
+            throw cloudRoutingFailure("WHATSAPP_TEMPLATE_VARIABLE_UNSUPPORTED");
+          return {
+            template: { name: template.name, language: template.language },
+            parameters: names.map((name) => ({
+              text: message.variables[name as "name" | "loan_type"],
+              parameterName: name,
+            })),
+          };
+        },
       });
     },
     async download(message) {

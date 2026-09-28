@@ -11,6 +11,7 @@ import { tenantDatabase } from "@durbash/infra/postgres";
 import type { LoanWorkspaceData } from "@durbash/contracts";
 import {
   applicationFailure,
+  principalId,
   type ActorContext,
   type Clock,
   type TenantScope,
@@ -24,6 +25,7 @@ import type { LoanResponseSender } from "../loan-response/contracts.js";
 import {
   loanFollowUpConfigHash,
   type LaunchLoanCampaign,
+  type LoanCampaignLaunchResult,
   type LoanOutboundResult,
   type ReconcileLoanOutbound,
   type SendAdvisorMessage,
@@ -41,6 +43,21 @@ type Target = {
   contactId: string;
   leadId: string;
   expectedBindingVersion: string;
+  stage?: string;
+  stageEnteredAt?: string;
+};
+type LaunchRow = {
+  command_id: string;
+  campaign_id: string;
+  template_id: string;
+  targets: Target[];
+  principal_id: string;
+};
+type LaunchJobRow = LaunchRow & {
+  state: LoanCampaignLaunchResult["status"];
+  results: LoanOutboundResult[];
+  requested_permissions_version: string;
+  lease_token: string;
 };
 type Command = {
   commandId: string;
@@ -60,6 +77,13 @@ type Command = {
     sha256: string;
   };
   followUp?: SendLoanFollowUp;
+  launch?: {
+    commandId: string;
+    principalId: string;
+    permissionsVersion: string;
+    stage?: string;
+    stageEnteredAt?: string;
+  };
 };
 type Row = {
   command_id: string;
@@ -118,27 +142,20 @@ export class PostgresLoanOutboundService {
   async launch(
     actor: ActorContext,
     input: LaunchLoanCampaign,
-  ): Promise<{
-    campaignId: string;
-    status: "COMPLETE" | "PARTIAL";
-    results: LoanOutboundResult[];
-  }> {
+  ): Promise<LoanCampaignLaunchResult> {
     if (isStaffAdvisor(actor)) throw staffForbidden();
     uuid(input.commandId);
     identifier(input.campaignId);
-    const launch = await this.unitOfWork.withActor(actor, async (scope) => {
+    return this.unitOfWork.withActor(actor, async (scope) => {
       const db = tenantDatabase(scope);
       await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
         db,
       );
       await assertActor(scope, actor);
-      const saved = await sql<{
-        campaign_id: string;
-        template_id: string;
-        targets: Target[];
-      }>`SELECT * FROM loan.outbound_launches WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid`.execute(
-        db,
-      );
+      const saved =
+        await sql<LaunchRow>`SELECT * FROM loan.outbound_launches WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid`.execute(
+          db,
+        );
       if (saved.rows[0]) {
         if (
           saved.rows[0].campaign_id !== input.campaignId ||
@@ -146,8 +163,15 @@ export class PostgresLoanOutboundService {
             saved.rows[0].template_id !== input.templateId)
         )
           throw failure("COMMAND_CONFLICT");
-        return saved.rows[0];
+        return readLaunchResult(scope, saved.rows[0]);
       }
+      const unfinished = await sql<{
+        command_id: string;
+      }>`SELECT l.command_id FROM loan.outbound_launches l JOIN loan.outbound_launch_jobs j USING(workspace_id,command_id)
+        WHERE l.workspace_id=${scope.workspaceId}::uuid AND l.campaign_id=${input.campaignId} AND j.state IN ('QUEUED','PROCESSING') LIMIT 1`.execute(
+        db,
+      );
+      if (unfinished.rows.length) throw failure("LAUNCH_ALREADY_ACTIVE");
       const rows = await sql<{
         payload: Campaign;
         agent: LoanWorkspaceData["agents"][number];
@@ -198,14 +222,18 @@ export class PostgresLoanOutboundService {
           throw failure("LEAD_NOT_READY");
         crmPhone(target.contact.phone);
         renderTemplate(template, target.contact, campaign);
+        const stageEnteredAt =
+          target.lead.stageEnteredAt ?? this.clock.now().toISOString();
         if (!target.lead.stageEnteredAt)
-          await sql`UPDATE loan.applications SET payload=jsonb_set(payload,'{stageEnteredAt}',${JSON.stringify(this.clock.now().toISOString())}::jsonb) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${member.applicationId}`.execute(
+          await sql`UPDATE loan.applications SET payload=jsonb_set(payload,'{stageEnteredAt}',${JSON.stringify(stageEnteredAt)}::jsonb) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${member.applicationId}`.execute(
             db,
           );
         targets.push({
           contactId: member.contactId,
           leadId: member.applicationId,
           expectedBindingVersion: target.version,
+          stage: target.lead.stage,
+          stageEnteredAt,
         });
       }
       await sql`UPDATE loan.campaigns SET payload=jsonb_set(payload,'{status}','"Active"'::jsonb) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${campaign.id}`.execute(
@@ -215,24 +243,148 @@ export class PostgresLoanOutboundService {
       await sql`INSERT INTO loan.outbound_launches(workspace_id,command_id,campaign_id,template_id,targets,principal_id) VALUES(${scope.workspaceId}::uuid,${input.commandId}::uuid,${campaign.id},${templateId},${JSON.stringify(targets)}::jsonb,${actor.principalId}::uuid)`.execute(
         db,
       );
-      return { campaign_id: campaign.id, template_id: templateId, targets };
+      await sql`INSERT INTO loan.outbound_launch_jobs(workspace_id,command_id,requested_permissions_version) VALUES(${scope.workspaceId}::uuid,${input.commandId}::uuid,${actor.permissionsVersion})`.execute(
+        db,
+      );
+      return {
+        commandId: input.commandId,
+        campaignId: campaign.id,
+        status: "QUEUED",
+        total: targets.length,
+        completed: 0,
+        results: [],
+      };
     });
-    const results: LoanOutboundResult[] = [];
-    for (const target of launch.targets) {
-      const commandId = derivedId(input.commandId, `send:${target.contactId}`);
+  }
+
+  async getLaunch(
+    actor: ActorContext,
+    commandId: string,
+  ): Promise<LoanCampaignLaunchResult> {
+    if (isStaffAdvisor(actor)) throw staffForbidden();
+    uuid(commandId);
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await assertActor(scope, actor, ["loan:read"]);
+      const launch = (
+        await sql<LaunchRow>`SELECT * FROM loan.outbound_launches WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${commandId}::uuid`.execute(
+          tenantDatabase(scope),
+        )
+      ).rows[0];
+      if (!launch) throw failure("LAUNCH_NOT_FOUND", false, "NOT_FOUND");
+      return readLaunchResult(scope, launch);
+    });
+  }
+
+  async latestLaunch(
+    actor: ActorContext,
+    campaignId: string,
+  ): Promise<{ launch: LoanCampaignLaunchResult | null }> {
+    if (isStaffAdvisor(actor)) throw staffForbidden();
+    identifier(campaignId);
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await assertActor(scope, actor, ["loan:read"]);
+      const launch = (
+        await sql<LaunchRow>`SELECT * FROM loan.outbound_launches WHERE workspace_id=${scope.workspaceId}::uuid AND campaign_id=${campaignId} ORDER BY created_at DESC,command_id DESC LIMIT 1`.execute(
+          tenantDatabase(scope),
+        )
+      ).rows[0];
+      return { launch: launch ? await readLaunchResult(scope, launch) : null };
+    });
+  }
+
+  /** One lease covers one original target. Every send reuses its committed command ID. */
+  async tickLaunches(
+    actor: ActorContext,
+    options: { limit?: number } = {},
+  ): Promise<{ processed: number }> {
+    const limit = options.limit ?? 1;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10)
+      throw new Error("Invalid launch batch size");
+    let processed = 0;
+    for (let index = 0; index < limit; index++) {
+      const lease = randomUUID();
+      const launch = await this.unitOfWork.withActor(actor, async (scope) => {
+        await assertActor(scope, actor);
+        return (
+          await sql<LaunchJobRow>`WITH candidate AS (
+          SELECT j.workspace_id,j.command_id FROM loan.outbound_launch_jobs j JOIN loan.outbound_launches l USING(workspace_id,command_id)
+          WHERE j.workspace_id=${scope.workspaceId}::uuid AND ((j.state='QUEUED' AND j.available_at<=clock_timestamp()) OR (j.state='PROCESSING' AND j.lease_until<=clock_timestamp()))
+          ORDER BY j.available_at,l.created_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED
+        ), claimed AS (
+          UPDATE loan.outbound_launch_jobs j SET state='PROCESSING',lease_token=${lease}::uuid,lease_until=clock_timestamp()+interval '5 minutes',attempts=attempts+1,updated_at=clock_timestamp()
+          FROM candidate c WHERE j.workspace_id=c.workspace_id AND j.command_id=c.command_id RETURNING j.*
+        ) SELECT l.*,j.state,j.results,j.requested_permissions_version::text,j.lease_token FROM claimed j JOIN loan.outbound_launches l USING(workspace_id,command_id)`.execute(
+            tenantDatabase(scope),
+          )
+        ).rows[0];
+      });
+      if (!launch) break;
+      const target = launch.targets[launch.results.length];
+      if (!target) throw new Error("Invalid persisted launch progress");
+      const commandId = derivedId(
+        launch.command_id,
+        `send:${target.contactId}`,
+      );
+      const origin = {
+        commandId: launch.command_id,
+        principalId: launch.principal_id,
+        permissionsVersion: launch.requested_permissions_version,
+        ...(target.stage ? { stage: target.stage } : {}),
+        ...(target.stageEnteredAt
+          ? { stageEnteredAt: target.stageEnteredAt }
+          : {}),
+      };
+      let outcome: LoanOutboundResult | undefined;
+      let errorCode: string | null = null;
       try {
-        const binding = await this.whatsapp.activate(actor, {
-          activationId: derivedId(
-            input.commandId,
-            `activate:${target.contactId}`,
-          ),
-          contactId: target.contactId,
-          campaignId: launch.campaign_id,
-          leadId: target.leadId,
-          expectedBindingVersion: target.expectedBindingVersion,
-        });
-        results.push(
-          await this.send(actor, {
+        // A crash after provider completion but before job acknowledgement must
+        // recover the original intent before touching a possibly newer binding.
+        const previous = await this.unitOfWork.withActor(
+          actor,
+          async (scope) => {
+            await assertActor(scope, actor);
+            const row = await read(scope, commandId, true);
+            return row ? result(await expire(scope, row)) : undefined;
+          },
+        );
+        if (previous) outcome = previous;
+        else {
+          const requester = await this.unitOfWork.withActor(actor, (scope) =>
+            launchRequester(scope, actor, origin),
+          );
+          // Sending uses the original requester so assert_current_actor locks
+          // that membership and its saved version through the provider call.
+          const binding = await this.whatsapp.activate(
+            requester,
+            {
+              activationId: derivedId(
+                launch.command_id,
+                `activate:${target.contactId}`,
+              ),
+              contactId: target.contactId,
+              campaignId: launch.campaign_id,
+              leadId: target.leadId,
+              expectedBindingVersion: target.expectedBindingVersion,
+            },
+            async (scope) => {
+              await assertActor(scope, requester);
+              const { rows } = await sql<{
+                payload: LoanWorkspaceData["applications"][number];
+              }>`SELECT payload FROM loan.applications WHERE workspace_id=${scope.workspaceId}::uuid AND id=${target.leadId} AND contact_id=${target.contactId}`.execute(
+                tenantDatabase(scope),
+              );
+              const lead = rows[0]?.payload;
+              if (
+                !lead ||
+                (origin.stage !== undefined && lead.stage !== origin.stage) ||
+                (origin.stageEnteredAt !== undefined &&
+                  Date.parse(lead.stageEnteredAt ?? "") !==
+                    Date.parse(origin.stageEnteredAt))
+              )
+                throw failure("STAGE_CHANGED");
+            },
+          );
+          outcome = await this.send(requester, {
             commandId,
             kind: "LAUNCH",
             contactId: target.contactId,
@@ -240,28 +392,57 @@ export class PostgresLoanOutboundService {
             campaignId: launch.campaign_id,
             bindingVersion: binding.bindingVersion,
             templateId: launch.template_id,
-          }),
-        );
+            launch: origin,
+          });
+        }
       } catch (error) {
         const code =
           typeof error === "object" && error !== null && "code" in error
             ? String(error.code)
             : "LOAN_OUTBOUND_LAUNCH_FAILED";
-        results.push({
-          commandId,
-          contactId: target.contactId,
-          status: "CANCELLED",
-          reason: code,
-        });
+        errorCode = /^[A-Z0-9_]{1,100}$/.test(code)
+          ? code
+          : "LOAN_OUTBOUND_LAUNCH_FAILED";
+        // Business gates cancel this target. Unexpected infrastructure failures
+        // leave the same target queued; no new send intent is generated.
+        const retryable =
+          typeof error === "object" &&
+          error !== null &&
+          "retryable" in error &&
+          error.retryable === true;
+        if (
+          !retryable &&
+          /^(?:LOAN_OUTBOUND_|LOAN_WHATSAPP_|LOAN_STAFF_|WHATSAPP_)/.test(
+            errorCode,
+          ) &&
+          errorCode !== "LOAN_OUTBOUND_LAUNCH_FAILED"
+        )
+          outcome = {
+            commandId,
+            contactId: target.contactId,
+            status: "CANCELLED",
+            reason: errorCode,
+          };
       }
+      await this.unitOfWork.withActor(actor, async (scope) => {
+        const terminal = outcome !== undefined && outcome.status !== "SENDING";
+        const results =
+          outcome && outcome.status !== "SENDING"
+            ? [...launch.results, outcome]
+            : launch.results;
+        const state =
+          results.length === launch.targets.length
+            ? results.every((item) => item.status === "SENT")
+              ? "COMPLETE"
+              : "PARTIAL"
+            : "QUEUED";
+        await sql`UPDATE loan.outbound_launch_jobs SET state=${state},results=${JSON.stringify(results)}::jsonb,lease_token=NULL,lease_until=NULL,available_at=clock_timestamp()+${terminal ? 0 : 30}*interval '1 second',last_error_code=${errorCode},updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${launch.command_id}::uuid AND lease_token=${lease}::uuid`.execute(
+          tenantDatabase(scope),
+        );
+      });
+      processed++;
     }
-    return {
-      campaignId: launch.campaign_id,
-      status: results.every((r) => r.status === "SENT")
-        ? "COMPLETE"
-        : "PARTIAL",
-      results,
-    };
+    return { processed };
   }
 
   async sendAdvisor(
@@ -614,6 +795,21 @@ async function guard(
     throw failure("LEAD_CLOSED");
   if (row.lead.product !== row.campaign.product)
     throw failure("PRODUCT_MISMATCH");
+  if (input.launch) {
+    if (
+      actor.principalId !== input.launch.principalId ||
+      String(actor.permissionsVersion) !== input.launch.permissionsVersion
+    )
+      throw failure("LAUNCH_REQUESTER_CHANGED", false, "AUTHORIZATION");
+    if (
+      (input.launch.stage !== undefined &&
+        row.lead.stage !== input.launch.stage) ||
+      (input.launch.stageEnteredAt !== undefined &&
+        Date.parse(row.lead.stageEnteredAt ?? "") !==
+          Date.parse(input.launch.stageEnteredAt))
+    )
+      throw failure("STAGE_CHANGED");
+  }
   const members = row.campaign.leads.filter(
     (l) => l.contactId === input.contactId,
   );
@@ -741,6 +937,88 @@ async function read(
     )
   ).rows[0];
 }
+
+async function launchRequester(
+  scope: TenantScope,
+  worker: ActorContext,
+  origin: NonNullable<Command["launch"]>,
+): Promise<ActorContext> {
+  const { rows } = await sql<{
+    principal_type: ActorContext["principalType"];
+    role: ActorContext["membershipRole"];
+    permissions: string[];
+  }>`SELECT p.principal_type,m.role,m.permissions FROM iam.workspace_memberships m JOIN iam.principals p USING(principal_id)
+    WHERE m.workspace_id=${scope.workspaceId}::uuid AND m.principal_id=${origin.principalId}::uuid AND m.status='ACTIVE' AND p.status='ACTIVE'
+      AND m.permissions_version=${origin.permissionsVersion}::bigint AND m.permissions @> ARRAY['loan:read','loan:write']::text[]
+      AND (m.role='OWNER' OR NOT m.permissions @> ARRAY['staff:advisor']::text[])`.execute(
+    tenantDatabase(scope),
+  );
+  const current = rows[0];
+  if (!current)
+    throw failure("LAUNCH_REQUESTER_CHANGED", false, "AUTHORIZATION");
+  return {
+    ...worker,
+    principalId: principalId(origin.principalId),
+    principalType: current.principal_type,
+    membershipRole: current.role,
+    grantedPermissions: current.permissions,
+    permissionsVersion: Number(origin.permissionsVersion),
+  };
+}
+
+async function readLaunchResult(
+  scope: TenantScope,
+  launch: LaunchRow,
+): Promise<LoanCampaignLaunchResult> {
+  const db = tenantDatabase(scope);
+  const job = (
+    await sql<
+      Pick<LaunchJobRow, "state" | "results">
+    >`SELECT state,results FROM loan.outbound_launch_jobs WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${launch.command_id}::uuid`.execute(
+      db,
+    )
+  ).rows[0];
+  const commands = (
+    await sql<Row>`SELECT *,binding_version::text FROM loan.outbound_commands WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=ANY(${launch.targets.map((target) => derivedId(launch.command_id, `send:${target.contactId}`))}::uuid[])`.execute(
+      db,
+    )
+  ).rows;
+  const current = new Map(commands.map((row) => [row.command_id, result(row)]));
+  const results = job
+    ? job.results.map((item) => current.get(item.commandId) ?? item)
+    : launch.targets.map((target): LoanOutboundResult => {
+        const commandId = derivedId(
+          launch.command_id,
+          `send:${target.contactId}`,
+        );
+        const saved = current.get(commandId);
+        return saved && saved.status !== "SENDING"
+          ? saved
+          : {
+              commandId,
+              contactId: target.contactId,
+              status: saved ? "UNKNOWN" : "CANCELLED",
+              reason: saved
+                ? "LEGACY_DELIVERY_UNRESOLVED"
+                : "LEGACY_LAUNCH_NOT_QUEUED",
+            };
+      });
+  const complete = !job || job.state === "COMPLETE" || job.state === "PARTIAL";
+  return {
+    commandId: launch.command_id,
+    campaignId: launch.campaign_id,
+    status: complete
+      ? results.every((item) => item.status === "SENT")
+        ? "COMPLETE"
+        : "PARTIAL"
+      : job.state === "PROCESSING" || results.length > 0
+        ? "PROCESSING"
+        : "QUEUED",
+    total: launch.targets.length,
+    completed: results.length,
+    results,
+  };
+}
 async function expire(scope: TenantScope, row: Row): Promise<Row> {
   if (row.status === "SENDING")
     await sql`UPDATE loan.outbound_commands SET status='UNKNOWN',reason='INTERRUPTED_DELIVERY' WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${row.command_id}::uuid AND created_at<clock_timestamp()-interval '30 seconds'`.execute(
@@ -832,15 +1110,17 @@ function result(row: Row): LoanOutboundResult {
 async function assertActor(
   scope: TenantScope,
   actor: ActorContext,
+  requiredPermissions: readonly string[] = ["loan:read", "loan:write"],
 ): Promise<void> {
   if (
-    !actor.grantedPermissions.includes("loan:read") ||
-    !actor.grantedPermissions.includes("loan:write")
+    requiredPermissions.some(
+      (permission) => !actor.grantedPermissions.includes(permission),
+    )
   )
     throw failure("FORBIDDEN", false, "AUTHORIZATION");
   const rows = await sql<{
     allowed: boolean;
-  }>`SELECT loan.assert_current_actor(${actor.permissionsVersion},${actor.principalType},${[...new Set([...actor.grantedPermissions, "loan:read", "loan:write"])]}::text[]) AS allowed`.execute(
+  }>`SELECT loan.assert_current_actor(${actor.permissionsVersion},${actor.principalType},${[...new Set([...actor.grantedPermissions, ...requiredPermissions])]}::text[]) AS allowed`.execute(
     tenantDatabase(scope),
   );
   if (!rows.rows[0]?.allowed)
@@ -889,7 +1169,7 @@ function withinWindow(
 function failure(
   code: string,
   retryable = false,
-  category: "CONFLICT" | "AUTHORIZATION" = "CONFLICT",
+  category: "CONFLICT" | "AUTHORIZATION" | "NOT_FOUND" = "CONFLICT",
 ): Error {
   return applicationFailure({
     code: `LOAN_OUTBOUND_${code}`,

@@ -6,37 +6,37 @@ including applications other than Durbash Staff.
 
 ## Published settings
 
-| Setting | Value |
-| --- | --- |
-| Company logo | `https://durbash.com/durbash-logo-transparent.png` |
-| Primary / focus color | `#ff4b1f` |
-| Page background | `#f8f9fb` |
-| Widget background | `#ffffff` |
-| Widget border | `#ebe9e4` |
-| Heading, input, primary and secondary button label text | `#191918` |
-| Body text | `#51545c` |
-| Link and focused component text | `#c7350d` |
-| Logo position / height | Center / 60 px |
-| Button / input corner radius | 8 px |
-| Widget corner radius / border | 16 px / 1 px |
-| Widget shadow | Enabled |
+| Setting                                                 | Value                                              |
+| ------------------------------------------------------- | -------------------------------------------------- |
+| Company logo                                            | `https://durbash.com/durbash-logo-transparent.png` |
+| Primary / focus color                                   | `#ff4b1f`                                          |
+| Page background                                         | `#f8f9fb`                                          |
+| Widget background                                       | `#ffffff`                                          |
+| Widget border                                           | `#ebe9e4`                                          |
+| Heading, input, primary and secondary button label text | `#191918`                                          |
+| Body text                                               | `#51545c`                                          |
+| Link and focused component text                         | `#c7350d`                                          |
+| Logo position / height                                  | Center / 60 px                                     |
+| Button / input corner radius                            | 8 px                                               |
+| Widget corner radius / border                           | 16 px / 1 px                                       |
+| Widget shadow                                           | Enabled                                            |
 
 The public logo is a transparent 1348 × 372 PNG and matches
 `apps/harness/public/durbash-logo-transparent.png` byte for byte.
 
 English prompt text:
 
-| Prompt | Field | Value |
-| --- | --- | --- |
-| `login`, `login-id`, `login-password` | `pageTitle` | `Sign in \| Durbash` |
-| `login`, `login-id`, `login-password` | `logoAltText` | `Durbash` |
-| `login`, `login-id` | `title` | `Sign in to Durbash` |
-| `login`, `login-id` | `description` | `Use your invited staff account to access your loan agency workspace.` |
-| `login` | Button label | `Sign in` |
-| `login-id` | Button label | `Continue` |
-| `login-password` | `title` | `Welcome back` |
-| `login-password` | `description` | `Enter your password to continue to your Durbash workspace.` |
-| `login-password` | Button label | `Sign in` |
+| Prompt                                | Field         | Value                                                                  |
+| ------------------------------------- | ------------- | ---------------------------------------------------------------------- |
+| `login`, `login-id`, `login-password` | `pageTitle`   | `Sign in \| Durbash`                                                   |
+| `login`, `login-id`, `login-password` | `logoAltText` | `Durbash`                                                              |
+| `login`, `login-id`                   | `title`       | `Sign in to Durbash`                                                   |
+| `login`, `login-id`                   | `description` | `Use your invited staff account to access your loan agency workspace.` |
+| `login`                               | Button label  | `Sign in`                                                              |
+| `login-id`                            | Button label  | `Continue`                                                             |
+| `login-password`                      | `title`       | `Welcome back`                                                         |
+| `login-password`                      | `description` | `Enter your password to continue to your Durbash workspace.`           |
+| `login-password`                      | Button label  | `Sign in`                                                              |
 
 ## Verification
 

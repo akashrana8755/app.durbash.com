@@ -15,7 +15,8 @@ import type {
   KnowledgeCollection,
   KnowledgeDocumentMetadata,
 } from "@durbash/knowledge";
-import { LOAN_TOKEN_KEY } from "./WorkspaceConnection";
+import { useWorkspaceActions } from "./WorkspaceActions";
+import { useStaff } from "./Staff";
 import { Badge, EmptyState, Icon, PageHeader } from "./ui";
 import { loanProducts } from "./types";
 import {
@@ -34,13 +35,6 @@ import {
 } from "./knowledge-selection";
 
 type Tab = "Sources" | "Q&A" | "Test knowledge";
-function initialKnowledgeToken(): string {
-  try {
-    return sessionStorage.getItem(LOAN_TOKEN_KEY)?.trim() ?? "";
-  } catch {
-    return "";
-  }
-}
 
 const emptyMetadata: KnowledgeDocumentMetadata = {
   loanProduct: "All products",
@@ -648,14 +642,21 @@ export function KnowledgePage({
   mode?: "server" | "demo";
 }) {
   const location = useLoanLocation();
+  const workspace = useWorkspaceActions();
+  const staff = useStaff();
+  const token = mode === "demo" ? "" : (workspace?.token ?? "");
+  const sessionKey = staff
+    ? `${staff.session.user.principalId}:${staff.session.user.role}:${staff.session.expiresAt}`
+    : token;
   const target = knowledgeCollectionTarget(
     location.page === "Database" ? location.params : new URLSearchParams(),
   );
   return (
     <KnowledgeCollectionPage
-      key={`${mode}:${target.kind === "collection" ? target.id : target.kind}`}
+      key={`${mode}:${sessionKey}:${target.kind === "collection" ? target.id : target.kind}`}
       onOpenLibrary={onOpenLibrary}
       mode={mode}
+      token={token}
       target={target}
     />
   );
@@ -664,15 +665,14 @@ export function KnowledgePage({
 function KnowledgeCollectionPage({
   onOpenLibrary,
   mode,
+  token,
   target,
 }: {
   onOpenLibrary: () => void;
   mode: "server" | "demo";
+  token: string;
   target: KnowledgeCollectionTarget;
 }) {
-  const [token] = useState(() =>
-    mode === "demo" ? "" : initialKnowledgeToken(),
-  );
   const retryCommand = useRef<{ fingerprint: string; key: string } | null>(
     null,
   );

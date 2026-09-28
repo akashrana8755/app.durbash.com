@@ -1,7 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createSeedData } from "../src/loan/data";
 
-async function openDocuments(page: Page, assignmentStatus = 200) {
+async function openDocuments(
+  page: Page,
+  assignmentStatus = 200,
+  staff = false,
+) {
   const data = { ...createSeedData(), messages: [] };
   const lead = data.applications.find(
     (item) => item.contactId === "contact-1",
@@ -46,14 +50,66 @@ async function openDocuments(page: Page, assignmentStatus = 200) {
   ];
   const assignments: Record<string, unknown>[] = [];
   let workspaceWrites = 0;
+  if (staff) {
+    await page.addInitScript(() =>
+      sessionStorage.setItem(
+        "durbash.loan-access-token",
+        "stale-must-not-be-used",
+      ),
+    );
+    await page.context().addCookies([
+      {
+        name: "staff-fixture-session",
+        value: "authenticated-cookie",
+        url: "http://127.0.0.1:4174",
+        httpOnly: true,
+        sameSite: "Lax",
+      },
+    ]);
+    const user = {
+      principalId: "files-owner",
+      displayName: "Files Owner",
+      email: "owner@example.com",
+      role: "OWNER",
+      status: "ACTIVE",
+    };
+    await page.route("**/api/v1/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      expect(route.request().headers().authorization).toBeUndefined();
+      expect(route.request().headers().cookie).toContain(
+        "staff-fixture-session=authenticated-cookie",
+      );
+      const json =
+        path === "/api/v1/loan-auth/config"
+          ? { enabled: true }
+          : path === "/api/v1/loan-auth/session"
+            ? { user, expiresAt: "2027-01-01T00:00:00Z" }
+            : path === "/api/v1/loan-staff/assignments"
+              ? { assignments: [] }
+              : path === "/api/v1/loan-team/members"
+                ? { members: [user] }
+                : null;
+      return route.fulfill({
+        status: json ? 200 : 404,
+        json: json ?? { error: { message: "Not configured" } },
+      });
+    });
+  }
   await page.route("**/api/v1/loan-workspace", async (route) => {
     if (route.request().method() !== "GET") workspaceWrites++;
     await route.fulfill({ json: { revision: 1, data, messageSummaries: [] } });
   });
   await page.route("**/api/v1/loan-documents/**", async (route) => {
     expect(route.request().headers()["authorization"]).toBe(
-      "Bearer files-session",
+      staff ? undefined : "Bearer files-session",
     );
+    if (staff) {
+      expect(route.request().headers().cookie).toContain(
+        "staff-fixture-session=authenticated-cookie",
+      );
+      if (route.request().method() !== "GET")
+        expect(route.request().headers()["x-durbash-csrf"]).toBe("1");
+    }
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/download")) {
       await route.fulfill({
@@ -85,12 +141,14 @@ async function openDocuments(page: Page, assignmentStatus = 200) {
     }
   });
   await page.goto("/#crm");
-  await page
-    .getByLabel("Workspace access token", { exact: true })
-    .fill("files-session");
-  await page
-    .getByRole("button", { name: "Connect workspace", exact: true })
-    .click();
+  if (!staff) {
+    await page
+      .getByLabel("Workspace access token", { exact: true })
+      .fill("files-session");
+    await page
+      .getByRole("button", { name: "Connect workspace", exact: true })
+      .click();
+  }
   await page.getByRole("tab", { name: /^Contacts/ }).click();
   await page.getByLabel("Search CRM").fill("Priya Shah");
   await page.getByRole("button", { name: "Priya Shah", exact: true }).click();
@@ -185,4 +243,53 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/v1/loan-auth/config", (route) =>
     route.fulfill({ json: { enabled: false } }),
   );
+});
+
+test("staff reads, downloads and assigns private files with its cookie session and clears them on expiration", async ({
+  page,
+}) => {
+  const state = await openDocuments(page, 200, true);
+  await expect(state.files).not.toContainText("other-loan.pdf");
+  expect(
+    await page.evaluate(() =>
+      sessionStorage.getItem("durbash.loan-access-token"),
+    ),
+  ).toBeNull();
+  const downloadEvent = page.waitForEvent("download");
+  await state.files
+    .getByRole("button", { name: "Download", exact: true })
+    .first()
+    .click();
+  expect((await downloadEvent).suggestedFilename()).toBe("salary.pdf");
+  await state.files
+    .getByRole("button", { name: "Attach to active lead", exact: true })
+    .click();
+  await state.files
+    .getByLabel("Reason for assignment")
+    .fill("Owner confirmed the active loan.");
+  await state.files.getByRole("button", { name: "Confirm attachment" }).click();
+  await expect(state.files.getByText("Received", { exact: true })).toHaveCount(
+    2,
+  );
+  expect(state.assignments).toEqual([
+    {
+      commandId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+      expectedBindingVersion: "7",
+      reason: "Owner confirmed the active loan.",
+    },
+  ]);
+  expect(state.workspaceWrites()).toBe(0);
+  await page.route("**/api/v1/loan-documents/contacts/contact-1", (route) =>
+    route.fulfill({
+      status: 401,
+      json: { error: { message: "Session expired" } },
+    }),
+  );
+  await state.files
+    .getByRole("button", { name: "Refresh files", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Sign in to Durbash", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("salary.pdf", { exact: true })).toHaveCount(0);
 });

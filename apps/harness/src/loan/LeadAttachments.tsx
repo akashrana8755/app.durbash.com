@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { LOAN_TOKEN_KEY } from "./WorkspaceConnection";
+import { useWorkspaceActions } from "./WorkspaceActions";
+import { useStaff } from "./Staff";
 import { useHistoryMode } from "./ConversationHistory";
 import { Badge, Icon } from "./ui";
 import { DocumentFactsReview } from "./DocumentFactsReview";
@@ -19,13 +20,6 @@ import {
 } from "./lead-attachments-api";
 import "./LeadAttachments.css";
 
-function accessToken(): string {
-  try {
-    return sessionStorage.getItem(LOAN_TOKEN_KEY)?.trim() ?? "";
-  } catch {
-    return "";
-  }
-}
 const receiptLabels: Record<Attachment["status"], string> = {
   READY: "Received",
   FAILED: "Download failed",
@@ -226,7 +220,12 @@ export function LeadAttachments({
   leadId?: string;
 }) {
   const mode = useHistoryMode();
-  const token = accessToken();
+  const workspace = useWorkspaceActions();
+  const staff = useStaff();
+  const token = workspace?.token ?? "";
+  const sessionKey = staff
+    ? `${staff.session.user.principalId}:${staff.session.user.role}:${staff.session.expiresAt}`
+    : token;
   if (mode !== "server")
     return (
       <section className="ln-panel cp-panel">
@@ -236,7 +235,7 @@ export function LeadAttachments({
     );
   return (
     <ConnectedLeadAttachments
-      key={`${contactId}:${leadId ?? ""}:${token}`}
+      key={`${contactId}:${leadId ?? ""}:${sessionKey}`}
       contactId={contactId}
       leadId={leadId}
       token={token}

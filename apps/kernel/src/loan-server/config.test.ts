@@ -74,6 +74,37 @@ describe("dedicated production loan server configuration", () => {
     );
   });
 
+  it("configures private files for staff before WhatsApp activation", () => {
+    const staff = loadLoanServerConfig(
+      {
+        ...valid,
+        LOAN_STAFF_ENABLED: "true",
+        LOAN_WHATSAPP_CLOUD_ENABLED: "false",
+        LOAN_DOCUMENT_STORAGE_DIR: "/data/loan-private",
+      },
+      now,
+    );
+    expect(staff.documentStorageDirectory).toBe("/data/loan-private");
+    expect(
+      loadLoanServerConfig(valid, now).documentStorageDirectory,
+    ).toBeUndefined();
+  });
+
+  it.each([
+    "",
+    "relative/files",
+    "/app/public/files",
+    "/app/static",
+    "/data/../public/files",
+  ])("rejects a nonprivate document storage path %j", (directory) => {
+    expect(() =>
+      loadLoanServerConfig(
+        { ...valid, LOAN_DOCUMENT_STORAGE_DIR: directory },
+        now,
+      ),
+    ).toThrow("Loan files require an absolute private storage directory");
+  });
+
   it("rejects ambiguous auth modes and a human identity reused for automation", () => {
     expect(() =>
       loadLoanServerConfig({ ...valid, LOAN_STAFF_ENABLED: "yes" }, now),

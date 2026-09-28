@@ -5,7 +5,6 @@ import { loadLoanAiProviderConfig } from "../loan-ai-provider/config.js";
 import { loadLoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
 import { loadLoanResponseModelConfig } from "../loan-response/model.js";
 import { loadLoanDocumentExtractionConfig } from "../loan-documents/extraction-config.js";
-import { isAbsolute } from "node:path";
 
 try {
   const config = loadLoanServerConfig();
@@ -15,17 +14,8 @@ try {
   const extraction = cloudRuntime
     ? loadLoanDocumentExtractionConfig()
     : undefined;
-  const directory = cloudRuntime
-    ? process.env["LOAN_DOCUMENT_STORAGE_DIR"]
-    : undefined;
-  if (
-    directory &&
-    (!isAbsolute(directory) ||
-      /(?:^|\/)(?:public|static)(?:\/|$)/u.test(directory))
-  )
-    throw new Error(
-      "Cloud files require an absolute private storage directory",
-    );
+  // Staff can manage Library files before customer messaging is activated.
+  const directory = config.documentStorageDirectory;
   if (
     cloudRuntime &&
     (!staff || !config.automationPrincipalId || !response || !directory)

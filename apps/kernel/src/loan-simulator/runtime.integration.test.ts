@@ -349,6 +349,15 @@ describe("hosted Whap isolated simulation", () => {
     const actor = await fixture();
     await ready(actor);
     const sender = simulator.transport(async () => actor);
+    const handout = await sender.sendDocument!({
+      accountId: "simulator:campaign-a",
+      recipient: "919999999999",
+      caption: "Sample checklist",
+      fileName: "checklist.txt",
+      mimeType: "text/plain",
+      bytes: Buffer.from("Sample home-loan checklist"),
+    });
+    expect(handout.providerMessageId).toMatch(/^simulator:/u);
     await expect(
       sender.sendText({
         accountId: "meta:123",

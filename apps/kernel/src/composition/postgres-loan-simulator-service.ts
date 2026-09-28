@@ -14,6 +14,7 @@ import type {
   LoanMediaProvider,
 } from "../loan-documents/contracts.js";
 import { validateLoanAttachmentBytes } from "../loan-documents/private-file-store.js";
+import { validateLibraryBytes } from "../loan-library/validation.js";
 import type { LoanResponseSender } from "../loan-response/contracts.js";
 import type { LoanWhatsappIncomingHandler } from "../loan-whatsapp/incoming-handler.js";
 import {
@@ -516,7 +517,14 @@ export class PostgresLoanSimulatorService implements LoanSimulatorHttpService {
         return { providerMessageId: `simulator:${randomUUID()}` };
       },
       sendDocument: async (input) => {
-        validateLoanAttachmentBytes(input.bytes, input.mimeType);
+        if (
+          input.mimeType !== "application/pdf" &&
+          input.mimeType !== "image/png" &&
+          input.mimeType !== "image/jpeg" &&
+          input.mimeType !== "text/plain"
+        )
+          throw failure("LOAN_SIMULATOR_ATTACHMENT_INVALID", "VALIDATION");
+        validateLibraryBytes(input.bytes, input.mimeType, input.fileName);
         await recipient(input.accountId, input.recipient);
         return { providerMessageId: `simulator:${randomUUID()}` };
       },

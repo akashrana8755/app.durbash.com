@@ -49,6 +49,9 @@ const metricKeys = [
   "receiptsOldestSeconds",
 ];
 export function monitorSettings(env) {
+  const backupMode = env.DURBASH_BACKUP_MODE ?? "application";
+  if (!["application", "provider_managed"].includes(backupMode))
+    throw new Error("Invalid backup mode");
   const integer = (key, fallback, maximum = Number.MAX_SAFE_INTEGER) => {
     if (env[key] === undefined || env[key] === "") return fallback;
     if (
@@ -61,13 +64,13 @@ export function monitorSettings(env) {
     return Number(env[key]);
   };
   return {
+    backupMode,
     minFreeBytes: integer("DURBASH_MONITOR_MIN_FREE_BYTES", 2 * 1024 ** 3),
     minFreePercent: integer("DURBASH_MONITOR_MIN_FREE_PERCENT", 10, 99),
-    maxBackupAgeHours: integer(
-      "DURBASH_MONITOR_MAX_BACKUP_AGE_HOURS",
-      36,
-      8760,
-    ),
+    maxBackupAgeHours:
+      backupMode === "application"
+        ? integer("DURBASH_MONITOR_MAX_BACKUP_AGE_HOURS", 36, 8760)
+        : undefined,
     maxQueueAgeSeconds: integer("DURBASH_MONITOR_MAX_QUEUE_AGE_SECONDS", 300),
     maxExtractionAgeSeconds: integer(
       "DURBASH_MONITOR_MAX_EXTRACTION_AGE_SECONDS",
@@ -78,7 +81,10 @@ export function monitorSettings(env) {
       24,
       8760,
     ),
-    backupDir: env.DURBASH_BACKUP_DIR || "/var/backups/durbash-loan",
+    backupDir:
+      backupMode === "application"
+        ? env.DURBASH_BACKUP_DIR || "/var/backups/durbash-loan"
+        : undefined,
     stateDir: env.DURBASH_MONITOR_STATE_DIR || "/var/lib/durbash-loan-monitor",
     alertHook: env.DURBASH_MONITOR_ALERT_HOOK || undefined,
   };
@@ -284,7 +290,8 @@ export function runMonitor(options, dependencies = {}) {
     env = (dependencies.readEnvironment ?? readEnvironment)(options.envFile);
     settings = monitorSettings(env);
     if (
-      ![settings.backupDir, settings.stateDir].every(isAbsolute) ||
+      !isAbsolute(settings.stateDir) ||
+      (settings.backupDir && !isAbsolute(settings.backupDir)) ||
       (settings.alertHook && !isAbsolute(settings.alertHook))
     )
       throw new Error();
@@ -297,7 +304,7 @@ export function runMonitor(options, dependencies = {}) {
         issues: [
           issue(
             "monitor_configuration",
-            "Monitoring needs a protected literal environment file and valid thresholds/absolute paths.",
+            "Monitoring needs a protected literal environment file, valid thresholds/absolute paths, and DURBASH_BACKUP_MODE set to application or provider_managed when specified.",
           ),
         ],
       },
@@ -323,7 +330,9 @@ export function runMonitor(options, dependencies = {}) {
   }
   for (const [name, path] of [
     ["stack", options.stackDir],
-    ["backup", settings.backupDir],
+    ...(settings.backupMode === "application"
+      ? [["backup", settings.backupDir]]
+      : []),
   ]) {
     try {
       const stats = (dependencies.statfs ?? statfsSync)(path);
@@ -349,44 +358,54 @@ export function runMonitor(options, dependencies = {}) {
       );
     }
   }
-  try {
-    const backup = (dependencies.completedBackup ?? completedBackup)(
-      settings.backupDir,
-      env.POSTGRES_DB,
-      now,
-    );
-    if (!backup)
-      issues.push(
-        issue(
-          "backup_missing",
-          "No complete encrypted database/files/config backup bundle was found.",
-        ),
-      );
-    else {
-      metrics.backupAgeHours = Math.round(backup.ageHours * 100) / 100;
-      if (backup.ageHours > settings.maxBackupAgeHours)
-        issues.push(
-          issue(
-            "backup_stale",
-            "The latest complete backup is older than the configured threshold.",
-          ),
-        );
-      if (!backup.offsiteConfirmed)
-        issues.push(
-          issue(
-            "backup_offsite",
-            "Latest backup has no valid off-server hook success confirmation.",
-            backup.offsiteConfigured ? "error" : "warning",
-          ),
-        );
-    }
-  } catch {
+  if (settings.backupMode === "provider_managed")
     issues.push(
       issue(
-        "backup_check",
-        "Completed backup metadata could not be inspected.",
+        "backup_provider_managed",
+        "Backups are externally managed by the hosting provider; schedule, coverage, retention and recovery remain unverified by this monitor.",
+        "warning",
       ),
     );
+  else {
+    try {
+      const backup = (dependencies.completedBackup ?? completedBackup)(
+        settings.backupDir,
+        env.POSTGRES_DB,
+        now,
+      );
+      if (!backup)
+        issues.push(
+          issue(
+            "backup_missing",
+            "No complete encrypted database/files/config backup bundle was found.",
+          ),
+        );
+      else {
+        metrics.backupAgeHours = Math.round(backup.ageHours * 100) / 100;
+        if (backup.ageHours > settings.maxBackupAgeHours)
+          issues.push(
+            issue(
+              "backup_stale",
+              "The latest complete backup is older than the configured threshold.",
+            ),
+          );
+        if (!backup.offsiteConfirmed)
+          issues.push(
+            issue(
+              "backup_offsite",
+              "Latest backup has no valid off-server hook success confirmation.",
+              backup.offsiteConfigured ? "error" : "warning",
+            ),
+          );
+      }
+    } catch {
+      issues.push(
+        issue(
+          "backup_check",
+          "Completed backup metadata could not be inspected.",
+        ),
+      );
+    }
   }
   try {
     Object.assign(
@@ -424,6 +443,7 @@ export function runMonitor(options, dependencies = {}) {
     report: {
       ok: !issues.some((entry) => entry.level === "error"),
       checkedAt: new Date(now).toISOString(),
+      backupMode: settings.backupMode,
       metrics,
       issues,
     },

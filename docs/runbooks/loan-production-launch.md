@@ -11,22 +11,32 @@ release; do not run production changes until the owner approves deployment.
 2. Pass the deployment offline preflight and `docker compose config --quiet`.
    Configure production staff identity, distinct service principals, stable
    provider encryption keys, and writable private storage with mode 0700.
-3. Create an encrypted database/private-file/configuration backup and verify a
-   restore into a separate database/directory. Preserve the recovery key outside
-   the VPS. Copy completed encrypted backups off-server and verify retrieval.
+3. Use the selected hosting-provider backup service with
+   `DURBASH_BACKUP_MODE=provider_managed`; the owner reports daily backups and has
+   declined an additional backup destination. Record coverage, retention and
+   isolated recovery evidence for the database, private files and matching
+   configuration/wrapping keys. The helpers always report this external service
+   as unverified; retain operator acceptance evidence separately. No local age
+   key or offsite hook is required by this mode. The existing application-managed
+   procedure remains available in `application` mode.
 4. Configure monitoring and an alert destination, then deliberately exercise a
    safe failing probe and confirm the alert reaches the operator. A local log or
    unconfigured hook does not satisfy delivery verification.
 5. After deployment approval, update API, web, ingress and outstanding migrations
    together. Run the current deployment preflight against the running stack.
-6. Complete production Auth0 and provider acceptance below. Run launch-mode
+6. Complete production Auth0 and provider acceptance below. Meta verification is
+   deferred and may follow application deployment; keep Cloud transport, live
+   Cloud sending and responses disabled while it is pending. Run launch-mode
    preflight (`--require-live`) before admitting real customer campaigns.
 
 ## Production configuration still needs operator input
 
-The application cannot provision a Meta account or production Auth0 tenant from
-placeholder values. Use the separate production Auth0 web application and exact
-`https://app.durbash.com/api/v1/loan-auth/callback`. Verify MFA, email verification,
+Auth0 integration already exists. Register production callback/logout/origin URLs
+for the chosen Auth0 application, including the exact
+`https://app.durbash.com/api/v1/loan-auth/callback`; these production URL additions
+remain pending approval. A separate production application is recommended for
+isolation, but a new tenant or account is not required for functionality.
+Verify MFA, email verification,
 recovery and invitation policy. Enter real Meta/OpenAI credentials in the Owner
 settings UI after staff sign-in is accepted. Secrets must not go into this file,
 Git, chat, screenshots or test evidence.
@@ -37,11 +47,16 @@ Use a fresh production key, test conversation and OCR access, and establish
 usage alerts. Revocation and billing settings require verification in the
 provider account; a code test cannot prove they were completed.
 
-No off-server backup or alert destination was available when this release was
-prepared. Configure those destinations before a real-customer launch. The backup
-and monitoring integrations must report missing setup instead of pretending
-that data was copied or an alert was delivered. Keep Meta live sending disabled
-until these launch gates and the real messaging rehearsal pass.
+The selected backup policy uses the hosting provider's existing daily backups,
+as reported by the owner; provider coverage and restoration have not yet been
+verified. No new backup destination is requested. The selected SMTP sender and
+alert recipient are both `alert@durbash.com`; protected hook installation and a
+production-host delivery test remain pending. A local SMTP authentication and
+single TEST delivery succeeded on 2026-09-28; the exact message was verified in
+the recipient inbox using read-only IMAP. Both protocols verified TLS certificates.
+This does not enable the production monitor. Keep Meta live sending
+disabled until the launch gates and real messaging rehearsal pass. Production
+deployment itself remains unapproved.
 
 ## Acceptance evidence
 
@@ -60,7 +75,7 @@ Use fictional records and consenting recipients under a new live-test campaign.
 | Handover      | Advisor-ready stage appears in Daily work; human takeover pauses automation; assigned advisor reply and explicit resumption work                                                            |
 | Reliability   | Duplicate webhooks deduplicate; queued messages survive adding another campaign; genuine deactivation/reactivation rejects stale events; uncertain sends are reconciled without blind retry |
 | Recovery      | Database + private files + matching encryption keys restored into separate targets; role/catalog audit and representative file decryption/access pass                                       |
-| Operations    | Disk/backup age/stalled queues/provider failures detected; alert delivery tested; encrypted backup retrieved from independent storage                                                       |
+| Operations    | Disk/stalled queues/provider failures detected; alert delivery to alert@durbash.com tested; hosting-provider backup coverage/retention and isolated restore verified                        |
 
 Approval to deploy does not itself approve a customer campaign launch. Start the
 initial pilot only after the recorded real-provider and recovery checks pass.

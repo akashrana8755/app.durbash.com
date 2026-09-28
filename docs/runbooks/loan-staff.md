@@ -2,7 +2,7 @@
 
 The loan application supports invite-only staff sign-in through a configured OpenID Connect provider. The provider handles passwords, email verification, recovery and MFA. Durbash owns workspace membership, lead assignments, sessions and authorization. Staff mode is opt-in and has no fallback to the legacy workspace access key.
 
-No production identity provider has been configured. The local home-loan workspace is connected to an Auth0 development application, and its first Owner sign-in has been verified. No OpenAI credential has been replaced or revoked by this implementation. Automated provider tests run separately from the existing home-loan test workspace.
+The local home-loan workspace is connected to Auth0, and its first Owner sign-in has been verified. A read-only dashboard check on 2026-09-28 confirmed the existing **Durbash Staff — Local** Regular Web Application. Its callback URL is `http://127.0.0.1:5173/api/v1/loan-auth/callback`; its logout URL and web origin are `http://127.0.0.1:5173`. Production URL registration and production sign-in acceptance remain pending. No Auth0 setting was changed during this check. No OpenAI credential has been replaced or revoked by this implementation. Automated provider tests run separately from the existing home-loan test workspace.
 
 ## Roles and screens
 
@@ -30,11 +30,13 @@ AI agent configuration remains a campaign setting. Unattended messaging, follow-
 
 ## Configure a provider
 
-Create a confidential web application in the chosen OIDC provider. Enable authorization-code flow with PKCE, verified email claims and the provider's password recovery/MFA policy. Register the exact callback URL:
+Use a confidential web application in the chosen OIDC provider. The existing Auth0 application can support the production origin once its exact URLs are registered; a separate production application is an optional way to isolate credentials and configuration. Enable authorization-code flow with PKCE, verified email claims and the provider's password recovery/MFA policy. Register the exact callback URL:
 
 ```text
 https://app.durbash.com/api/v1/loan-auth/callback
 ```
+
+For Auth0, register `https://app.durbash.com` as the allowed logout URL and web origin too. Preserve the existing loopback entries while local testing still uses this application; do not replace them or add wildcards. Prepare these URL additions for the approved deployment, then verify a real sign-in at the production origin. Existing local sign-in alone does not validate the production callback or cookie configuration.
 
 Keep these settings in protected server configuration, never in frontend `VITE_` variables, source files or chat:
 

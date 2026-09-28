@@ -59,6 +59,8 @@ jobs:
         run: node --test deploy/contabo/*.test.mjs
       - name: Backup and restore safety tests
         run: python3 deploy/contabo/backup.test.py
+      - name: SMTP alert safety tests
+        run: python3 deploy/contabo/smtp-alert.test.py
 
   database-security:
     name: Database RLS and catalog security

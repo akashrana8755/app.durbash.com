@@ -35,9 +35,14 @@ files. Run online preflight after the approved migration/start sequence; it is
 expected to fail against an older running release.
 
 Ordinary setup allows optional live features to remain disabled and reports
-warnings. `--require-live` requires staff authentication, Cloud transport and live
-permission, responses, document extraction and OpenAI OCR, plus an independent
-backup encryption recipient and installed offsite/alert hooks. Requiring OCR here
+warnings. Application deployment may precede Meta verification: keep Cloud
+transport, live Cloud permission and responses disabled until Meta acceptance.
+`--require-live` remains the later customer-launch gate and requires staff
+authentication, Cloud transport and live permission, responses, document
+extraction and OpenAI OCR, plus an installed alert hook. In `application` backup
+mode it also requires an independent backup encryption recipient and installed
+offsite hook; `provider_managed` mode reports external recovery as unverified.
+Requiring OCR here
 is the full-feature launch acceptance gate; basic readable-file extraction does
 not require a paid OCR service. The helper never checks or spends provider quota.
 Exit 0 means its structural checks passed, not that external acceptance is done.
@@ -46,9 +51,31 @@ Preserve existing wrapping keys across releases: valid shape cannot establish
 that they decrypt existing database credentials. Separately verify production
 Auth0 callback/logout settings, invite-only staff access, Meta account/template
 approval and webhook delivery, Owner AI settings, revocation/replacement of any
-previously exposed key, fresh off-server recovery, and an actual alert/recovery
-notification to the selected destination. No destination is configured by these
-files. A launch needs the operator acceptance steps even when preflight passes.
+previously exposed key, recovery through the selected backup policy, and an actual
+alert/recovery notification to the selected destination. The selected SMTP sender
+and recipient are both `alert@durbash.com`. A local authentication/test send and
+read-only inbox verification passed on 2026-09-28 using verified TLS. Installation
+and a delivery test from the production host remain pending. A launch needs the
+operator acceptance steps even when preflight passes.
+
+## Selected backup policy
+
+The owner reports that the hosting provider performs daily backups and has chosen
+to retain that service without adding another backup destination. Set
+`DURBASH_BACKUP_MODE=provider_managed` during the approved deployment. Preflight
+and monitoring then report `backup_provider_managed` as a warning: schedule,
+coverage, retention and recovery are externally managed and unverified by these
+helpers. This is an operator-declared policy, not evidence that a provider backup
+exists or can be restored.
+
+Only `application` and `provider_managed` are valid values; omitting the setting
+preserves the existing `application` behavior. Provider mode does not require an
+age recipient, offsite hook, local backup directory or local completion markers.
+It skips backup artifact age and backup filesystem checks. Stack disk capacity,
+service health, queue checks and notification requirements remain active. Mode
+selection does not change provider settings, run backups, or start/stop any
+timer. See [backup and restore](backup-restore.md) for provider recovery acceptance
+and the retained application-managed backup procedure.
 
 ## Scheduled monitoring
 
@@ -67,14 +94,15 @@ published and no database schema or role is changed. The existing bootstrap role
 is used locally to read aggregate counts across forced-RLS tables within the
 configured workspace.
 
-Checks cover all four required Compose healthchecks, free capacity on stack and
-backup filesystems, complete encrypted backup age, confirmed offsite-copy status,
+Checks cover all four required Compose healthchecks, free capacity on the stack
+filesystem, and, in application backup mode, backup filesystem capacity, complete
+encrypted backup age and confirmed offsite-copy status;
 inbox/publication/receipt/response/outgoing and campaign-launch queues, due follow-ups, recent failed work,
 unresolved UNKNOWN delivery, and extraction backlog. Inbox, extraction, and launch age uses original receipt/creation time so retry backoff cannot hide stuck work. Publication and follow-up counts exclude future scheduled availability; follow-up age starts at its due time. Paused follow-up counts are informational. Recent failures default to a 24-hour lookback; UNKNOWN
 outgoing delivery remains actionable until explicitly reconciled. Never resend
 UNKNOWN work automatically. The monitor only reports it.
 
-A database-only legacy `.dump`, partial bundle, or future-dated marker does not
+In application backup mode, a database-only legacy `.dump`, partial bundle, or future-dated marker does not
 count as a completed backup. A v2 bundle requires `COMPLETED.json`, encrypted
 `backup.tar.age` and `config.env.age`, and `SHA256SUMS`. Offsite confirmation also
 requires `OFFSITE_CONFIRMED.json` with a valid timestamp after completion. A
@@ -106,20 +134,23 @@ access is root-equivalent; keep these operator scripts root-owned and protected.
 
 The protected `.env` accepts these settings; defaults need no external service:
 
-| Setting                                      | Default                         |
-| -------------------------------------------- | ------------------------------- |
-| `DURBASH_MONITOR_MIN_FREE_BYTES`             | `2147483648` (2 GiB)            |
-| `DURBASH_MONITOR_MIN_FREE_PERCENT`           | `10`                            |
-| `DURBASH_MONITOR_MAX_BACKUP_AGE_HOURS`       | `36`                            |
-| `DURBASH_MONITOR_MAX_QUEUE_AGE_SECONDS`      | `300`                           |
-| `DURBASH_MONITOR_MAX_EXTRACTION_AGE_SECONDS` | `600`                           |
-| `DURBASH_MONITOR_FAILURE_LOOKBACK_HOURS`     | `24`                            |
-| `DURBASH_BACKUP_DIR`                         | `/var/backups/durbash-loan`     |
-| `DURBASH_MONITOR_STATE_DIR`                  | `/var/lib/durbash-loan-monitor` |
-| `DURBASH_MONITOR_ALERT_HOOK`                 | unset; journal only             |
+| Setting                                      | Default                                                        |
+| -------------------------------------------- | -------------------------------------------------------------- |
+| `DURBASH_BACKUP_MODE`                        | `application` when omitted; example selects `provider_managed` |
+| `DURBASH_MONITOR_MIN_FREE_BYTES`             | `2147483648` (2 GiB)                                           |
+| `DURBASH_MONITOR_MIN_FREE_PERCENT`           | `10`                                                           |
+| `DURBASH_MONITOR_MAX_BACKUP_AGE_HOURS`       | `36`                                                           |
+| `DURBASH_MONITOR_MAX_QUEUE_AGE_SECONDS`      | `300`                                                          |
+| `DURBASH_MONITOR_MAX_EXTRACTION_AGE_SECONDS` | `600`                                                          |
+| `DURBASH_MONITOR_FAILURE_LOOKBACK_HOURS`     | `24`                                                           |
+| `DURBASH_BACKUP_DIR`                         | `/var/backups/durbash-loan`                                    |
+| `DURBASH_MONITOR_STATE_DIR`                  | `/var/lib/durbash-loan-monitor`                                |
+| `DURBASH_MONITOR_ALERT_HOOK`                 | unset; journal only                                            |
 
-After the user chooses and authorizes a destination, install a root-owned
-executable hook at an absolute path with no group/other write permission. It
+The owner selected `alert@durbash.com` as both SMTP sender and recipient. During
+the approved deployment, install a root-owned executable hook at an absolute
+path with no group/other write permission and verify actual delivery. Use the
+prepared [SMTP hook](smtp-alert.md). It
 receives the aggregate JSON report on stdin, no arguments, and a minimal
 environment without deployment/provider secrets. Store its destination credentials
 in its own protected configuration. Hook output is suppressed. Exit zero only
@@ -129,7 +160,8 @@ The hook runs on a changed set of issue codes/severities and when an error clear
 Unchanged failures do not repeatedly send messages, and changing queue counts
 alone does not trigger a new alert. Without a hook, every check still appears in
 the journal and the report clearly says external alerts remain unconfigured.
-A healthy first run does not send an alert. A local timer cannot notify when the
+A first run without warnings or errors does not send an alert; the provider
+backup warning is reported once and deduplicated while unchanged. A local timer cannot notify when the
 whole VPS is down; an independent external availability monitor remains a future
 operator choice.
 
@@ -142,5 +174,6 @@ node --test deploy/contabo/operations.test.mjs
 Tests exercise flag/origin/key/identity validation, offline isolation and redaction,
 UID permissions, migration completeness, read-only query execution, queue
 thresholds, failed offsite confirmation, service health, partial/stale backups,
-and alert deduplication/recovery/retry using fake commands. They do not contact a
+validated backup modes, provider-only backup bypass with disk/service/queue alerts
+still active, and alert deduplication/recovery/retry using fake commands. They do not contact a
 real provider or send a notification.

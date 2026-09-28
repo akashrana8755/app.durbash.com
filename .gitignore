@@ -19,3 +19,4 @@ evaluation/reports/
 .pnpm-store/
 deploy/contabo/private-files/
 deploy/contabo/backups/
+smtp-alert.json

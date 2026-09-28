@@ -56,8 +56,9 @@ install -d -m 0700 -o 1000 -g 1000 /opt/durbash-loan/private-files
 ```
 
 The bind mount refuses to create a missing host directory. Do not expose it
-through nginx. Follow [staff setup](../../docs/runbooks/loan-staff.md) to configure
-a separate production OIDC application and exact HTTPS callback. The first
+through nginx. Follow [staff setup](../../docs/runbooks/loan-staff.md) to register
+the exact production HTTPS callback in the existing OIDC application, or use a
+separate application if credential isolation is desired. The first
 verified bootstrap Owner signs in and later invites Managers/Advisors. Staff
 mode disables the old shared workspace token. Password recovery and MFA are
 configured and accepted at the identity provider.
@@ -75,9 +76,12 @@ docker compose config --quiet
 
 The initial configuration keeps Cloud sending/AI/OCR off so staff and provider
 settings can be completed first. A successful setup check is not authorization
-to launch customer campaigns. Back up the existing database, files and protected
-configuration using the verified backup procedure before migration. Old
-DB-only backup scripts do not cover private files or encryption keys.
+to launch customer campaigns. The owner selected existing daily hosting-provider
+backups (`DURBASH_BACKUP_MODE=provider_managed`); use that recovery process for the
+pre-migration recovery point. Its coverage and restore capability are operator
+managed, not verified by these helpers. Application-managed encrypted backups
+remain available if selected later. Old DB-only scripts do not cover private
+files or encryption keys.
 
 ```sh
 docker compose build api web
@@ -129,9 +133,12 @@ URL, not only directly against the API. Check the main website and mail login.
 Public `/health/ready` can be the frontend HTML fallback; inspect the API's
 internal JSON readiness through Compose rather than treating HTML 200 as health.
 
-Install backup and monitor timers only after configuring their destinations and
-verifying their first runs. Systemd logs are local evidence, not off-server
-alerts. See [monitoring](monitoring.md) and [backup recovery](backup-restore.md).
+Install the monitor timer only after configuring and testing its alert hook.
+The selected SMTP account and recipient are `alert@durbash.com`; follow
+[SMTP setup](smtp-alert.md), keeping its password outside the source checkout.
+Do not install a second backup timer for the selected provider-managed mode.
+Systemd logs are local evidence, not external alerts. See
+[monitoring](monitoring.md) and [backup recovery](backup-restore.md).
 
 ## Rollback
 

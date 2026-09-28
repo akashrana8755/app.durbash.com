@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { initials } from "./types";
 
 const paths: Record<string, string> = {
+  "log-out": "M9 4H4v16h5M10 12h11m-4-4 4 4-4 4",
+  "log-in": "M15 4h5v16h-5M3 12h12m-4-4 4 4-4 4",
   activity: "M3 12h4l3-9 4 18 3-9h4",
   "check-check": "m2 12 4 4L16 6m-4 10 3 3 7-9",
   user: "M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2",

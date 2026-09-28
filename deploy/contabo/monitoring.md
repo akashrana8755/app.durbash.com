@@ -1,0 +1,146 @@
+# Preflight and operational monitoring
+
+These helpers prepare and inspect the dedicated Contabo stack. They do not
+migrate databases, restart services, enable campaigns, send customer messages, or
+configure an external destination. Use Node.js 24 or newer on the host. Copy
+`operations.mjs`, `preflight.mjs`, and `monitor.mjs` beside `compose.yaml` in
+`/opt/durbash-loan`; preserve the protected `.env` with mode 0600.
+
+## Check a release
+
+```sh
+node /opt/durbash-loan/preflight.mjs --offline
+node /opt/durbash-loan/preflight.mjs
+node /opt/durbash-loan/preflight.mjs --require-live
+```
+
+`--stack-dir DIR`, `--env-file FILE`, and `--source-dir DIR` support a staged
+release. The default source snapshot is `STACK/source`. Offline mode reads only
+local files and never invokes Docker or providers. It can be combined with
+`--require-live` to inspect final-launch configuration without contacting services.
+An absent environment file produces setting names, never values. Both helpers
+parse literal dotenv assignments without shell evaluation; use single quotes for
+values containing `$`, and avoid interpolation, multiline assignments, or shell
+commands in this file.
+
+Preflight checks the release file set, complete migration chain and current
+runtime schema requirement, production origin, OIDC URLs, separate SERVICE UUIDs,
+feature flag combinations, pinned models, canonical 32-byte wrapping keys,
+database URL-safe passwords, and private storage. The current schema requirement
+is 62. `private-files` must already exist, owned by container UID 1000 with mode
+0700; the helper never creates or changes it. Online mode additionally runs a
+bounded read-only database query for schema and least-privilege active SERVICE
+memberships, and tests access to the mounted directory as UID 1000 without writing
+files. Run online preflight after the approved migration/start sequence; it is
+expected to fail against an older running release.
+
+Ordinary setup allows optional live features to remain disabled and reports
+warnings. `--require-live` requires staff authentication, Cloud transport and live
+permission, responses, document extraction and OpenAI OCR, plus an independent
+backup encryption recipient and installed offsite/alert hooks. Requiring OCR here
+is the full-feature launch acceptance gate; basic readable-file extraction does
+not require a paid OCR service. The helper never checks or spends provider quota.
+Exit 0 means its structural checks passed, not that external acceptance is done.
+
+Preserve existing wrapping keys across releases: valid shape cannot establish
+that they decrypt existing database credentials. Separately verify production
+Auth0 callback/logout settings, invite-only staff access, Meta account/template
+approval and webhook delivery, Owner AI settings, revocation/replacement of any
+previously exposed key, fresh off-server recovery, and an actual alert/recovery
+notification to the selected destination. No destination is configured by these
+files. A launch needs the operator acceptance steps even when preflight passes.
+
+## Scheduled monitoring
+
+Run once before enabling the timer:
+
+```sh
+node /opt/durbash-loan/monitor.mjs --stack-dir /opt/durbash-loan
+```
+
+The monitor records JSON containing fixed issue codes and aggregate numbers.
+There are no message texts, contact identifiers, provider payloads, credential
+values, database URLs, or raw Docker/SQL/hook error output. Its queries use an
+explicit read-only transaction with a 10-second statement timeout and 2-second
+lock timeout through `docker compose exec postgres psql`; no database port is
+published and no database schema or role is changed. The existing bootstrap role
+is used locally to read aggregate counts across forced-RLS tables within the
+configured workspace.
+
+Checks cover all four required Compose healthchecks, free capacity on stack and
+backup filesystems, complete encrypted backup age, confirmed offsite-copy status,
+inbox/publication/receipt/response/outgoing and campaign-launch queues, due follow-ups, recent failed work,
+unresolved UNKNOWN delivery, and extraction backlog. Inbox, extraction, and launch age uses original receipt/creation time so retry backoff cannot hide stuck work. Publication and follow-up counts exclude future scheduled availability; follow-up age starts at its due time. Paused follow-up counts are informational. Recent failures default to a 24-hour lookback; UNKNOWN
+outgoing delivery remains actionable until explicitly reconciled. Never resend
+UNKNOWN work automatically. The monitor only reports it.
+
+A database-only legacy `.dump`, partial bundle, or future-dated marker does not
+count as a completed backup. A v2 bundle requires `COMPLETED.json`, encrypted
+`backup.tar.age` and `config.env.age`, and `SHA256SUMS`. Offsite confirmation also
+requires `OFFSITE_CONFIRMED.json` with a valid timestamp after completion. A
+configured hook that failed is an error; no configured offsite destination is a
+pending warning. These checks establish local completion evidence and hook
+success, not remote existence or decryptability. Follow the
+[backup and restore procedure](backup-restore.md) for remote recovery testing.
+
+Install the supplied units only during the approved deployment:
+
+```sh
+install -m 0644 /opt/durbash-loan/source/deploy/contabo/durbash-loan-monitor.service /etc/systemd/system/
+install -m 0644 /opt/durbash-loan/source/deploy/contabo/durbash-loan-monitor.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now durbash-loan-monitor.timer
+systemctl list-timers durbash-loan-monitor.timer
+journalctl -u durbash-loan-monitor.service --since today
+```
+
+The timer runs about every five minutes. The service creates a root-only state
+directory under `/var/lib/durbash-loan-monitor` and requires `/usr/bin/node`.
+If Node is installed elsewhere, set the correct absolute `ExecStart` in a systemd
+override. If changing the state directory, also update the service's writable
+path allowance. Reports with errors exit 1, so systemd records a failed check.
+Warnings identify setup still pending but do not fail the service. Docker socket
+access is root-equivalent; keep these operator scripts root-owned and protected.
+
+## Optional settings and alert hook
+
+The protected `.env` accepts these settings; defaults need no external service:
+
+| Setting                                      | Default                         |
+| -------------------------------------------- | ------------------------------- |
+| `DURBASH_MONITOR_MIN_FREE_BYTES`             | `2147483648` (2 GiB)            |
+| `DURBASH_MONITOR_MIN_FREE_PERCENT`           | `10`                            |
+| `DURBASH_MONITOR_MAX_BACKUP_AGE_HOURS`       | `36`                            |
+| `DURBASH_MONITOR_MAX_QUEUE_AGE_SECONDS`      | `300`                           |
+| `DURBASH_MONITOR_MAX_EXTRACTION_AGE_SECONDS` | `600`                           |
+| `DURBASH_MONITOR_FAILURE_LOOKBACK_HOURS`     | `24`                            |
+| `DURBASH_BACKUP_DIR`                         | `/var/backups/durbash-loan`     |
+| `DURBASH_MONITOR_STATE_DIR`                  | `/var/lib/durbash-loan-monitor` |
+| `DURBASH_MONITOR_ALERT_HOOK`                 | unset; journal only             |
+
+After the user chooses and authorizes a destination, install a root-owned
+executable hook at an absolute path with no group/other write permission. It
+receives the aggregate JSON report on stdin, no arguments, and a minimal
+environment without deployment/provider secrets. Store its destination credentials
+in its own protected configuration. Hook output is suppressed. Exit zero only
+when delivery succeeds; a nonzero exit is reported and retried next run.
+
+The hook runs on a changed set of issue codes/severities and when an error clears.
+Unchanged failures do not repeatedly send messages, and changing queue counts
+alone does not trigger a new alert. Without a hook, every check still appears in
+the journal and the report clearly says external alerts remain unconfigured.
+A healthy first run does not send an alert. A local timer cannot notify when the
+whole VPS is down; an independent external availability monitor remains a future
+operator choice.
+
+## Local verification
+
+```sh
+node --test deploy/contabo/operations.test.mjs
+```
+
+Tests exercise flag/origin/key/identity validation, offline isolation and redaction,
+UID permissions, migration completeness, read-only query execution, queue
+thresholds, failed offsite confirmation, service health, partial/stale backups,
+and alert deduplication/recovery/retry using fake commands. They do not contact a
+real provider or send a notification.

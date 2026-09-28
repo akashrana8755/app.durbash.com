@@ -92,31 +92,26 @@ export function ApplicationLifecycle({
         }
         save(
           closeApplication(application, outcome, reason),
-          "Application closed. Follow-ups are stopped.",
+          "Lead closed. Follow-ups are stopped.",
         );
       } else if (mode === "reopen") {
         save(
           reopenApplication(application, stage, reason),
-          "Application reopened. Stage timing starts again from now.",
+          "Lead reopened. Stage timing starts again from now.",
         );
       }
     } catch (caught) {
       setError(
-        caught instanceof Error
-          ? caught.message
-          : "Unable to update the application.",
+        caught instanceof Error ? caught.message : "Unable to update the lead.",
       );
     }
   }
   return (
-    <section
-      className="ln-application-lifecycle"
-      aria-label="Application lifecycle"
-    >
+    <section className="ln-application-lifecycle" aria-label="Lead lifecycle">
       {closed ? (
         <div className="ln-closure-details">
           <div className="ln-title-row">
-            <strong>Closed application</strong>
+            <strong>Closed lead</strong>
             <Badge
               tone={
                 applicationOutcome(application) === "Disbursed"
@@ -138,18 +133,15 @@ export function ApplicationLifecycle({
             </>
           ) : (
             <p className="ln-muted">
-              Closure date and reason were not recorded for this older
-              application.
+              Closure date and reason were not recorded for this older lead.
             </p>
           )}
           {owner && <p className="ln-muted">Assigned advisor · {owner}</p>}
-          <p className="ln-help-text">
-            Follow-ups are stopped for this application.
-          </p>
+          <p className="ln-help-text">Follow-ups are stopped for this lead.</p>
         </div>
       ) : (
         <label className="ln-field">
-          Application stage
+          Lead stage
           <select
             value={application.stage}
             onChange={(event) => {
@@ -159,7 +151,7 @@ export function ApplicationLifecycle({
               } else {
                 save(
                   changeApplicationStage(application, selected),
-                  "Application stage updated.",
+                  "Lead stage updated.",
                 );
               }
             }}
@@ -177,19 +169,15 @@ export function ApplicationLifecycle({
           onClick={() => begin(closed ? "reopen" : "close")}
         >
           <Icon name={closed ? "refresh" : "check"} size={15} />
-          {closed ? "Reopen application" : "Close application"}
+          {closed ? "Reopen lead" : "Close lead"}
         </button>
       ) : (
         <form
           className="ln-lifecycle-form"
-          aria-label={
-            mode === "close" ? "Close application" : "Reopen application"
-          }
+          aria-label={mode === "close" ? "Close lead" : "Reopen lead"}
           onSubmit={submit}
         >
-          <h4>
-            {mode === "close" ? "Close application" : "Reopen application"}
-          </h4>
+          <h4>{mode === "close" ? "Close lead" : "Reopen lead"}</h4>
           {mode === "close" ? (
             <label className="ln-field">
               Closure outcome
@@ -232,13 +220,13 @@ export function ApplicationLifecycle({
               placeholder={
                 mode === "close"
                   ? "Explain the final outcome…"
-                  : "Explain why the application is active again…"
+                  : "Explain why the lead is active again…"
               }
             />
           </label>
           <p className="ln-help-text">
             {mode === "close"
-              ? "Closes only this loan application and stops its follow-ups. Conversation history stays available."
+              ? "Closes only this lead and stops its follow-ups. Conversation history stays available."
               : "A new stage entry time is recorded. Follow-up settings and customer consent still apply."}
           </p>
           {error && (
@@ -251,7 +239,7 @@ export function ApplicationLifecycle({
               className="ln-button"
               disabled={!reason.trim() || (mode === "close" && !outcome)}
             >
-              {mode === "close" ? "Close application" : "Reopen application"}
+              {mode === "close" ? "Close lead" : "Reopen lead"}
             </button>
             <button
               className="ln-button-secondary"
@@ -268,7 +256,7 @@ export function ApplicationLifecycle({
       )}
       {Boolean(application.lifecycleHistory?.length) && (
         <details className="ln-lifecycle-history">
-          <summary>Application history</summary>
+          <summary>Lead history</summary>
           <ol>
             {[...(application.lifecycleHistory ?? [])]
               .reverse()

@@ -189,7 +189,7 @@ export function planFollowUps(
   if (context.applicationClosed) {
     return halted(
       "cancelled",
-      "The application is closed. Pending messages and final actions are cancelled.",
+      "The lead is closed. Pending messages and final actions are cancelled.",
     );
   }
   if (context.contactConsent === "Opted out") {
@@ -199,7 +199,7 @@ export function planFollowUps(
     );
   }
   if (context.stageChanged) {
-    return halted("cancelled", "The application moved to another stage.");
+    return halted("cancelled", "The lead moved to another stage.");
   }
   if (context.actionCompleted) {
     return halted("cancelled", "The required action is complete.");

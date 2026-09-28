@@ -1,14 +1,27 @@
+import { useStaff, LeadAssignmentPicker } from "./Staff";
 import { useEffect, useRef, useState } from "react";
 import {
   formatINR,
   makeId,
   type Contact,
+  type ConversationMessage,
   type LoanApplication,
   type WorkspacePageProps,
 } from "./types";
 import { Avatar, Badge, EmptyState, Icon, PageHeader } from "./ui";
 import { ApplicationFollowUpSummary } from "./FollowUpPreview";
 import { ApplicationLifecycle } from "./ApplicationLifecycle";
+import { useWorkspaceActions } from "./WorkspaceActions";
+import { templateStatusLabel } from "./template-status";
+import {
+  ConversationDocumentCard,
+  LibraryAttachmentPicker,
+} from "./LibraryAttachments";
+import {
+  useConversationHistory,
+  useMessageSummaries,
+  useHistoryMode,
+} from "./ConversationHistory";
 
 const indiaTime = (date: string) =>
   new Date(date).toLocaleTimeString("en-IN", {
@@ -29,61 +42,138 @@ function ConversationPanel({
   onClose?: () => void;
   initialApplicationId?: string;
 }) {
-  const [drafts, setDrafts] = useState({ reply: "", note: "" });
-  const [mode, setMode] = useState<"reply" | "note">("reply");
+  const staff = useStaff();
+  const advisor = staff?.session.user.role === "ADVISOR";
+  const history = useConversationHistory(contact.id);
+  const workspace = useWorkspaceActions();
+  const restored = history.pendingMessage;
+  const [drafts, setDrafts] = useState({
+    reply: restored?.direction === "outbound" ? restored.text : "",
+    note: restored?.direction === "note" ? restored.text : "",
+  });
+  const [mode, setMode] = useState<"reply" | "note">(
+    restored?.direction === "note" ? "note" : "reply",
+  );
   const draft = drafts[mode];
   const setDraft = (value: string) =>
     setDrafts((current) => ({ ...current, [mode]: value }));
-  const [templateId, setTemplateId] = useState("");
+  const [templateId, setTemplateId] = useState(restored?.templateId ?? "");
+  const [attachedDocument, setAttachedDocument] = useState<
+    ConversationMessage["documentAttachment"]
+  >(restored?.documentAttachment);
+  const [attachMenu, setAttachMenu] = useState(false);
+  const [libraryPicker, setLibraryPicker] = useState(false);
   const [applicationId, setApplicationId] = useState(
-    initialApplicationId ?? "",
+    history.pendingLeadId ?? initialApplicationId ?? "",
   );
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(Date.now);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const historyMode = useHistoryMode();
+  const pendingMessage = useRef<ConversationMessage | null>(restored ?? null);
+  const [sendError, setSendError] = useState(
+    restored
+      ? history.error || "This message has not been confirmed saved."
+      : "",
+  );
+  const [pendingKind, setPendingKind] = useState<"composer" | "handoff" | null>(
+    restored
+      ? restored.direction === "note" &&
+        restored.text.startsWith("Conversation assigned to")
+        ? "handoff"
+        : "composer"
+      : null,
+  );
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  const olderScroll = useRef<{ height: number; top: number } | null>(null);
   const applications = data.applications.filter(
     (app) => app.contactId === contact.id,
   );
   const application =
     applications.find((app) => app.id === applicationId) ?? applications[0];
-  const messages = data.messages
-    .filter((message) => message.contactId === contact.id)
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const lastInbound = messages
-    .filter((message) => message.direction === "inbound")
-    .at(-1);
-  const remaining = lastInbound
-    ? 24 * 3_600_000 - (now - Date.parse(lastInbound.at))
+  const campaigns = application
+    ? data.campaigns.filter((campaign) =>
+        campaign.leads.some((lead) => lead.applicationId === application.id),
+      )
+    : [];
+  const campaignNames = campaigns.map((campaign) => campaign.name).join(", ");
+  const funnelNames = [
+    ...new Set(
+      campaigns.map(
+        (campaign) =>
+          data.funnels.find((funnel) => funnel.id === campaign.funnelId)
+            ?.name ?? "Funnel unavailable",
+      ),
+    ),
+  ].join(", ");
+  const messages = history.messages;
+  const lastInboundAt = history.summary?.lastInboundAt;
+  const remaining = lastInboundAt
+    ? 24 * 3_600_000 - (now - Date.parse(lastInboundAt))
     : 0;
   const windowOpen = remaining > 0;
   const consentAllowed = contact.consent === "Opted in";
-  const handoffNote = messages
-    .filter(
-      (message) =>
-        message.direction === "note" &&
-        message.text.startsWith("Conversation assigned to"),
-    )
-    .at(-1);
-  const humanControlled = handoffNote?.text.includes("advisor") ?? false;
+  const humanControlled = history.summary?.humanTakeover ?? false;
+  const ownershipReady = historyMode === "demo" || history.loaded;
   const selectedTemplate = data.templates.find(
     (template) => template.id === templateId && template.status === "Approved",
   );
-  const templateText =
-    selectedTemplate?.body
-      .replaceAll("{{name}}", contact.name.split(" ")[0] ?? contact.name)
-      .replaceAll(
-        "{{loan_type}}",
-        application?.product.toLowerCase() ?? "loan",
-      ) ?? "";
-  const needsTemplate = mode === "reply" && !windowOpen;
+  const templateText = pendingMessage.current?.templateId
+    ? pendingMessage.current.text
+    : (selectedTemplate?.body
+        .replace(/\{\{\s*name\s*\}\}/g, contact.name)
+        .replace(
+          /\{\{\s*loan_type\s*\}\}/g,
+          campaigns[0]?.product ?? application?.product ?? "loan",
+        ) ?? "");
+  const needsTemplate =
+    mode === "reply" &&
+    !attachedDocument &&
+    (pendingMessage.current
+      ? Boolean(pendingMessage.current.templateId)
+      : !windowOpen);
+
+  useEffect(() => {
+    if (
+      historyMode === "server" &&
+      pendingMessage.current &&
+      !history.pendingMessage &&
+      !history.sending
+    ) {
+      pendingMessage.current = null;
+      setPendingKind(null);
+      setSendError("");
+      setDrafts({ reply: "", note: "" });
+      setTemplateId("");
+      setAttachedDocument(undefined);
+    }
+  }, [history.pendingMessage, history.sending, historyMode]);
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(interval);
   }, []);
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "nearest" });
-  }, [messages.length]);
+    if (history.loading) return;
+    if (olderScroll.current && scrollRef.current) {
+      const previous = olderScroll.current;
+      scrollRef.current.scrollTop =
+        previous.top + scrollRef.current.scrollHeight - previous.height;
+      olderScroll.current = null;
+    } else if (followLatest.current) {
+      bottomRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [messages.length, messages.at(-1)?.id, history.loading]);
+
+  async function loadOlder() {
+    if (scrollRef.current)
+      olderScroll.current = {
+        height: scrollRef.current.scrollHeight,
+        top: scrollRef.current.scrollTop,
+      };
+    await history.loadOlder();
+  }
 
   function updateApplication(patch: Partial<LoanApplication>) {
     if (!application) return;
@@ -102,52 +192,114 @@ function ConversationPanel({
       ),
     }));
   }
-  function append(
+  async function append(
     text: string,
     direction: "note" | "outbound",
+    kind: "composer" | "handoff",
     usedTemplate?: string,
+    documentAttachment?: ConversationMessage["documentAttachment"],
   ) {
-    onChange((current) => ({
-      ...current,
-      messages: [
-        ...current.messages,
-        {
-          id: makeId(),
-          contactId: contact.id,
-          text,
-          direction,
-          sender: contact.owner || "Agency advisor",
-          at: new Date().toISOString(),
-          ...(usedTemplate ? { templateId: usedTemplate } : {}),
-        },
-      ],
-    }));
+    if (history.sending) return false;
+    // A timeout may happen after the server committed. Keep this exact ID and
+    // body until acknowledged so retry cannot create a duplicate message.
+    if (!pendingMessage.current) {
+      pendingMessage.current = {
+        id: makeId(),
+        contactId: contact.id,
+        text,
+        direction,
+        sender:
+          staff?.session.user.displayName ??
+          (contact.owner || "Agency advisor"),
+        at: new Date().toISOString(),
+        ...(usedTemplate ? { templateId: usedTemplate } : {}),
+        ...(documentAttachment ? { documentAttachment } : {}),
+      };
+      setPendingKind(kind);
+    }
+    setSendError("");
+    try {
+      await history.append(
+        pendingMessage.current,
+        direction === "outbound"
+          ? (history.pendingLeadId ?? application?.id)
+          : undefined,
+      );
+      pendingMessage.current = null;
+      setPendingKind(null);
+      return true;
+    } catch (error) {
+      setSendError(
+        error instanceof Error
+          ? error.message
+          : "The message could not be saved. Please retry.",
+      );
+      return false;
+    }
   }
-  function submit(event: React.FormEvent) {
+  async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (history.sending || pendingKind === "handoff") return;
     const currentTime = Date.now();
     const replyAllowedNow =
-      lastInbound && currentTime - Date.parse(lastInbound.at) < 24 * 3_600_000;
-    if (mode === "reply" && !replyAllowedNow && windowOpen) {
+      lastInboundAt && currentTime - Date.parse(lastInboundAt) < 24 * 3_600_000;
+    if (
+      !pendingMessage.current &&
+      mode === "reply" &&
+      !replyAllowedNow &&
+      windowOpen
+    ) {
       setNow(currentTime);
       setNotice(
-        "The reply window has closed. Choose an approved template to continue.",
+        "The reply window has closed. Choose a ready message template to continue.",
       );
       return;
     }
     const text = needsTemplate ? templateText : draft.trim();
-    if (!text || (mode === "reply" && !consentAllowed)) return;
-    append(
+    if (
+      !pendingMessage.current &&
+      mode === "reply" &&
+      attachedDocument &&
+      text.length > 1024
+    ) {
+      setSendError("Keep the document caption within 1,024 characters.");
+      return;
+    }
+    if (
+      mode === "reply" &&
+      attachedDocument &&
+      !replyAllowedNow &&
+      !pendingMessage.current
+    ) {
+      setNow(currentTime);
+      setSendError(
+        "Documents can be shared after the customer replies within the 24-hour reply window.",
+      );
+      return;
+    }
+    if (
+      !pendingMessage.current &&
+      ((!text && !(mode === "reply" && attachedDocument)) ||
+        (mode === "reply" && !consentAllowed))
+    )
+      return;
+    const saved = await append(
       text,
       mode === "note" ? "note" : "outbound",
+      "composer",
       needsTemplate ? templateId : undefined,
+      mode === "reply" ? attachedDocument : undefined,
     );
+    if (!saved) return;
     setDraft("");
     setTemplateId("");
+    if (mode === "reply") setAttachedDocument(undefined);
     setNotice(
       mode === "note"
         ? "Internal note saved."
-        : "Demo reply saved in this browser. No WhatsApp message sent.",
+        : historyMode === "server"
+          ? "Reply sent through the campaign’s messaging connection."
+          : "Demo reply saved to this workspace. No WhatsApp message sent.",
     );
   }
   return (
@@ -186,12 +338,26 @@ function ConversationPanel({
                 ? `Reply window · ${Math.ceil(remaining / 3_600_000)}h remaining`
                 : "Reply window closed · template required"}
             </span>
+            <span role="status" aria-label="Conversation handling">
+              {ownershipReady
+                ? humanControlled
+                  ? "Human handling · AI paused"
+                  : "AI active"
+                : "Checking conversation status…"}
+            </span>
             <button
               className="ln-button-ghost"
+              disabled={
+                !ownershipReady ||
+                history.sending ||
+                pendingKind !== null ||
+                Boolean(history.pendingMessage)
+              }
               onClick={() =>
-                append(
-                  `Conversation assigned to ${humanControlled ? "AI assistant for follow-ups" : "advisor " + contact.owner}.`,
+                void append(
+                  `Conversation assigned to ${humanControlled ? "AI assistant for follow-ups" : "advisor " + (staff?.session.user.displayName ?? contact.owner)}.`,
                   "note",
+                  "handoff",
                 )
               }
             >
@@ -199,14 +365,59 @@ function ConversationPanel({
               <Icon name="arrow-right" size={14} />
             </button>
           </div>
-          <div className="ln-chat-messages" aria-label="Messages">
-            <div className="ln-chat-date">
-              Sample conversation · All times IST
+          <div
+            className="ln-chat-messages"
+            aria-label="Messages"
+            ref={scrollRef}
+            onScroll={(event) => {
+              const element = event.currentTarget;
+              followLatest.current =
+                element.scrollHeight -
+                  element.scrollTop -
+                  element.clientHeight <
+                96;
+            }}
+          >
+            <div className="ln-history-controls">
+              {history.hasMore && (
+                <button
+                  className="ln-button-secondary"
+                  onClick={() => void loadOlder()}
+                  disabled={history.loading}
+                >
+                  Load older messages
+                </button>
+              )}
+              {historyMode === "server" && (
+                <button
+                  className="ln-button-ghost"
+                  onClick={() => void history.refresh()}
+                  disabled={history.loading || history.sending}
+                >
+                  Refresh messages
+                </button>
+              )}
             </div>
-            {messages.length === 0 && (
+            {history.loading && (
+              <p role="status" className="ln-muted">
+                Loading messages…
+              </p>
+            )}
+            {history.error && !sendError && (
+              <p role="alert" className="ln-inline-alert">
+                {history.error}
+              </p>
+            )}
+            <div className="ln-chat-date">
+              {historyMode === "demo"
+                ? "Sample conversation"
+                : "Conversation history"}{" "}
+              · All times IST
+            </div>
+            {messages.length === 0 && !history.loading && !history.error && (
               <EmptyState
                 title="Start a conversation"
-                description="Choose an approved template to preview the first message."
+                description="Choose a ready message template to preview the first message."
               />
             )}
             {messages.map((message) =>
@@ -228,12 +439,38 @@ function ConversationPanel({
                       ? contact.name.split(" ")[0]
                       : message.sender}
                   </span>
-                  <p>{message.text}</p>
+                  {message.documentAttachment && (
+                    <ConversationDocumentCard
+                      attachment={message.documentAttachment}
+                      token={workspace?.token ?? ""}
+                    />
+                  )}
+                  {(!message.documentAttachment ||
+                    (message.text &&
+                      message.text !==
+                        message.documentAttachment.fileName)) && (
+                    <p>{message.text}</p>
+                  )}
                   <footer>
                     {message.templateId && <span>Template</span>}
                     <time dateTime={message.at}>{indiaTime(message.at)}</time>
                     <span>
-                      {message.direction === "outbound" ? "Demo" : ""}
+                      {message.direction === "outbound"
+                        ? historyMode === "demo"
+                          ? "Demo"
+                          : message.deliveryStatus
+                            ? {
+                                sent: "Sent",
+                                delivered: "Delivered",
+                                read: "Read",
+                                failed: "Delivery failed",
+                              }[message.deliveryStatus]
+                            : message.channel === "whatsapp-cloud"
+                              ? "WhatsApp"
+                              : workspace?.capabilities?.channel === "whap"
+                                ? "Whap"
+                                : "Saved"
+                        : ""}
                     </span>
                   </footer>
                 </article>
@@ -241,10 +478,29 @@ function ConversationPanel({
             )}
             <div ref={bottomRef} />
           </div>
-          <form className="ln-composer" onSubmit={submit}>
+          <form
+            className="ln-composer"
+            onSubmit={(event) => void submit(event)}
+          >
+            {sendError && (
+              <p role="alert" className="ln-inline-alert">
+                {sendError} Your draft and request ID are retained.
+              </p>
+            )}
+            {pendingKind === "handoff" && sendError && (
+              <button
+                type="button"
+                className="ln-button-secondary"
+                disabled={history.sending}
+                onClick={() => void append("", "note", "handoff")}
+              >
+                Retry handoff
+              </button>
+            )}
             <div className="ln-composer-tabs">
               <button
                 type="button"
+                disabled={history.sending || pendingKind !== null}
                 className={mode === "reply" ? "is-active" : ""}
                 onClick={() => {
                   setMode("reply");
@@ -253,22 +509,101 @@ function ConversationPanel({
               >
                 Reply
               </button>
-              <button
-                type="button"
-                className={mode === "note" ? "is-active" : ""}
-                onClick={() => {
-                  setMode("note");
-                  setNotice("");
-                }}
-              >
-                <Icon name="note" size={14} />
-                Internal note
-              </button>
+              {!advisor && (
+                <button
+                  type="button"
+                  disabled={history.sending || pendingKind !== null}
+                  className={mode === "note" ? "is-active" : ""}
+                  onClick={() => {
+                    setMode("note");
+                    setNotice("");
+                  }}
+                >
+                  <Icon name="note" size={14} />
+                  Internal note
+                </button>
+              )}
               <span>
                 Visible to {mode === "note" ? "your team" : "customer"}
               </span>
             </div>
-            {mode === "reply" && !consentAllowed ? (
+            {mode === "reply" && historyMode === "server" && (
+              <div className="ln-library-actions">
+                <button
+                  type="button"
+                  className="ln-button-ghost"
+                  aria-expanded={attachMenu}
+                  disabled={
+                    history.sending ||
+                    pendingKind !== null ||
+                    !workspace?.capabilities?.advisorSend ||
+                    !application ||
+                    !consentAllowed ||
+                    !windowOpen
+                  }
+                  onClick={() => setAttachMenu(!attachMenu)}
+                >
+                  <Icon name="paperclip" size={16} />
+                  Attach
+                </button>
+                {attachMenu && (
+                  <button
+                    type="button"
+                    className="ln-button-secondary"
+                    onClick={() => {
+                      setAttachMenu(false);
+                      setLibraryPicker(true);
+                    }}
+                  >
+                    From Library
+                  </button>
+                )}
+              </div>
+            )}
+            {mode === "reply" && libraryPicker && workspace && (
+              <LibraryAttachmentPicker
+                token={workspace.token}
+                campaignDocumentIds={campaigns.flatMap(
+                  (campaign) => campaign.documentIds,
+                )}
+                onClose={() => setLibraryPicker(false)}
+                onSelect={(file) => {
+                  setAttachedDocument({
+                    libraryDocumentId: file.id,
+                    fileName: file.fileName,
+                    mimeType: file.mimeType,
+                    byteSize: file.byteSize,
+                  });
+                  setTemplateId("");
+                  setLibraryPicker(false);
+                }}
+              />
+            )}
+            {mode === "reply" && attachedDocument && (
+              <div className="ln-library-selection">
+                <Icon name="file" size={23} />
+                <div>
+                  <strong>{attachedDocument.fileName}</strong>
+                  <small>Add an optional caption below.</small>
+                </div>
+                <button
+                  type="button"
+                  className="ln-button-ghost"
+                  aria-label="Remove attached document"
+                  disabled={history.sending || pendingKind !== null}
+                  onClick={() => setAttachedDocument(undefined)}
+                >
+                  <Icon name="x" size={17} />
+                </button>
+              </div>
+            )}
+            {mode === "reply" && attachedDocument && !windowOpen && (
+              <p className="ln-inline-alert">
+                Document sharing is available after the customer replies within
+                the 24-hour reply window.
+              </p>
+            )}
+            {mode === "reply" && !consentAllowed && !pendingMessage.current ? (
               <p className="ln-inline-alert">
                 {contact.consent === "Opted out"
                   ? "This customer opted out. Outbound messaging is disabled."
@@ -277,8 +612,9 @@ function ConversationPanel({
             ) : needsTemplate ? (
               <>
                 <label className="ln-field">
-                  Approved template
+                  Message template
                   <select
+                    disabled={history.sending || pendingKind !== null}
                     value={templateId}
                     onChange={(event) => setTemplateId(event.target.value)}
                   >
@@ -287,7 +623,8 @@ function ConversationPanel({
                       .filter((template) => template.status === "Approved")
                       .map((template) => (
                         <option key={template.id} value={template.id}>
-                          {template.name} · {template.language}
+                          {template.name} · {template.language} ·{" "}
+                          {templateStatusLabel(template)}
                         </option>
                       ))}
                   </select>
@@ -298,32 +635,78 @@ function ConversationPanel({
               </>
             ) : (
               <textarea
-                aria-label={mode === "note" ? "Internal note" : "Message"}
+                aria-label={
+                  mode === "note"
+                    ? "Internal note"
+                    : attachedDocument
+                      ? "Document caption (optional)"
+                      : "Message"
+                }
                 placeholder={
                   mode === "note"
                     ? "Add context for your team…"
-                    : "Write a reply…"
+                    : attachedDocument
+                      ? "Add a caption (optional)…"
+                      : "Write a reply…"
                 }
+                disabled={history.sending || pendingKind !== null}
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 rows={3}
-                maxLength={4000}
+                maxLength={mode === "reply" && attachedDocument ? 1024 : 4000}
               />
             )}
             <div className="ln-composer-footer">
               <span>
-                <Icon name="shield" size={13} /> Demo · messages stay in this
-                browser
+                <Icon name="shield" size={13} />{" "}
+                {workspace?.capabilities?.advisorSend
+                  ? "Campaign messaging connected"
+                  : "Message delivery is not connected"}
               </span>
+              {history.pendingDeliveryStatus === "CANCELLED" && (
+                <button
+                  type="button"
+                  className="ln-button-secondary"
+                  onClick={() => {
+                    pendingMessage.current = null;
+                    setPendingKind(null);
+                    setSendError("");
+                    history.discardCancelled();
+                  }}
+                >
+                  Edit unsent reply
+                </button>
+              )}
               <button
                 className="ln-button"
                 disabled={
-                  (mode === "reply" && !consentAllowed) ||
-                  !(needsTemplate ? templateText : draft.trim())
+                  history.sending ||
+                  (mode === "reply" &&
+                    historyMode === "server" &&
+                    (!workspace?.capabilities?.advisorSend || !application)) ||
+                  pendingKind === "handoff" ||
+                  (!pendingMessage.current &&
+                    ((mode === "reply" && !consentAllowed) ||
+                      (mode === "reply" &&
+                        Boolean(attachedDocument) &&
+                        !windowOpen) ||
+                      (mode === "reply" &&
+                        Boolean(attachedDocument) &&
+                        draft.trim().length > 1024) ||
+                      (!(needsTemplate ? templateText : draft.trim()) &&
+                        !(mode === "reply" && attachedDocument))))
                 }
               >
                 <Icon name={mode === "note" ? "note" : "send"} size={15} />
-                {mode === "note" ? "Save note" : "Save demo reply"}
+                {mode === "note"
+                  ? "Save note"
+                  : pendingKind === "composer"
+                    ? "Check delivery"
+                    : workspace?.capabilities?.advisorSend
+                      ? attachedDocument
+                        ? "Send document"
+                        : "Send reply"
+                      : "Save demo reply"}
               </button>
             </div>
             <p className="ln-sr-only" role="status">
@@ -336,31 +719,36 @@ function ConversationPanel({
           <div className="ln-context-section">
             <label className="ln-field">
               Assigned advisor
-              <select
-                aria-label="Assigned advisor"
-                value={contact.owner}
-                onChange={(event) =>
-                  onChange((current) => ({
-                    ...current,
-                    contacts: current.contacts.map((item) =>
-                      item.id === contact.id
-                        ? { ...item, owner: event.target.value }
-                        : item,
-                    ),
-                  }))
-                }
-              >
-                {[
-                  ...new Set([
-                    contact.owner,
-                    "Neha Sharma",
-                    "Arjun Mehta",
-                    "Kavya Patel",
-                  ]),
-                ].map((owner) => (
-                  <option key={owner}>{owner}</option>
-                ))}
-              </select>
+              {staff ? (
+                <LeadAssignmentPicker leadId={application?.id} />
+              ) : (
+                <select
+                  aria-label="Assigned advisor"
+                  value={contact.owner}
+                  onChange={(event) =>
+                    onChange((current) => ({
+                      ...current,
+                      contacts: current.contacts.map((item) =>
+                        item.id === contact.id
+                          ? { ...item, owner: event.target.value }
+                          : item,
+                      ),
+                    }))
+                  }
+                >
+                  {[
+                    ...new Set([
+                      contact.owner,
+                      ...data.contacts.map((item) => item.owner),
+                      ...data.campaigns.map((item) => item.owner),
+                    ]),
+                  ].map((owner) => (
+                    <option key={owner} value={owner}>
+                      {owner || "Unassigned"}
+                    </option>
+                  ))}
+                </select>
+              )}
             </label>
             <div className="ln-context-line">
               <span>Consent</span>
@@ -375,25 +763,43 @@ function ConversationPanel({
           </div>
           <div className="ln-context-section">
             <h3>
-              Loan applications{" "}
-              <span className="ln-count">{applications.length}</span>
+              Leads <span className="ln-count">{applications.length}</span>
             </h3>
             {application ? (
               <>
                 <label className="ln-field">
-                  <span className="ln-sr-only">Active application</span>
+                  <span className="ln-sr-only">Active lead</span>
                   <select
-                    aria-label="Active application"
+                    aria-label="Active lead"
+                    disabled={pendingKind !== null || history.sending}
                     value={application.id}
                     onChange={(event) => setApplicationId(event.target.value)}
                   >
-                    {applications.map((app) => (
+                    {applications.map((app, index) => (
                       <option key={app.id} value={app.id}>
-                        {app.product} · {app.id.replace("application-", "#")}
+                        {app.product} ·{" "}
+                        {data.campaigns
+                          .filter((campaign) =>
+                            campaign.leads.some(
+                              (lead) => lead.applicationId === app.id,
+                            ),
+                          )
+                          .map((campaign) => campaign.name)
+                          .join(", ") || `Unassigned lead ${index + 1}`}
                       </option>
                     ))}
                   </select>
                 </label>
+                <div aria-label="Lead campaign">
+                  <h3>Assigned campaign</h3>
+                  <p className="ln-muted">
+                    {campaignNames || "Unassigned campaign"}
+                  </p>
+                  <h3>Sales funnel</h3>
+                  <p className="ln-muted">
+                    {funnelNames || "Unassigned funnel"}
+                  </p>
+                </div>
                 <strong className="ln-loan-amount">
                   {application.amount > 0
                     ? formatINR(application.amount)
@@ -408,7 +814,7 @@ function ConversationPanel({
                 />
               </>
             ) : (
-              <p className="ln-muted">No loan application yet.</p>
+              <p className="ln-muted">No lead yet.</p>
             )}
           </div>
           {application && (
@@ -438,7 +844,8 @@ function ConversationPanel({
                 </label>
               ))}
               <p className="ln-help-text">
-                Demo checklist. Use a secure applicant portal for actual files.
+                Receipt checklist. View uploaded files and verification in the
+                CRM Documents tab.
               </p>
             </div>
           )}
@@ -517,6 +924,8 @@ export function ContactDrawer(
 }
 
 export function InboxPage(props: WorkspacePageProps) {
+  const staff = useStaff();
+  const summaries = useMessageSummaries();
   const [selectedId, setSelectedId] = useState(
     props.data.contacts[0]?.id ?? "",
   );
@@ -525,7 +934,17 @@ export function InboxPage(props: WorkspacePageProps) {
   const contact = props.data.contacts.find((item) => item.id === selectedId);
   const contacts = props.data.contacts.filter(
     (item) =>
-      (!owner || item.owner === owner) &&
+      (!owner ||
+        (staff
+          ? staff.assignments.some(
+              (assignment) =>
+                assignment.principalId === owner &&
+                props.data.applications.some(
+                  (lead) =>
+                    lead.id === assignment.leadId && lead.contactId === item.id,
+                ),
+            )
+          : item.owner === owner)) &&
       `${item.name} ${item.phone}`.toLowerCase().includes(search.toLowerCase()),
   );
   return (
@@ -553,22 +972,20 @@ export function InboxPage(props: WorkspacePageProps) {
               onChange={(event) => setOwner(event.target.value)}
             >
               <option value="">All advisors</option>
-              {[...new Set(props.data.contacts.map((item) => item.owner))].map(
-                (name) => (
-                  <option key={name}>{name}</option>
-                ),
-              )}
+              {staff
+                ? staff.members.map((member) => (
+                    <option key={member.principalId} value={member.principalId}>
+                      {member.displayName}
+                    </option>
+                  ))
+                : [
+                    ...new Set(props.data.contacts.map((item) => item.owner)),
+                  ].map((name) => <option key={name}>{name}</option>)}
             </select>
           </div>
           <div className="ln-inbox-contacts">
             {contacts.map((item) => {
-              const latest = props.data.messages
-                .filter(
-                  (message) =>
-                    message.contactId === item.id &&
-                    message.direction !== "note",
-                )
-                .at(-1);
+              const latest = summaries.get(item.id)?.latestMessage;
               return (
                 <button
                   className={`ln-inbox-contact ${selectedId === item.id ? "is-active" : ""}`}

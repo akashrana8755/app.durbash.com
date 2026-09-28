@@ -592,6 +592,7 @@ export function loadConfig(env?: NodeJS.ProcessEnv): KernelConfig {
     },
     channel: channelConfig(env, processMode),
     llm: llmConfig(env, processMode),
+    knowledgeGeneration: knowledgeGenerationConfig(env, processMode),
     logging: {
       level: logLevel,
       pretty: boolean(env, "LOG_PRETTY", environment === "development"),
@@ -760,6 +761,12 @@ function loadRuntimeEnvironment(
     remove(name);
   }
   const processMode = env["KERNEL_PROCESS_MODE"] ?? "all";
+  if (
+    processMode === "worker" ||
+    (env["KNOWLEDGE_QA_PROVIDER"] ?? "extractive") !== "openai"
+  ) {
+    remove("KNOWLEDGE_QA_OPENAI_API_KEY");
+  }
   if ((env["LLM_PROVIDER"] ?? "fake") === "fake") {
     for (const name of openAiCredentialEnvironmentNames) remove(name);
   }
@@ -836,4 +843,38 @@ export function requireMigrationDatabaseUrl(config: KernelConfig): string {
     );
   }
   return config.database.migrationUrl;
+}
+
+function knowledgeGenerationConfig(
+  env: NodeJS.ProcessEnv,
+  processMode: string,
+): KernelConfig["knowledgeGeneration"] {
+  const provider = env["KNOWLEDGE_QA_PROVIDER"] ?? "extractive";
+  if (provider !== "extractive" && provider !== "openai")
+    throw configFailure("KNOWLEDGE_QA_PROVIDER must be extractive or openai");
+  const model = env["KNOWLEDGE_QA_MODEL"] ?? "gpt-4.1-mini-2025-04-14";
+  if (provider === "openai" && !phase11OpenAiModels.has(model))
+    throw configFailure(
+      "KNOWLEDGE_QA_MODEL must be a supported pinned OpenAI model",
+    );
+  if (
+    provider === "openai" &&
+    !boolean(env, "KNOWLEDGE_QA_DATA_EGRESS_ACKNOWLEDGED", false)
+  )
+    throw configFailure(
+      "AI document processing requires KNOWLEDGE_QA_DATA_EGRESS_ACKNOWLEDGED=true",
+    );
+  if (provider === "openai" && processMode === "all")
+    throw configFailure(
+      "AI document processing requires isolated api and worker process modes",
+    );
+  return {
+    provider,
+    apiKey:
+      provider === "openai" && processMode !== "worker"
+        ? required(env, "KNOWLEDGE_QA_OPENAI_API_KEY")
+        : null,
+    model,
+    timeoutMs: integer(env, "KNOWLEDGE_QA_TIMEOUT_MS", 25000),
+  };
 }

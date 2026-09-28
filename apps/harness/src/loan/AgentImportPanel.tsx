@@ -480,7 +480,7 @@ export function AgentImportPanel({
         <div className="ln-agent-save-bar">
           <p className="ln-muted">
             <Icon name="info" size={15} />
-            Saved in this browser. Live WhatsApp execution is not connected.
+            Saved to this workspace. Live WhatsApp execution is not connected.
           </p>
           <div className="ln-agent-actions">
             <button

@@ -1,0 +1,180 @@
+name: durbash-loan
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?required}
+      POSTGRES_USER: ${POSTGRES_USER:?required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      DURBASH_MIGRATOR_PASSWORD: ${DURBASH_MIGRATOR_PASSWORD:?required}
+      DURBASH_APP_PASSWORD: ${DURBASH_APP_PASSWORD:?required}
+      DURBASH_WORKER_PASSWORD: ${DURBASH_WORKER_PASSWORD:?required}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./source/database/bootstrap:/docker-entrypoint-initdb.d:ro
+    networks: [database]
+    healthcheck:
+      test:
+        [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 2g
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  api:
+    image: durbash-loan-api:${RELEASE_TAG:?required}
+    build:
+      context: ./source
+      dockerfile: deploy/contabo/Dockerfile
+      target: api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATABASE_URL: postgresql://durbash_app:${DURBASH_APP_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      LOAN_WORKSPACE_ID: ${DURBASH_WORKSPACE_ID:?required}
+      LOAN_PRINCIPAL_ID: ${DURBASH_PRINCIPAL_ID:?required}
+      LOAN_ACCESS_TOKEN_SHA256: ${LOAN_ACCESS_TOKEN_SHA256:-}
+      LOAN_ACCESS_TOKEN_EXPIRES_AT: ${LOAN_ACCESS_TOKEN_EXPIRES_AT:-}
+      LOAN_STAFF_ENABLED: ${LOAN_STAFF_ENABLED:-false}
+      LOAN_STAFF_APPLICATION_ORIGIN: ${LOAN_STAFF_APPLICATION_ORIGIN:-}
+      LOAN_STAFF_BOOTSTRAP_OWNER_EMAIL: ${LOAN_STAFF_BOOTSTRAP_OWNER_EMAIL:-}
+      LOAN_STAFF_OIDC_ISSUER: ${LOAN_STAFF_OIDC_ISSUER:-}
+      LOAN_STAFF_OIDC_AUTHORIZATION_ENDPOINT: ${LOAN_STAFF_OIDC_AUTHORIZATION_ENDPOINT:-}
+      LOAN_STAFF_OIDC_TOKEN_ENDPOINT: ${LOAN_STAFF_OIDC_TOKEN_ENDPOINT:-}
+      LOAN_STAFF_OIDC_JWKS_URL: ${LOAN_STAFF_OIDC_JWKS_URL:-}
+      LOAN_STAFF_OIDC_CLIENT_ID: ${LOAN_STAFF_OIDC_CLIENT_ID:-}
+      LOAN_STAFF_OIDC_CLIENT_SECRET: ${LOAN_STAFF_OIDC_CLIENT_SECRET:-}
+      LOAN_STAFF_SESSION_SECONDS: ${LOAN_STAFF_SESSION_SECONDS:-28800}
+      LOAN_STAFF_REQUIRED_ACR: ${LOAN_STAFF_REQUIRED_ACR:-}
+      LOAN_AUTOMATION_PRINCIPAL_ID: ${LOAN_AUTOMATION_PRINCIPAL_ID:-}
+      LOAN_AI_PROVIDER_ENCRYPTION_KEY: ${LOAN_AI_PROVIDER_ENCRYPTION_KEY:-}
+      ALLOW_LIVE_LLM: ${ALLOW_LIVE_LLM:-false}
+      LOAN_RESPONSE_MODEL: ${LOAN_RESPONSE_MODEL:-gpt-4.1-mini-2025-04-14}
+      LOAN_DOCUMENT_OCR_MODEL: ${LOAN_DOCUMENT_OCR_MODEL:-gpt-4.1-mini-2025-04-14}
+      LOAN_WHATSAPP_CLOUD_ENABLED: ${LOAN_WHATSAPP_CLOUD_ENABLED:-false}
+      LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: ${LOAN_WHATSAPP_CLOUD_ALLOW_LIVE:-false}
+      LOAN_WHATSAPP_CLOUD_ENCRYPTION_KEY: ${LOAN_WHATSAPP_CLOUD_ENCRYPTION_KEY:-}
+      LOAN_WHATSAPP_CLOUD_GRAPH_VERSION: ${LOAN_WHATSAPP_CLOUD_GRAPH_VERSION:-v23.0}
+      LOAN_WHATSAPP_CLOUD_PUBLIC_WEBHOOK_BASE_URL: ${LOAN_WHATSAPP_CLOUD_PUBLIC_WEBHOOK_BASE_URL:-}
+      LOAN_RESPONSE_ENABLED: ${LOAN_RESPONSE_ENABLED:-false}
+      LOAN_RESPONSE_PROVIDER: ${LOAN_RESPONSE_PROVIDER:-openai}
+      LOAN_DOCUMENT_STORAGE_DIR: ${LOAN_DOCUMENT_STORAGE_DIR:-/data/loan-private}
+      LOAN_DOCUMENT_EXTRACTION_ENABLED: ${LOAN_DOCUMENT_EXTRACTION_ENABLED:-false}
+      LOAN_DOCUMENT_OCR_PROVIDER: ${LOAN_DOCUMENT_OCR_PROVIDER:-disabled}
+    volumes:
+      - type: bind
+        source: ./private-files
+        target: /data/loan-private
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [database, application, identity]
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 100
+    stop_grace_period: 45s
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  knowledge-worker:
+    image: durbash-loan-api:${RELEASE_TAG:?required}
+    command: [node, dist/loan-knowledge-worker.js]
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      WORKER_DATABASE_URL: postgresql://durbash_worker:${DURBASH_WORKER_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      LOAN_WORKSPACE_ID: ${DURBASH_WORKSPACE_ID:?required}
+      LOAN_KNOWLEDGE_WORKER_PRINCIPAL_ID: ${LOAN_KNOWLEDGE_WORKER_PRINCIPAL_ID:?required}
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [database]
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 100
+    stop_grace_period: 60s
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "const h=JSON.parse(require('node:fs').readFileSync('/tmp/knowledge-worker-health.json','utf8'));process.kill(h.pid,0);process.exit(Date.now()-h.checkedAt<90000?0:1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  web:
+    image: durbash-loan-web:${RELEASE_TAG:?required}
+    build:
+      context: ./source
+      dockerfile: deploy/contabo/Dockerfile
+      target: web
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    networks:
+      application:
+      proxy:
+        aliases: [durbash-loan-web]
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 100
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  migrate:
+    profiles: [tools]
+    image: durbash-loan-api:${RELEASE_TAG:?required}
+    command: [node, dist/loan-migrate.js]
+    environment:
+      NODE_ENV: production
+      MIGRATION_DATABASE_URL: postgresql://durbash_migrator:${DURBASH_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    networks: [database]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: *logging
+
+networks:
+  database: { internal: true }
+  application: { internal: true }
+  # OIDC token exchange and signing-key retrieval require outbound HTTPS.
+  # No API port is published on the host.
+  identity: {}
+  proxy:
+    external: true
+    name: durbash-proxy
+volumes:
+  postgres_data:

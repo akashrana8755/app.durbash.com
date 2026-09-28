@@ -9,6 +9,7 @@ import type {
 import { makeId } from "./types";
 import { Badge, Icon } from "./ui";
 import { validateFollowUp } from "./followups";
+import { templateStatusLabel } from "./template-status";
 import "./FollowUpEditor.css";
 
 const weekDays = [
@@ -340,7 +341,7 @@ export function FollowUpEditor({
                       </div>
                       <div className="ln-followup-template-fields">
                         <label className="ln-field">
-                          <span>Approved template</span>
+                          <span>Message template</span>
                           <select
                             value={step.templateId}
                             aria-label={`Message ${index + 1} template`}
@@ -358,12 +359,12 @@ export function FollowUpEditor({
                               <option value={step.templateId}>
                                 {selected
                                   ? `${selected.name} · unavailable`
-                                  : "Select an approved template"}
+                                  : "Select a ready template"}
                               </option>
                             )}
                             {available.map((item) => (
                               <option key={item.id} value={item.id}>
-                                {item.name}
+                                {item.name} · {templateStatusLabel(item)}
                               </option>
                             ))}
                           </select>
@@ -531,7 +532,7 @@ export function FollowUpEditor({
                 <div className="ln-followup-bubble">
                   <p>
                     {previewTemplate?.body ??
-                      "Select an approved template to preview your message."}
+                      "Select a ready template to preview your message."}
                   </p>
                   <span>
                     10:00 <Icon name="check-check" size={14} />
@@ -684,7 +685,7 @@ export function FollowUpEditor({
               {changedStages.length > 1
                 ? `Saves changes across ${changedStages.length} stages. `
                 : ""}
-              Saved in this browser. No live WhatsApp messages are sent.
+              Saved to this workspace. No live WhatsApp messages are sent.
             </span>
           </p>
           <div>

@@ -130,6 +130,7 @@ export class PostgresKnowledgeRepository implements KnowledgeRepository {
         ON assignment.workspace_id = chunk.workspace_id
        AND assignment.knowledge_base_id = chunk.knowledge_base_id
        AND assignment.agent_id = ${query.agentId}::uuid
+       AND assignment.revoked_at IS NULL
       WHERE chunk.workspace_id = ${scope.workspaceId}::uuid
         AND chunk.knowledge_base_id = ${query.knowledgeBaseId}::uuid
         AND version.lifecycle_status = 'READY'
@@ -203,6 +204,7 @@ export class PostgresKnowledgeRepository implements KnowledgeRepository {
           ON assignment.workspace_id = chunk.workspace_id
          AND assignment.knowledge_base_id = chunk.knowledge_base_id
          AND assignment.agent_id = ${query.agentId}::uuid
+       AND assignment.revoked_at IS NULL
         WHERE chunk.workspace_id = ${scope.workspaceId}::uuid
           AND chunk.knowledge_base_id = ${query.knowledgeBaseId}::uuid
           AND version.lifecycle_status = 'READY'

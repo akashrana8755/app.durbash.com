@@ -31,6 +31,33 @@ production boot, not a production release.
 
 ## What is implemented
 
+### Loan-agency UI persistence
+
+The loan workspace at `/` now defaults to authenticated PostgreSQL storage through
+`GET`/`POST /api/v1/loan-workspace`. Customer/application records, campaigns, agent
+JSON, templates, funnels, tasks, messages, and document metadata are stored in
+tenant-scoped `loan` tables. Saves are transactional and reject stale revisions.
+The interface supports explicit import of an old browser workspace into an empty
+server workspace, save/error feedback, and recovery downloads. Offline local
+fixtures remain available only with `VITE_LOAN_DATA_MODE=demo`.
+
+The loan UI is deployed at `https://app.durbash.com` using a dedicated production
+persistence API. See the [Contabo operations guide](deploy/contabo/README.md),
+[local storage setup](docs/runbooks/loan-ui-postgres.md), and
+[UI feature guide](apps/harness/LOAN_UI.md). This adds storage only; it does not
+connect WhatsApp delivery, live follow-up scheduling, applicant file storage, or
+the UI's agent configuration to the kernel runtime. The existing production boot
+restrictions remain in place.
+
+The separate local Whap test runtime connects campaign agents, the context engine,
+guarded CRM/funnel tools, response delivery, and staged follow-ups. Private lead
+documents support opt-in background extraction: readable PDFs are parsed locally;
+scans and photos use OpenAI when explicitly configured. Results stay with their
+original lead and remain unverified. See the
+[document extraction runbook](docs/runbooks/loan-document-extraction.md). This does
+not add OCR to the shared campaign knowledge ingestion pipeline or enable it in
+the production persistence deployment.
+
 ### Phase 0 foundation
 
 - A TypeScript/pnpm modular monolith with enforced package boundaries.

@@ -1,0 +1,86 @@
+.ln-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 14px 0;
+}
+.ln-library-picker {
+  border: 1px solid #e7dde5;
+  border-radius: 10px;
+  padding: 14px;
+  margin: 12px 0;
+  background: #fff;
+}
+.ln-library-picker header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.ln-library-picker h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.ln-library-options {
+  max-height: 230px;
+  overflow-y: auto;
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+.ln-library-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid #eee6ec;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.ln-library-option span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.ln-library-option strong {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.ln-library-option small {
+  color: #796c79;
+  font-size: 10px;
+}
+.ln-library-selection,
+.ln-message-document {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #ded4db;
+  border-radius: 9px;
+  padding: 12px;
+  margin: 10px 0;
+}
+.ln-library-selection > div,
+.ln-message-document > div {
+  min-width: 0;
+  flex: 1;
+}
+.ln-library-selection strong,
+.ln-message-document strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.ln-library-selection small,
+.ln-message-document small {
+  font-size: 10px;
+  color: #736574;
+}
+.ln-message-document {
+  background: rgba(255, 255, 255, 0.65);
+  margin: 5px 0;
+}
+.ln-message-document button {
+  flex-shrink: 0;
+}

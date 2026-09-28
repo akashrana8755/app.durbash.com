@@ -11,6 +11,7 @@ import {
   createApplication,
   type KernelApplication,
 } from "../composition/index.js";
+import { KERNEL_MIGRATION_VERSION } from "../composition/schema-version.js";
 import {
   loadTestConfig,
   principalA,
@@ -187,7 +188,7 @@ describe("Phase 6 product dependency perimeter", () => {
     const operationalStatus = status.json<OperationalStatusResponse>();
     expect(operationalStatus).toMatchObject({
       lifecycle: "READY",
-      migrationVersion: 36,
+      migrationVersion: KERNEL_MIGRATION_VERSION,
     });
     expect(typeof operationalStatus.queuedJobs).toBe("number");
     expect(typeof operationalStatus.deadLetterOutboxEvents).toBe("number");

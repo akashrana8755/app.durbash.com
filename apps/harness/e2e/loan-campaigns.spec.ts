@@ -1,4 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { LoanData } from "../src/loan/types";
+
+async function workspace(page: Page): Promise<LoanData> {
+  return page.evaluate(
+    () =>
+      JSON.parse(
+        window.localStorage.getItem("durbash.loan-workspace.v1")!,
+      ) as LoanData,
+  );
+}
 
 async function startDraft(page: Page, name: string) {
   await page
@@ -55,9 +65,9 @@ test("a filtered campaign lead opens WhatsApp context and retains filters when c
   await expect(
     conversation.getByText("WhatsApp", { exact: true }),
   ).toBeVisible();
-  await expect(conversation.getByLabel("Active application")).toBeVisible();
+  await expect(conversation.getByLabel("Active lead")).toBeVisible();
   await expect(
-    conversation.getByRole("heading", { name: /Loan applications/ }),
+    conversation.getByRole("heading", { name: /Leads/ }),
   ).toBeVisible();
   await conversation
     .getByRole("button", { name: "Close conversation" })
@@ -80,6 +90,7 @@ test("a filtered campaign lead opens WhatsApp context and retains filters when c
 test("creates a complete group campaign draft and restores it after reload", async ({
   page,
 }) => {
+  const before = await workspace(page);
   const name = "Home loan follow-up test";
   const wizard = await startDraft(page, name);
   await wizard
@@ -106,7 +117,7 @@ test("creates a complete group campaign draft and restores it after reload", asy
     .getByRole("combobox", { name: "Template language", exact: true })
     .selectOption("English");
   await wizard
-    .getByRole("combobox", { name: "Approved template", exact: true })
+    .getByRole("combobox", { name: "Message template", exact: true })
     .selectOption("template-3");
   await expect(wizard.locator(".ln-template-bubble")).toContainText("Ananya");
   await expect(wizard.locator(".ln-template-bubble")).toContainText(
@@ -136,10 +147,38 @@ test("creates a complete group campaign draft and restores it after reload", asy
     .getByRole("button", { name: "Save campaign draft", exact: true })
     .click();
 
+  const saved = await workspace(page);
+  const created = saved.campaigns.find((campaign) => campaign.name === name)!;
+  expect(created.leads).toHaveLength(4);
+  for (const lead of created.leads) {
+    expect(lead).toMatchObject({ delivery: "Pending", replied: false });
+    expect(
+      before.applications.some(
+        (application) => application.id === lead.applicationId,
+      ),
+    ).toBe(false);
+    expect(
+      saved.applications.find(
+        (application) => application.id === lead.applicationId,
+      ),
+    ).toMatchObject({
+      contactId: lead.contactId,
+      product: "Home loan",
+      stage: "New enquiry",
+    });
+  }
+  expect(
+    saved.applications.filter((application) =>
+      before.applications.some((existing) => existing.id === application.id),
+    ),
+  ).toEqual(before.applications);
+  expect(saved.messages).toEqual(before.messages);
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
-  await expect(page.getByRole("status")).toContainText(
-    "no WhatsApp messages were sent",
-  );
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: /no WhatsApp messages were sent/i }),
+  ).toBeVisible();
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(5);
   await expect(page.getByLabel("Campaign configuration")).toContainText(
     "Arjun Mehta",
@@ -148,20 +187,31 @@ test("creates a complete group campaign draft and restores it after reload", asy
     "Welcome to Durbash",
   );
   await page.reload();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "All campaigns", exact: true })
+    .click();
   await page
     .getByRole("button", { name: `View campaign ${name}`, exact: true })
     .click();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(5);
   await expect(page.getByLabel("Campaign configuration")).toContainText(
-    "1 shared documents",
+    "1 assigned document",
   );
+  await expect(
+    page.getByRole("link", {
+      name: "Open shared document Home loan advisor guide.pdf",
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(page.getByText("Draft", { exact: true })).toBeVisible();
 });
 
 test("CSV imports exclude duplicates, invalid numbers and absent or withdrawn consent", async ({
   page,
 }) => {
+  const before = await workspace(page);
   const wizard = await startDraft(page, "Verified imported audience");
   await wizard.getByRole("button", { name: /Import customers/ }).click();
   await wizard.getByLabel("Upload customer CSV").setInputFiles({
@@ -214,12 +264,34 @@ test("CSV imports exclude duplicates, invalid numbers and absent or withdrawn co
   await expect(
     table.getByText("Unknown consent", { exact: true }),
   ).not.toBeVisible();
+  const saved = await workspace(page);
+  const importedCampaign = saved.campaigns.find(
+    (campaign) => campaign.name === "Verified imported audience",
+  )!;
+  const priyaLead = importedCampaign.leads.find(
+    (lead) => lead.contactId === "contact-1",
+  )!;
+  expect(priyaLead.applicationId).toBeTruthy();
+  expect(
+    before.applications.some(
+      (application) => application.id === priyaLead.applicationId,
+    ),
+  ).toBe(false);
+  expect(
+    saved.applications.find(
+      (application) => application.id === "application-17",
+    ),
+  ).toEqual(
+    before.applications.find(
+      (application) => application.id === "application-17",
+    ),
+  );
   await table
     .getByRole("button", { name: "Open WhatsApp conversation with Priya Shah" })
     .click();
   await expect(
     page
       .getByRole("dialog", { name: "Priya Shah conversation" })
-      .getByLabel("Active application"),
-  ).toHaveValue("application-17");
+      .getByLabel("Active lead"),
+  ).toHaveValue(priyaLead.applicationId!);
 });

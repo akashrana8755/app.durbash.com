@@ -34,7 +34,8 @@
     "agent:model:publish": "pnpm --filter @durbash/kernel agent:model:publish",
     "agent:model:restore-fake": "pnpm --filter @durbash/kernel agent:model:restore-fake",
     "auth:token": "pnpm --filter @durbash/kernel auth:token",
-    "ci": "pnpm format:check && pnpm lint && pnpm architecture:check && pnpm typecheck && pnpm test && pnpm eval:smoke && pnpm build"
+    "ci": "pnpm format:check && pnpm lint && pnpm architecture:check && pnpm typecheck && pnpm test && pnpm eval:smoke && pnpm build",
+    "dev:whap-ui": "node scripts/whap-ui/server.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

@@ -29,20 +29,20 @@ export function applicationOutcome(
 
 function timestamp(now: string) {
   if (!Number.isFinite(Date.parse(now))) {
-    throw new Error("Enter a valid date for this application change.");
+    throw new Error("Enter a valid date for this lead change.");
   }
   return new Date(now).toISOString();
 }
 
 function requireActiveStage(stage: ApplicationStage) {
   if (!activeApplicationStages.some((item) => item === stage)) {
-    throw new Error("Choose an active application stage.");
+    throw new Error("Choose an active lead stage.");
   }
 }
 
 function requireReason(reason: string) {
   const trimmed = reason.trim();
-  if (!trimmed) throw new Error("Enter a reason for this application change.");
+  if (!trimmed) throw new Error("Enter a reason for this lead change.");
   if (trimmed.length > 2000)
     throw new Error("Keep the reason within 2,000 characters.");
   return trimmed;
@@ -54,9 +54,7 @@ export function changeApplicationStage(
   now = new Date().toISOString(),
 ): LoanApplication {
   if (isApplicationClosed(application)) {
-    throw new Error(
-      "Reopen the application with a reason before changing its stage.",
-    );
+    throw new Error("Reopen the lead with a reason before changing its stage.");
   }
   requireActiveStage(stage);
   if (stage === application.stage) return application;
@@ -70,7 +68,7 @@ export function closeApplication(
   now = new Date().toISOString(),
 ): LoanApplication {
   if (isApplicationClosed(application))
-    throw new Error("This application is already closed.");
+    throw new Error("This lead is already closed.");
   if (!closureOutcomes.includes(outcome))
     throw new Error("Choose a closure outcome.");
   const savedReason = requireReason(reason);
@@ -100,7 +98,7 @@ export function reopenApplication(
   now = new Date().toISOString(),
 ): LoanApplication {
   if (!isApplicationClosed(application))
-    throw new Error("This application is already active.");
+    throw new Error("This lead is already active.");
   requireActiveStage(stage);
   const savedReason = requireReason(reason);
   const at = timestamp(now);

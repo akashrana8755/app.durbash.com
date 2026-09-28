@@ -15,3 +15,7 @@ test-results/
 evaluation/reports/
 .env.test
 .env.production
+
+.pnpm-store/
+deploy/contabo/private-files/
+deploy/contabo/backups/

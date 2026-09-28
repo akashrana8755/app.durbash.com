@@ -13,12 +13,24 @@ import {
   type Campaign,
   type Contact,
   type LibraryDocument,
+  type LoanApplication,
   type LoanData,
   type LoanProduct,
   type WorkspacePageProps,
 } from "./types";
 import { Avatar, Badge, EmptyState, Icon, PageHeader } from "./ui";
 import { importCampaignAudience, type AudienceImport } from "./campaigns-utils";
+import { createLead, initialCampaignStage } from "./campaign-leads";
+import { useWorkspaceActions } from "./WorkspaceActions";
+import { campaignLaunchSummary } from "./outbound-api";
+import { useCampaignLaunch } from "./useCampaignLaunch";
+import { useStaff } from "./Staff";
+import { templateStatusLabel } from "./template-status";
+import { loanPageHref, useLoanLocation } from "./navigation";
+import {
+  CampaignConfiguration,
+  CampaignScheduleDialog,
+} from "./CampaignConfiguration";
 import "./CampaignsPage.css";
 
 const statusTone = (status: Campaign["status"]) =>
@@ -81,9 +93,11 @@ export function CampaignsPage({
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("All campaigns");
   const [product, setProduct] = useState("All loan products");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const location = useLoanLocation();
+  const selectedId = location.params.get("campaign");
   const [wizard, setWizard] = useState(false);
   const [notice, setNotice] = useState("");
+  const workspace = useWorkspaceActions();
   const [leadSearch, setLeadSearch] = useState("");
   const [stage, setStage] = useState("All stages");
   const [owner, setOwner] = useState("All owners");
@@ -91,8 +105,15 @@ export function CampaignsPage({
   const selected = data.campaigns.find(
     (campaign) => campaign.id === selectedId,
   );
+  const staff = useStaff();
+  const launch = useCampaignLaunch(
+    workspace,
+    selected,
+    staff?.session.user.principalId ?? "",
+  );
+  const launching = launch.busy && launch.enabled;
   const openCampaign = (id: string) => {
-    setSelectedId(id);
+    window.location.hash = loanPageHref("Campaigns", { campaign: id });
     setLeadSearch("");
     setStage("All stages");
     setOwner("All owners");
@@ -123,18 +144,15 @@ export function CampaignsPage({
       ),
     }));
     setNotice(
-      `“${campaign.name}” is ${next.toLowerCase()} in this demo. No WhatsApp messages were sent.`,
+      workspace?.capabilities
+        ? `“${campaign.name}” is ${next.toLowerCase()}. Automated sending follows the campaign’s saved status.`
+        : `“${campaign.name}” is ${next.toLowerCase()} in this workspace. No message was sent.`,
     );
   };
 
   let content: ReactNode;
   if (selected) {
     const stats = campaignStats(selected, data);
-    const agent = data.agents.find((item) => item.id === selected.agentId);
-    const funnel = data.funnels.find((item) => item.id === selected.funnelId);
-    const template = data.templates.find(
-      (item) => item.id === selected.templateId,
-    );
     const leads = selected.leads.flatMap((lead) => {
       const contact = data.contacts.find((item) => item.id === lead.contactId);
       const application = data.applications.find(
@@ -169,7 +187,9 @@ export function CampaignsPage({
       <>
         <button
           className="ln-button-ghost ln-campaign-back"
-          onClick={() => setSelectedId(null)}
+          onClick={() => {
+            window.location.hash = loanPageHref("Campaigns");
+          }}
         >
           <Icon name="arrow-left" size={16} /> All campaigns
         </button>
@@ -182,24 +202,102 @@ export function CampaignsPage({
               <Badge tone={statusTone(selected.status)}>
                 {selected.status}
               </Badge>
+              {(selected.status === "Draft" ||
+                selected.status === "Scheduled" ||
+                launch.commandId !== null ||
+                launch.launch !== null) && (
+                <button
+                  className="ln-button ln-button-primary"
+                  disabled={
+                    launching ||
+                    !launch.enabled ||
+                    !launch.discovered ||
+                    launch.denied
+                  }
+                  title={
+                    launch.commandId || launch.launch
+                      ? "Check the saved launch without submitting another request"
+                      : workspace?.capabilities?.campaignLaunch
+                        ? "Queue eligible leads for the opening template through the campaign’s connection"
+                        : "Connect a workspace with outbound delivery to start this campaign"
+                  }
+                  onClick={launch.start}
+                >
+                  <Icon name="play" size={15} />{" "}
+                  {launching
+                    ? launch.discovered
+                      ? "Checking launch…"
+                      : "Checking previous launch…"
+                    : launch.commandId !== null || launch.launch !== null
+                      ? "Check launch"
+                      : "Start campaign"}
+                </button>
+              )}
               {selected.status === "Active" ? (
                 <button
                   className="ln-button-secondary"
+                  disabled={launching || Boolean(workspace && !workspace.ready)}
                   onClick={() => updateStatus(selected, "Paused")}
                 >
-                  <Icon name="pause" size={15} /> Pause demo
+                  <Icon name="pause" size={15} /> Pause campaign
                 </button>
               ) : selected.status === "Paused" ? (
                 <button
                   className="ln-button ln-button-primary"
+                  disabled={launching || Boolean(workspace && !workspace.ready)}
                   onClick={() => updateStatus(selected, "Active")}
                 >
-                  <Icon name="play" size={15} /> Resume demo
+                  <Icon name="play" size={15} /> Resume campaign
                 </button>
               ) : null}
             </div>
           }
         />
+        {launch.enabled &&
+          (launch.launch || launch.error || launch.commandId) && (
+            <div
+              className="ln-campaign-notice"
+              role={launch.error ? "alert" : "status"}
+              aria-label="Campaign launch status"
+            >
+              <div>
+                {launch.error ? (
+                  <p>{launch.error}</p>
+                ) : launch.launch ? (
+                  <p>{campaignLaunchSummary(launch.launch)}</p>
+                ) : (
+                  <p>
+                    Submitting the campaign launch. No delivery has been
+                    confirmed yet.
+                  </p>
+                )}
+                {launch.error && launch.commandId && (
+                  <p>
+                    Request {launch.commandId} is retained. Checking its status
+                    will not resend messages.
+                  </p>
+                )}
+              </div>
+              {launch.retryAvailable && !launch.denied && (
+                <button
+                  className="ln-button-secondary"
+                  disabled={launch.busy}
+                  onClick={launch.retry}
+                >
+                  Retry same launch request
+                </button>
+              )}
+              {!launch.denied && (launch.error || launch.launch) && (
+                <button
+                  className="ln-button-secondary"
+                  disabled={launch.busy}
+                  onClick={launch.check}
+                >
+                  Refresh launch status
+                </button>
+              )}
+            </div>
+          )}
         <div className="ln-campaign-metrics">
           <Metric
             label="Audience"
@@ -232,45 +330,18 @@ export function CampaignsPage({
             icon="arrow-up-right"
           />
         </div>
-        <section
-          className="ln-panel ln-campaign-detail-info"
-          aria-label="Campaign configuration"
-        >
-          <div>
-            <span className="ln-campaign-label">AI AGENT</span>
-            <strong>
-              <span className="ln-agent-dot" />
-              {agent?.name ?? "Unassigned"}
-            </strong>
-            <span className="ln-muted">Human owner: {selected.owner}</span>
-          </div>
-          <div>
-            <span className="ln-campaign-label">SALES FUNNEL</span>
-            <strong>{funnel?.name ?? selected.product}</strong>
-            <span className="ln-muted">{selected.objective}</span>
-          </div>
-          <div>
-            <span className="ln-campaign-label">MESSAGE TEMPLATE</span>
-            <strong>{template?.name ?? "No template selected"}</strong>
-            <span className="ln-muted">
-              {template?.language ?? "—"} · {selected.documentIds.length} shared
-              documents
-            </span>
-          </div>
-          <div>
-            <span className="ln-campaign-label">SCHEDULE · IST</span>
-            <strong>{dateLabel(selected.schedule)}</strong>
-            <span className="ln-muted">
-              {selected.schedule && !Number.isNaN(Date.parse(selected.schedule))
-                ? new Date(selected.schedule).toLocaleTimeString("en-IN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    timeZone: "Asia/Kolkata",
-                  })
-                : "Saved as a draft"}
-            </span>
-          </div>
-        </section>
+        <CampaignConfiguration campaign={selected} data={data} />
+        {location.params.get("view") === "schedule" && (
+          <CampaignScheduleDialog
+            campaign={selected}
+            data={data}
+            onClose={() => {
+              window.location.hash = loanPageHref("Campaigns", {
+                campaign: selected.id,
+              });
+            }}
+          />
+        )}
         <section className="ln-panel ln-campaign-leads">
           <div className="ln-campaign-section-head">
             <div>
@@ -279,7 +350,7 @@ export function CampaignsPage({
                 <span className="ln-count">{selected.leads.length}</span>
               </h2>
               <p className="ln-muted">
-                Every conversation, with the application context you need.
+                Every conversation, with the lead context you need.
               </p>
             </div>
             <button
@@ -332,7 +403,7 @@ export function CampaignsPage({
                 <thead>
                   <tr>
                     <th>Customer</th>
-                    <th>Application stage</th>
+                    <th>Lead stage</th>
                     <th>Loan amount</th>
                     <th>Delivery / reply</th>
                     <th>Owner</th>
@@ -417,7 +488,7 @@ export function CampaignsPage({
           ) : (
             <EmptyState
               title="No leads match these filters"
-              description="Try another name, application stage, owner or reply status."
+              description="Try another name, lead stage, owner or reply status."
               action={
                 <button
                   className="ln-button-secondary"
@@ -688,12 +759,6 @@ export function CampaignsPage({
               and an agent that speaks their language.
             </p>
           </div>
-          <button
-            className="ln-button-ghost"
-            onClick={() => onNavigate("AI Insights")}
-          >
-            Explore insights <Icon name="arrow-right" size={16} />
-          </button>
         </div>
       </>
     );
@@ -717,7 +782,7 @@ export function CampaignsPage({
         <CampaignWizard
           data={data}
           onClose={() => setWizard(false)}
-          onSave={(campaign, contacts, documents) => {
+          onSave={(campaign, contacts, documents, applications) => {
             onChange((current) => ({
               ...current,
               contacts: [
@@ -728,12 +793,13 @@ export function CampaignsPage({
                 ),
               ],
               documents: [...current.documents, ...documents],
+              applications: [...applications, ...current.applications],
               campaigns: [campaign, ...current.campaigns],
             }));
             setWizard(false);
             openCampaign(campaign.id);
             setNotice(
-              "Campaign draft saved. This is a local demo; no WhatsApp messages were sent.",
+              "Campaign draft saved to this workspace. No WhatsApp messages were sent.",
             );
           }}
         />
@@ -804,6 +870,7 @@ interface WizardProps {
     campaign: Campaign,
     contacts: Contact[],
     documents: LibraryDocument[],
+    applications: LoanApplication[],
   ) => void;
 }
 function CampaignWizard({ data, onClose, onSave }: WizardProps) {
@@ -884,8 +951,7 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
       : (imported?.contacts[0]?.name ??
         data.contacts.find((contact) => contact.id === eligibleIds[0])?.name);
   const preview = (
-    selectedTemplate?.body ??
-    "Select an approved template to preview your message."
+    selectedTemplate?.body ?? "Select a ready template to preview your message."
   )
     .replace(
       /\{\{\s*(1|name|customer_name)\s*\}\}/g,
@@ -929,7 +995,7 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
       target === 3 &&
       (!selectedTemplate || selectedTemplate.status !== "Approved")
     )
-      return "Select an approved WhatsApp template.";
+      return "Select a ready message template.";
     if (target === 3 && agent && !agent.languages.includes(language))
       return `${agent.name} does not support ${language}. Choose a supported template language or a different agent.`;
     if (
@@ -973,27 +1039,44 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
       agentId,
       owner: owner.trim(),
       audience: source === "group" ? group : `Import: ${importName}`,
-      leads: eligibleIds.map((contactId) => ({
-        contactId,
-        applicationId: data.applications.find(
-          (application) =>
-            application.contactId === contactId &&
-            application.product === product,
-        )?.id,
-        delivery: "Pending",
-        replied: false,
-      })),
+      leads: [],
       documentIds,
       funnelId,
       templateId,
       schedule: scheduleMode === "scheduled" ? `${schedule}+05:30` : "",
       createdAt: new Date().toISOString(),
     };
-    onSave(
-      campaign,
-      newContacts,
-      uploads.filter((document) => documentIds.includes(document.id)),
-    );
+    try {
+      initialCampaignStage(data, campaign);
+      let withLeads: LoanData = {
+        ...data,
+        contacts: [...data.contacts, ...newContacts],
+        campaigns: [campaign, ...data.campaigns],
+      };
+      const applications: LoanApplication[] = [];
+      for (const contactId of eligibleIds) {
+        withLeads = createLead(withLeads, campaign.id, {
+          id: makeId(),
+          contactId,
+          amount: 0,
+          lender: "Not assigned",
+          now: campaign.createdAt,
+        });
+        applications.push(withLeads.applications[0]!);
+      }
+      onSave(
+        withLeads.campaigns[0]!,
+        newContacts,
+        uploads.filter((document) => documentIds.includes(document.id)),
+        applications,
+      );
+    } catch (issue) {
+      setError(
+        issue instanceof Error
+          ? issue.message
+          : "Could not create campaign leads.",
+      );
+    }
   };
   const importCSV = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -1377,8 +1460,8 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
               </div>
               <p className="ln-wizard-small">
                 Agent references provide context. Customer handouts are intended
-                to be shared. Private applicant documents belong to their
-                application.
+                to be shared. Private applicant documents belong to their lead
+                record.
               </p>
               <div className="ln-wizard-documents">
                 {documents.map((document) => (
@@ -1441,8 +1524,8 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
                 </label>
               </div>
               <p className="ln-wizard-small">
-                Demo uploads save the file name, size and purpose locally. File
-                contents are not uploaded or retained.
+                Uploads save the file name, size and purpose to this workspace.
+                File contents are not uploaded or retained.
               </p>
             </>
           )}
@@ -1450,8 +1533,7 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
             <>
               <h3 tabIndex={-1}>Make the first message count</h3>
               <p className="ln-muted">
-                Choose an approved WhatsApp template and preview the
-                conversation.
+                Choose a ready message template and preview the conversation.
               </p>
               <div className="ln-wizard-message-layout">
                 <div>
@@ -1476,7 +1558,7 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
                     </select>
                   </label>
                   <label className="ln-field">
-                    Approved template
+                    Message template
                     <select
                       value={templateId}
                       onChange={(event) => setTemplateId(event.target.value)}
@@ -1486,7 +1568,7 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
                       </option>
                       {templates.map((item) => (
                         <option key={item.id} value={item.id}>
-                          {item.name}
+                          {item.name} · {templateStatusLabel(item)}
                         </option>
                       ))}
                     </select>
@@ -1516,8 +1598,10 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
                     </label>
                   )}
                   <p className="ln-wizard-small">
-                    Your campaign is saved as a draft. Scheduling is a saved
-                    preference in this demo and does not send messages.
+                    Your campaign is saved as a draft. Use Start campaign on its
+                    detail page to activate its leads and send the first
+                    message. A saved date is a planning preference; it does not
+                    start the campaign automatically.
                   </p>
                 </div>
                 <div className="ln-template-phone">
@@ -1601,7 +1685,7 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
                 <ReviewItem
                   label="WhatsApp template"
                   value={selectedTemplate?.name ?? "—"}
-                  detail={`${language} · Approved`}
+                  detail={`${language} · ${selectedTemplate ? templateStatusLabel(selectedTemplate) : "Ready template"}`}
                 />
                 <ReviewItem
                   label="Schedule preference"

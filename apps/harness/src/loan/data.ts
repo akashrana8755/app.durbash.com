@@ -1,3 +1,4 @@
+import { isLoanData } from "./workspace-store";
 import { applicationStages, loanProducts, type LoanData } from "./types";
 
 export const LOAN_STORAGE_KEY = "durbash.loan-workspace.v1";
@@ -319,32 +320,20 @@ export function createSeedData(): LoanData {
   };
 }
 
-export function loadLoanData(): LoanData {
+/** Reads the previous browser workspace only for explicit import or demo mode. */
+export function readBrowserWorkspace(): LoanData | null {
   try {
     const raw = localStorage.getItem(LOAN_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<LoanData>;
-      const keys = [
-        "contacts",
-        "applications",
-        "campaigns",
-        "agents",
-        "templates",
-        "documents",
-        "funnels",
-        "tasks",
-        "messages",
-      ] as const;
-      if (
-        parsed.version === 1 &&
-        keys.every((key) => Array.isArray(parsed[key]))
-      )
-        return parsed as LoanData;
-    }
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isLoanData(parsed) ? parsed : null;
   } catch {
-    /* Start a fresh demo if this browser has unavailable or invalid storage. */
+    return null;
   }
-  return createSeedData();
+}
+
+export function loadLoanData(): LoanData {
+  return readBrowserWorkspace() ?? createSeedData();
 }
 
 export function saveLoanData(data: LoanData): boolean {

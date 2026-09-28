@@ -60,7 +60,7 @@ test("closed reply windows require approved templates and opted-out customers ca
     page.getByRole("button", { name: "Save demo reply", exact: true }),
   ).toBeDisabled();
   await page
-    .getByRole("combobox", { name: "Approved template", exact: true })
+    .getByRole("combobox", { name: "Message template", exact: true })
     .selectOption("template-1");
   await expect(page.locator(".ln-template-preview")).toContainText("Vikram");
   await expect(page.locator(".ln-template-preview")).not.toContainText("{{");
@@ -108,7 +108,7 @@ test("the reply window is checked at submit even between timer updates", async (
     .getByRole("button", { name: "Save demo reply", exact: true })
     .click();
   await expect(
-    page.getByRole("combobox", { name: "Approved template", exact: true }),
+    page.getByRole("combobox", { name: "Message template", exact: true }),
   ).toBeVisible();
   await expect(
     page

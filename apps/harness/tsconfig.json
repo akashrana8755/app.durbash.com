@@ -19,5 +19,12 @@
     "target": "ES2022",
     "types": ["vite/client", "vitest/globals"]
   },
-  "include": ["src", "e2e", "playwright.config.ts", "vite.config.ts"]
+  "include": [
+    "src",
+    "e2e",
+    "e2e-server",
+    "playwright.config.ts",
+    "playwright.server.config.ts",
+    "vite.config.ts"
+  ]
 }

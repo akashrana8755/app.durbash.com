@@ -55,6 +55,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:unit
+      - name: Deployment preflight and monitoring tests
+        run: node --test deploy/contabo/*.test.mjs
+      - name: Backup and restore safety tests
+        run: python3 deploy/contabo/backup.test.py
 
   database-security:
     name: Database RLS and catalog security
@@ -221,6 +225,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @durbash/harness exec playwright install --with-deps chromium
       - run: pnpm --filter @durbash/harness test:e2e
+      - run: pnpm --filter @durbash/harness test:e2e:server
 
   security-hygiene:
     name: Dependency and secret hygiene

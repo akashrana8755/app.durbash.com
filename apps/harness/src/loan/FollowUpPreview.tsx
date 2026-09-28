@@ -1,4 +1,10 @@
+import {
+  useMessageSummaries,
+  useHistoryMode,
+  type MessageSummary,
+} from "./ConversationHistory";
 import { useEffect, useRef, useState } from "react";
+import { useWorkspaceActions } from "./WorkspaceActions";
 import {
   DEFAULT_CONTACT_MESSAGE_LIMIT,
   planFollowUps,
@@ -32,6 +38,7 @@ function contextForApplication(
   application: LoanApplication,
   startedAt: string,
   humanTakeover?: boolean,
+  summary?: MessageSummary,
 ): FollowUpPreviewContext {
   const messages = data.messages
     .filter((message) => message.contactId === application.contactId)
@@ -49,17 +56,23 @@ function contextForApplication(
     contactConsent:
       data.contacts.find((contact) => contact.id === application.contactId)
         ?.consent ?? "Unknown",
-    lastInboundAt: messages
-      .filter((message) => message.direction === "inbound")
-      .at(-1)?.at,
-    humanTakeover: humanTakeover ?? handoff?.text.includes("advisor") ?? false,
+    lastInboundAt:
+      summary?.lastInboundAt ??
+      messages.filter((message) => message.direction === "inbound").at(-1)?.at,
+    humanTakeover:
+      humanTakeover ??
+      summary?.humanTakeover ??
+      handoff?.text.includes("advisor") ??
+      false,
     actionCompleted:
       application.stage === "Documents pending" &&
       application.documents.length > 0 &&
       application.documents.every((document) => document.received),
-    otherOutboundAt: messages
-      .filter((message) => message.direction === "outbound")
-      .map((message) => message.at),
+    otherOutboundAt:
+      summary?.recentOutboundAt ??
+      messages
+        .filter((message) => message.direction === "outbound")
+        .map((message) => message.at),
   };
 }
 
@@ -76,6 +89,8 @@ export function FollowUpPreview({
   config: StageFollowUp;
   onClose: () => void;
 }) {
+  const summaries = useMessageSummaries();
+  const historyMode = useHistoryMode();
   const [applicationId, setApplicationId] = useState("");
   const [start, setStart] = useState(() =>
     asIndiaInput(new Date().toISOString()),
@@ -96,7 +111,15 @@ export function FollowUpPreview({
   const startedAt = validStart ? new Date(startMs).toISOString() : "";
   const context: FollowUpPreviewContext =
     application && validStart
-      ? contextForApplication(data, application, startedAt)
+      ? contextForApplication(
+          data,
+          application,
+          startedAt,
+          undefined,
+          historyMode === "server"
+            ? summaries.get(application.contactId)
+            : undefined,
+        )
       : { startedAt, contactConsent: "Opted in" };
   if (stage === "Closed" || stage === "Disbursed")
     context.applicationClosed = true;
@@ -115,9 +138,24 @@ export function FollowUpPreview({
       new Date(startMs - 60_000).toISOString(),
       startedAt,
     ];
-  const plan = validStart
+  let plan = validStart
     ? planFollowUps(config, data.templates, context)
     : undefined;
+  if (
+    historyMode === "server" &&
+    application &&
+    scenario !== "busy" &&
+    plan?.status === "planned" &&
+    needsOlderTiming(context.startedAt, summaries.get(application.contactId))
+  ) {
+    plan = {
+      ...plan,
+      status: "blocked",
+      reason:
+        "Historical timing needs older outgoing activity. Choose a stage entry time after the latest outgoing message, or use the sample customer.",
+      items: [],
+    };
+  }
   const ready = plan?.status === "planned";
   return (
     <section
@@ -193,7 +231,7 @@ export function FollowUpPreview({
             <option value="current">Use customer’s current state</option>
             <option value="silence">No response</option>
             <option value="reply">Customer replies</option>
-            <option value="stage">Application changes stage</option>
+            <option value="stage">Lead changes stage</option>
             <option value="completed">Required action completed</option>
             <option value="advisor">Advisor takes over</option>
             <option value="optout">Customer opts out</option>
@@ -214,9 +252,9 @@ export function FollowUpPreview({
       </p>
       {application && scenario !== "current" && (
         <p className="ln-muted">
-          This test keeps application closure, customer consent, advisor
-          takeover, and completed-action checks. Choose the sample customer to
-          test a condition in isolation.
+          This test keeps lead closure, customer consent, advisor takeover, and
+          completed-action checks. Choose the sample customer to test a
+          condition in isolation.
         </p>
       )}
       {!validStart && (
@@ -319,6 +357,10 @@ export function ApplicationFollowUpSummary({
   humanTakeover: boolean;
   onManage: () => void;
 }) {
+  const workspace = useWorkspaceActions();
+  const summaries = useMessageSummaries();
+  const historyMode = useHistoryMode();
+  const summary = summaries.get(application.contactId);
   const productFunnels = data.funnels.filter(
     (item) => item.product === application.product,
   );
@@ -330,14 +372,9 @@ export function ApplicationFollowUpSummary({
       .map((campaign) => campaign.funnelId),
   );
   const linkedFunnels = productFunnels.filter((item) => linkedIds.has(item.id));
-  const funnel =
-    linkedFunnels.length === 1
-      ? linkedFunnels[0]
-      : linkedFunnels.length === 0 && productFunnels.length === 1
-        ? productFunnels[0]
-        : undefined;
+  const funnel = linkedFunnels.length === 1 ? linkedFunnels[0] : undefined;
   const config = funnel?.followUps?.[application.stage];
-  const plan =
+  let plan =
     config && application.stageEnteredAt
       ? planFollowUps(
           config,
@@ -347,9 +384,23 @@ export function ApplicationFollowUpSummary({
             application,
             application.stageEnteredAt,
             humanTakeover,
+            historyMode === "server" ? summary : undefined,
           ),
         )
       : undefined;
+  const timingUnavailable =
+    historyMode === "server" &&
+    plan?.status === "planned" &&
+    needsOlderTiming(application.stageEnteredAt!, summary);
+  if (timingUnavailable && plan) {
+    plan = {
+      ...plan,
+      status: "blocked",
+      reason:
+        "The preview cannot estimate the next send from the available conversation history. Your configured follow-ups remain enabled.",
+      items: [],
+    };
+  }
   const next = plan?.items.find(
     (item) => item.kind === "message" && item.status === "planned",
   );
@@ -360,23 +411,23 @@ export function ApplicationFollowUpSummary({
         Stage follow-ups
       </h3>
       {isApplicationClosed(application) ? (
-        <p className="ln-muted">
-          This application is closed. Follow-ups are stopped.
-        </p>
+        <p className="ln-muted">This lead is closed. Follow-ups are stopped.</p>
       ) : !funnel ? (
         <p className="ln-muted">
           {linkedFunnels.length > 1
-            ? "This application is linked to multiple campaign funnels. Review its campaign assignments to choose the follow-up sequence."
-            : "No single funnel is assigned to this application. Select one when creating its campaign."}
+            ? "This lead is linked to multiple campaign funnels. Review its campaign assignments to choose the follow-up sequence."
+            : "No campaign funnel is assigned to this lead. Assign a campaign to use its follow-up sequence."}
         </p>
       ) : !config?.enabled ? (
         <p className="ln-muted">Follow-ups are off for {application.stage}.</p>
       ) : (
         <>
           <Badge tone={plan?.status === "planned" ? "orange" : "neutral"}>
-            {plan?.status === "planned"
-              ? "Preview only"
-              : (plan?.status ?? "Needs start time")}
+            {timingUnavailable
+              ? "Preview unavailable"
+              : plan?.status === "planned"
+                ? "Preview only"
+                : (plan?.status ?? "Needs start time")}
           </Badge>
           <p>
             {plan?.reason ??
@@ -385,8 +436,10 @@ export function ApplicationFollowUpSummary({
                 : "A stage entry time is needed to estimate the schedule.")}
           </p>
           <p className="ln-muted">
-            {config.steps.length} messages configured. Live scheduling is not
-            connected.
+            {config.steps.length} messages configured.{" "}
+            {workspace?.capabilities?.followUps
+              ? "Whap scheduling is enabled. This estimate does not replace the scheduler’s delivery record."
+              : "An enabled sender and scheduler are required for delivery."}
           </p>
         </>
       )}
@@ -394,5 +447,14 @@ export function ApplicationFollowUpSummary({
         Manage follow-ups <Icon name="arrow-right" size={14} />
       </button>
     </div>
+  );
+}
+
+// Two latest sends suffice for the two-message limit when simulating forward
+// from now. Do not present a historical simulation as complete with that summary.
+function needsOlderTiming(startedAt: string, summary?: MessageSummary) {
+  return (
+    (summary?.recentOutboundAt.length ?? 0) >= 2 &&
+    Date.parse(startedAt) < Date.parse(summary!.recentOutboundAt.at(-1)!)
   );
 }

@@ -31,7 +31,9 @@ export type Page =
   | "AI Agents"
   | "Templates"
   | "Library"
-  | "AI Insights";
+  | "Database"
+  | "Profile"
+  | "Settings";
 export interface Contact {
   id: string;
   name: string;
@@ -155,6 +157,7 @@ export interface Funnel {
   name: string;
   product: LoanProduct;
   stages: ApplicationStage[];
+  readyForAdvisorStage?: ApplicationStage;
   followUps?: Partial<Record<ApplicationStage, StageFollowUp>>;
 }
 export interface FollowUpStep {
@@ -195,6 +198,15 @@ export interface ConversationMessage {
   sender: string;
   at: string;
   templateId?: string;
+  deliveryStatus?: "sent" | "delivered" | "read" | "failed";
+  deliveryUpdatedAt?: string;
+  channel?: "whap" | "whatsapp-cloud";
+  documentAttachment?: {
+    libraryDocumentId: string;
+    fileName: string;
+    mimeType: string;
+    byteSize: number;
+  };
 }
 export interface LoanData {
   version: 1;

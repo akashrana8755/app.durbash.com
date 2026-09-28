@@ -15,7 +15,8 @@ try {
     ? loadLoanDocumentExtractionConfig()
     : undefined;
   // Staff can manage Library files before customer messaging is activated.
-  const directory = config.documentStorageDirectory;
+  const directory =
+    staff || cloudRuntime ? config.documentStorageDirectory : undefined;
   if (
     cloudRuntime &&
     (!staff || !config.automationPrincipalId || !response || !directory)

@@ -32,7 +32,9 @@ import { createLogger } from "../observability/index.js";
 import type { Phase1HttpService } from "../phase1/index.js";
 import type { LoanWorkspaceHttpService } from "../loan-workspace/http-service.js";
 import type { HumanReplyQueueService } from "../loan-workspace/human-reply-queue.js";
+import type { AdvisorQueueService } from "../loan-workspace/advisor-queue.js";
 import { registerHumanReplyQueueRoutes } from "../loan-workspace/human-reply-queue-routes.js";
+import { registerAdvisorQueueRoutes } from "../loan-workspace/advisor-queue-routes.js";
 import type { RuntimeLifecycle } from "../runtime/index.js";
 import { authenticateRequest, requirePermission } from "./authenticate.js";
 import { installErrorHandler } from "./error-handler.js";
@@ -74,6 +76,7 @@ export interface HttpDependencies {
   readonly phase1Service?: Phase1HttpService;
   readonly loanWorkspaceService?: LoanWorkspaceHttpService;
   readonly humanReplyQueueService?: HumanReplyQueueService;
+  readonly advisorQueueService?: AdvisorQueueService;
   readonly knowledgeService?: KnowledgeHttpService;
   readonly knowledgeCurationService?: KnowledgeCurationHttpService;
   readonly channelWebhookService?: SignedTwilioWebhookService;
@@ -202,6 +205,13 @@ export async function createHttpServer(
       requireLoanWorkspaceRead: requirePermission("loan:read"),
       requireLoanWorkspaceWrite: requirePermission("loan:write"),
       service: dependencies.loanWorkspaceService,
+    });
+  }
+  if (dependencies.advisorQueueService) {
+    registerAdvisorQueueRoutes(app, {
+      authenticate,
+      requireRead: requirePermission("loan:read"),
+      service: dependencies.advisorQueueService,
     });
   }
   if (dependencies.humanReplyQueueService) {

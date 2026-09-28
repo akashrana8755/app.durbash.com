@@ -32,6 +32,9 @@ DECLARE
         'loan'
     ]::text[];
     v_security_definer_functions text[] := ARRAY[
+        'loan.staff_admit_identity(text,text,text,text,text,uuid,text)',
+        'loan.staff_update_member(uuid,text,text)',
+        'loan.staff_update_profile(text,integer)',
         'loan.assert_current_actor(integer,text,text[])',
         'loan.lock_context_knowledge(text,text)',
         'knowledge.next_publication_job_id(uuid,uuid)',
@@ -54,6 +57,28 @@ DECLARE
         'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
     ]::text[];
 BEGIN
+    IF NOT pg_catalog.has_function_privilege('durbash_app','loan.staff_update_profile(text,integer)','EXECUTE')
+       OR pg_catalog.has_function_privilege('durbash_worker','loan.staff_update_profile(text,integer)','EXECUTE')
+       OR pg_catalog.has_column_privilege('durbash_app','loan.staff_bindings','display_name','UPDATE') THEN
+       RAISE EXCEPTION 'Staff display names must change only through the scoped self-profile function';
+    END IF;
+    IF NOT pg_catalog.has_table_privilege('durbash_app','loan.ai_provider_settings','SELECT')
+       OR NOT pg_catalog.has_table_privilege('durbash_app','loan.ai_provider_settings','INSERT')
+       OR NOT pg_catalog.has_table_privilege('durbash_app','loan.ai_provider_settings','UPDATE')
+       OR pg_catalog.has_table_privilege('durbash_app','loan.ai_provider_settings','DELETE')
+       OR pg_catalog.has_table_privilege('durbash_worker','loan.ai_provider_settings','SELECT,INSERT,UPDATE,DELETE') THEN
+       RAISE EXCEPTION 'AI provider settings must be accessible only through the application role without delete access';
+    END IF;
+    IF NOT pg_catalog.has_function_privilege('durbash_app','loan.staff_admit_identity(text,text,text,text,text,uuid,text)','EXECUTE')
+       OR pg_catalog.has_function_privilege('durbash_worker','loan.staff_admit_identity(text,text,text,text,text,uuid,text)','EXECUTE')
+       OR NOT pg_catalog.has_function_privilege('durbash_app','loan.staff_update_member(uuid,text,text)','EXECUTE')
+       OR pg_catalog.has_function_privilege('durbash_worker','loan.staff_update_member(uuid,text,text)','EXECUTE') THEN
+       RAISE EXCEPTION 'Staff identity functions must be callable only by the application role';
+    END IF;
+    IF pg_catalog.has_table_privilege('durbash_app','loan.staff_audit','UPDATE')
+       OR pg_catalog.has_table_privilege('durbash_app','loan.staff_audit','DELETE') THEN
+       RAISE EXCEPTION 'Staff audit records must be append-only';
+    END IF;
     IF NOT pg_catalog.has_function_privilege('durbash_app','loan.lock_context_knowledge(text,text)','EXECUTE')
        OR pg_catalog.has_function_privilege('durbash_worker','loan.lock_context_knowledge(text,text)','EXECUTE') THEN
        RAISE EXCEPTION 'loan knowledge fence must be callable only by the application role';
@@ -1336,8 +1361,10 @@ BEGIN
         END IF;
 
         IF NOT (
-            v_table.nspname IN ('platform', 'loan')
-            AND v_table.relname = 'workspaces'
+            (v_table.nspname IN ('platform', 'loan')
+             AND v_table.relname = 'workspaces')
+            -- Exactly one settings record per tenant; workspace_id is its key.
+            OR (v_table.nspname = 'loan' AND v_table.relname IN ('ai_provider_settings','whatsapp_cloud_settings'))
         ) AND COALESCE(v_pk_width, 0) < 2 THEN
             RAISE EXCEPTION 'tenant child table %.% must have a composite primary key',
                 v_table.nspname, v_table.relname;

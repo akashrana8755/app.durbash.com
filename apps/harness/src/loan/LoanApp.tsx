@@ -1,16 +1,22 @@
 import "./loan.css";
+import { useStaff, roleLabel } from "./Staff";
+import { SettingsPage } from "./SettingsPage";
+import { ProfilePage } from "./ProfilePage";
 import { useEffect, useState, type ReactNode } from "react";
 import { DemoHistoryProvider } from "./ConversationHistory";
 import { CampaignsPage } from "./CampaignsPage";
 import { ContactDrawer, InboxPage } from "./Conversation";
-import { createSeedData, loadLoanData, saveLoanData } from "./data";
+import { loadLoanData, saveLoanData } from "./data";
 import { isLoanDeployment } from "./deployment";
 import { ManagePage } from "./ManagePages";
 import { KnowledgePage } from "./KnowledgePage";
-import { CRMPage, DailyWorkPage, DashboardPage } from "./OperationsPages";
+import { CRMPage } from "./OperationsPages";
+import { DailyWorkPage } from "./DailyWorkPage";
+import { DashboardPage } from "./DashboardPage";
 import { isDemoMode, ServerWorkspace } from "./WorkspaceConnection";
 import type { Page, WorkspacePageProps } from "./types";
-import { Avatar, Icon } from "./ui";
+import { Icon } from "./ui";
+import { AccountMenu, type AccountAction } from "./AccountMenu";
 import { useWorkspaceActions } from "./WorkspaceActions";
 import { loanPageHref, readLoanLocation } from "./navigation";
 
@@ -38,7 +44,6 @@ const navigation: { label: string; pages: { name: Page; icon: string }[] }[] = [
       { name: "Templates", icon: "file" },
       { name: "Database", icon: "folder" },
       { name: "Library", icon: "folder" },
-      { name: "AI Insights", icon: "sparkles" },
     ],
   },
 ];
@@ -50,11 +55,19 @@ export function LoanApp() {
   if (!isLoanDeployment && isDemoMode) return <DemoLoanApp />;
   return (
     <ServerWorkspace>
-      {({ data, onChange, storageControls }) => (
+      {({
+        data,
+        onChange,
+        storageControls,
+        maintenanceControls,
+        accountAction,
+      }) => (
         <LoanWorkspace
           data={data}
           onChange={onChange}
           storageControls={storageControls}
+          maintenanceControls={maintenanceControls}
+          accountAction={accountAction}
         />
       )}
     </ServerWorkspace>
@@ -85,19 +98,52 @@ function LoanWorkspace({
   demo = false,
   storageError = false,
   storageControls,
+  maintenanceControls,
+  accountAction,
 }: {
   data: WorkspacePageProps["data"];
   onChange: WorkspacePageProps["onChange"];
   demo?: boolean;
   storageError?: boolean;
   storageControls?: ReactNode;
+  maintenanceControls?: ReactNode;
+  accountAction?: AccountAction;
 }) {
-  const [page, setPage] = useState<Page>(currentPage);
+  const staff = useStaff();
+  const advisor = staff?.session.user.role === "ADVISOR";
+  const allowedPage = (value: Page): Page =>
+    value === "Settings" && staff?.session.user.role !== "OWNER"
+      ? "Dashboard"
+      : value === "Profile" && !staff
+        ? "Dashboard"
+        : advisor &&
+            !["Dashboard", "Daily work", "Inbox", "CRM", "Profile"].includes(
+              value,
+            )
+          ? "CRM"
+          : value;
+  const [selectedPage, setPage] = useState<Page>(currentPage);
+  const page = allowedPage(selectedPage);
+  const navigationGroup = navigation.find((group) =>
+    group.pages.some((item) => item.name === page),
+  );
+  const breadcrumbSection = navigationGroup
+    ? navigationGroup.label[0] + navigationGroup.label.slice(1).toLowerCase()
+    : "Account";
   const workspace = useWorkspaceActions();
+  // The simulator runs on this computer and has no per-advisor data scope.
+  const whapTestUrl =
+    !demo &&
+    (!staff || staff.session.user.role === "OWNER") &&
+    workspace?.capabilityStatus === "configured" &&
+    workspace?.capabilities?.channel === "whap" &&
+    window.location.protocol === "http:" &&
+    ["127.0.0.1", "localhost"].includes(window.location.hostname)
+      ? `http://${window.location.hostname}:3311/`
+      : undefined;
   const [contactId, setContactId] = useState("");
   const [applicationId, setApplicationId] = useState<string>();
   const [mobileNav, setMobileNav] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
   useEffect(() => {
     const change = () => {
       setPage(currentPage());
@@ -151,71 +197,43 @@ function LoanWorkspace({
             height={372}
           />
         </a>
-        <div className="ln-workspace-switch">
-          <span className="ln-workspace-icon">
-            <Icon name="briefcase" size={17} />
-          </span>
-          <div>
-            <strong>Loan agency</strong>
-            <span>India workspace</span>
-          </div>
-          <span className="ln-workspace-tag">IN</span>
-        </div>
         <nav aria-label="Main navigation">
-          {navigation.map((group) => (
-            <div className="ln-nav-group" key={group.label}>
-              <span className="ln-nav-label">{group.label}</span>
-              {group.pages.map((item) => (
-                <button
-                  key={item.name}
-                  className={`ln-nav-item ${page === item.name ? "is-active" : ""}`}
-                  aria-current={page === item.name ? "page" : undefined}
-                  onClick={() => navigate(item.name)}
-                >
-                  <Icon name={item.icon} />
-                  <span>{item.name}</span>
-                  {item.name === "Daily work" && (
-                    <span className="ln-nav-count">{pendingTasks}</span>
-                  )}
-                  {item.name === "AI Insights" && (
-                    <span className="ln-nav-new">NEW</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          ))}
+          {navigation
+            .filter((group) => !advisor || group.label === "WORKSPACE")
+            .map((group) => (
+              <div className="ln-nav-group" key={group.label}>
+                <span className="ln-nav-label">{group.label}</span>
+                {group.pages
+                  .filter(
+                    (item) =>
+                      !advisor ||
+                      ["Dashboard", "Daily work", "Inbox", "CRM"].includes(
+                        item.name,
+                      ),
+                  )
+                  .map((item) => (
+                    <button
+                      key={item.name}
+                      className={`ln-nav-item ${page === item.name ? "is-active" : ""}`}
+                      aria-current={page === item.name ? "page" : undefined}
+                      onClick={() => navigate(item.name)}
+                    >
+                      <Icon name={item.icon} />
+                      <span>{item.name}</span>
+                      {item.name === "Daily work" && (
+                        <span className="ln-nav-count">{pendingTasks}</span>
+                      )}
+                    </button>
+                  ))}
+              </div>
+            ))}
         </nav>
-        <div className="ln-sidebar-bottom">
-          <div className="ln-channel-card">
-            <span className="ln-channel-icon">
-              <Icon name="messages" size={18} />
-            </span>
-            <div>
-              <strong>WhatsApp workspace</strong>
-              <span>
-                <i />{" "}
-                {demo
-                  ? "Demo · not connected"
-                  : workspace?.capabilities?.channel === "whap"
-                    ? "Whap simulator connected"
-                    : "Sender not configured"}
-              </span>
-            </div>
-          </div>
-          <button
-            className="ln-profile"
-            onClick={() => setHelpOpen((open) => !open)}
-            aria-expanded={helpOpen}
-          >
-            <Avatar name={demo ? "Neha Sharma" : "Workspace"} small />
-            <span>
-              <strong>{demo ? "Neha Sharma" : "Agency workspace"}</strong>
-              <small>
-                {demo ? "Workspace admin · Demo" : "Server connection"}
-              </small>
-            </span>
-            <Icon name="chevron-down" size={15} />
-          </button>
+        <div className="ln-sidebar-footer">
+          <img src="/durbash-icon.png" alt="" />
+          <span>
+            A little more connected.
+            <br />A lot more possible.
+          </span>
         </div>
       </aside>
       <div className="ln-app-body">
@@ -229,78 +247,77 @@ function LoanWorkspace({
             >
               <Icon name="menu" />
             </button>
-            <span className="ln-breadcrumb">
-              Workspace <Icon name="chevron-right" size={13} />
-              <strong>{page}</strong>
-            </span>
+            <nav className="ln-breadcrumb" aria-label="Breadcrumb">
+              <span className="ln-breadcrumb-section">{breadcrumbSection}</span>
+              <Icon name="chevron-right" size={13} />
+              <span aria-current="page" title={page}>
+                {page}
+              </span>
+            </nav>
+            {demo && <span className="ln-demo-label">Demo workspace</span>}
           </div>
           <div className="ln-topbar-right">
-            <span className="ln-demo-pill">
-              <span />
-              {demo ? "Demo workspace" : "Connected workspace"}
-            </span>
-            <span className="ln-topbar-time">India · IST</span>
-            <button
-              className="ln-icon-button"
-              aria-label="About this workspace"
-              onClick={() => setHelpOpen((open) => !open)}
-            >
-              <Icon name="help" size={19} />
-            </button>
+            {storageControls}
+            {demo && (
+              <span
+                className={`ln-save-status ${storageError ? "is-error" : ""}`}
+                role="status"
+              >
+                <i aria-hidden="true" />
+                {storageError ? "Couldn't save" : "Saved locally"}
+              </span>
+            )}
+            <AccountMenu
+              name={
+                staff?.session.user.displayName ??
+                (demo ? "Neha Sharma" : "Agency workspace")
+              }
+              email={staff?.session.user.email}
+              subtitle={
+                staff
+                  ? roleLabel(staff.session.user.role)
+                  : demo
+                    ? "Workspace admin · Demo"
+                    : "Server connection"
+              }
+              owner={staff?.session.user.role === "OWNER"}
+              profile={Boolean(staff)}
+              actions={accountAction ? [accountAction] : []}
+              whapTestUrl={whapTestUrl}
+            />
           </div>
         </header>
-        {helpOpen && (
-          <aside className="ln-workspace-help">
-            <div className="ln-title-row">
-              <h3>Your Durbash workspace</h3>
-              <button
-                className="ln-icon-button"
-                onClick={() => setHelpOpen(false)}
-                aria-label="Close workspace information"
-              >
-                <Icon name="x" />
-              </button>
+        {maintenanceControls}
+        {!demo &&
+          (workspace?.capabilityStatus === "unconfigured" ||
+            workspace?.capabilityStatus === "error") && (
+            <div className="ln-connection-notice" role="status">
+              <Icon name="messages" size={17} />
+              <p>
+                {workspace.capabilityStatus === "unconfigured"
+                  ? "Messaging is not configured. Your team can work with leads, but cannot send messages yet."
+                  : "Messaging setup couldn't be checked. Try again to confirm the available sending options."}
+              </p>
+              <div>
+                {workspace.refreshCapabilities && (
+                  <button
+                    type="button"
+                    className="ln-button-ghost"
+                    onClick={() => void workspace.refreshCapabilities?.()}
+                  >
+                    Check again
+                  </button>
+                )}
+                {staff?.session.user.role === "OWNER" ? (
+                  <a href={loanPageHref("Settings", { tab: "connections" })}>
+                    Connection settings <Icon name="arrow-right" size={13} />
+                  </a>
+                ) : (
+                  <span>Contact your workspace owner if this continues.</span>
+                )}
+              </div>
             </div>
-            <p>
-              {demo
-                ? "This interface uses fictional customers. Changes are saved in this browser."
-                : "Changes are saved to your workspace in PostgreSQL. Use Refresh latest to load changes from another browser."}{" "}
-              {workspace?.capabilities?.channel === "whap"
-                ? "This local workspace sends through the Whap simulator. Applicant uploads are available in CRM; verification and lender decisions require an advisor."
-                : "A configured channel is required for message delivery. Lender decisions require an advisor."}
-            </p>
-            <p>
-              Original Durbash orange theme and icon. Amounts in INR; schedules
-              in IST.
-            </p>
-            <div className="ln-title-row">
-              {!isLoanDeployment && (
-                <a className="ln-button-secondary" href="/developer">
-                  Developer harness <Icon name="arrow-up-right" size={14} />
-                </a>
-              )}
-              {demo && (
-                <button
-                  className="ln-button-ghost"
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Reset this demo? This removes the drafts, notes and other demo changes saved in this browser.",
-                      )
-                    ) {
-                      setData(createSeedData());
-                      setContactId("");
-                      setHelpOpen(false);
-                    }
-                  }}
-                >
-                  Reset demo
-                </button>
-              )}
-            </div>
-          </aside>
-        )}
-        {storageControls}
+          )}
         {storageError && (
           <p className="ln-storage-alert" role="alert">
             Browser storage is unavailable. Your changes will last for this
@@ -311,6 +328,8 @@ function LoanWorkspace({
           id="loan-main"
           className={`ln-main ${page === "Inbox" ? "ln-main-inbox" : ""}`}
         >
+          {page === "Settings" && <SettingsPage />}
+          {page === "Profile" && <ProfilePage />}
           {page === "Dashboard" && <DashboardPage {...props} />}
           {page === "Daily work" && <DailyWorkPage {...props} />}
           {page === "Inbox" && <InboxPage {...props} />}
@@ -322,27 +341,15 @@ function LoanWorkspace({
               onOpenLibrary={() => navigate("Library")}
             />
           )}
-          {[
-            "Funnels",
-            "AI Agents",
-            "Templates",
-            "Library",
-            "AI Insights",
-          ].includes(page) && <ManagePage {...props} page={page} />}
+          {["Funnels", "AI Agents", "Templates", "Library"].includes(page) && (
+            <ManagePage {...props} page={page} />
+          )}
         </main>
-        <footer className="ln-app-footer">
-          <span>
-            <img src="/durbash-icon.png" alt="" /> A little more connected. A
-            lot more possible.
-          </span>
-          <span>
-            {demo
-              ? "Fictional demo data · Saved on this device"
-              : workspace?.capabilities?.channel === "whap"
-                ? "PostgreSQL workspace · Whap simulator"
-                : "PostgreSQL workspace · Sender not configured"}
-          </span>
-        </footer>
+        {demo && (
+          <footer className="ln-app-footer">
+            <span>Fictional demo data · Saved on this device</span>
+          </footer>
+        )}
       </div>
       {contactId && (
         <ContactDrawer

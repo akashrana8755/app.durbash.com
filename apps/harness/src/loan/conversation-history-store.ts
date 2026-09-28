@@ -1,3 +1,4 @@
+import { loanFetch } from "./staff-http";
 import type { ConversationMessage } from "./types";
 import { WorkspaceRequestError } from "./workspace-store";
 import {
@@ -116,14 +117,13 @@ async function messageRequest(
 ): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await loanFetch(token, path, {
       method: message ? "POST" : "GET",
       headers: {
-        Authorization: `Bearer ${token}`,
         ...(message ? { "Content-Type": "application/json" } : {}),
       },
       body: message ? JSON.stringify(message) : undefined,
-      credentials: "omit",
+
       cache: "no-store",
       signal: AbortSignal.timeout(20_000),
     });

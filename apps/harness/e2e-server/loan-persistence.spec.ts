@@ -107,17 +107,13 @@ test("starts empty, saves across reloads, and disconnects without writing browse
     page.getByRole("button", { name: "Create funnel", exact: true }),
   ).not.toBeVisible();
   await connect(page);
-  await expect(
-    page.getByText("Saved to PostgreSQL", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   expect(writes).toBe(0);
   await expect(
     page.getByRole("heading", { name: "Home loan journey", exact: true }),
   ).not.toBeVisible();
   await addFunnel(page, "Server-backed home loan");
-  await expect(
-    page.getByText("Saved to PostgreSQL", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   expect(writes).toBe(1);
   expect(saved.data.funnels[0]?.name).toBe("Server-backed home loan");
   expect(
@@ -127,7 +123,8 @@ test("starts empty, saves across reloads, and disconnects without writing browse
   await expect(
     page.getByRole("heading", { name: "Server-backed home loan", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page.getByRole("button", { name: "Account menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Connect your workspace" }),
   ).toBeVisible();
@@ -212,9 +209,7 @@ test("never falls back to browser records and imports them only after explicit c
   await page
     .getByRole("button", { name: "Import browser workspace", exact: true })
     .click();
-  await expect(
-    page.getByText("Saved to PostgreSQL", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   expect(saved.data.contacts).toEqual(previous.contacts);
   expect(saved.data.messages).toEqual([]);
   expect(saved.messageSummaries[0]?.latestMessage).toEqual(
@@ -261,9 +256,7 @@ test("blocks editing on save failure, retries, and protects conflicting drafts",
   await expect(page.locator("[inert]")).toHaveCount(1);
   failure = 0;
   await dialog.getByRole("button", { name: "Retry save", exact: true }).click();
-  await expect(
-    page.getByText("Saved to PostgreSQL", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   expect(saved.data.funnels[0]?.name).toBe("Recovered draft");
   failure = 409;
   await addFunnel(page, "Conflicting draft");
@@ -328,4 +321,17 @@ test("expired authentication clears the token and keeps the draft available for 
   await expect(
     page.getByRole("button", { name: "Download unsaved draft", exact: true }),
   ).not.toBeVisible();
+});
+
+// These compatibility tests exercise the existing access-token mode.
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v1/loan-workspace/outbound/capabilities", (route) =>
+    route.fulfill({
+      status: 404,
+      json: { error: { message: "Sender not configured" } },
+    }),
+  );
+  await page.route("**/api/v1/loan-auth/config", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
 });

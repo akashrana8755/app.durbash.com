@@ -176,7 +176,7 @@ export function CampaignsPage({
       if (!uncertain) pendingLaunches.current.delete(campaign.id);
       await workspace.refreshMetadata();
       setNotice(
-        `${sent} of ${result.results.length} opening messages sent through Whap. ${uncertain ? "Some deliveries need confirmation. Check this launch again; uncertain messages require owner reconciliation and will not be resent." : result.status === "PARTIAL" ? "Some contacts were skipped; check their consent, active lead and campaign setup." : "The campaign is active and ready for replies."}`,
+        `${sent} of ${result.results.length} opening messages sent through the campaign’s messaging connection. ${uncertain ? "Some deliveries need confirmation. Check this launch again; uncertain messages require owner reconciliation and will not be resent." : result.status === "PARTIAL" ? "Some contacts were skipped; check their consent, active lead and campaign setup." : "The campaign is active and ready for replies."}`,
       );
     } catch (error) {
       setNotice(
@@ -253,7 +253,7 @@ export function CampaignsPage({
                   }
                   title={
                     workspace?.capabilities?.campaignLaunch
-                      ? "Activate eligible leads and send the opening template through Whap"
+                      ? "Activate eligible leads and send the opening template through the campaign’s connection"
                       : "Connect a workspace with outbound delivery to start this campaign"
                   }
                   onClick={() => void launchCampaign(selected)}
@@ -747,12 +747,6 @@ export function CampaignsPage({
               and an agent that speaks their language.
             </p>
           </div>
-          <button
-            className="ln-button-ghost"
-            onClick={() => onNavigate("AI Insights")}
-          >
-            Explore insights <Icon name="arrow-right" size={16} />
-          </button>
         </div>
       </>
     );

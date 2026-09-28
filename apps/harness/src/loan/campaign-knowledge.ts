@@ -1,3 +1,4 @@
+import { loanFetch } from "./staff-http";
 import { useEffect, useState } from "react";
 import { endpointUrl } from "../api";
 
@@ -29,14 +30,15 @@ export async function loadCampaignKnowledgeLinks(
   campaignId: string,
   signal: AbortSignal,
 ): Promise<CampaignKnowledgeLinks> {
-  const response = await fetch(
+  const response = await loanFetch(
+    token,
     endpointUrl(
       `/api/v1/loan-context/campaigns/${encodeURIComponent(campaignId)}/knowledge-links`,
     ),
     {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      headers: { Accept: "application/json" },
       cache: "no-store",
-      credentials: "omit",
+
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
     },
   );

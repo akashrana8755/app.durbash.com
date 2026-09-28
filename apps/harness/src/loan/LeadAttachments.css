@@ -187,3 +187,56 @@
 .la-technical > summary {
   cursor: pointer;
 }
+.la-document-data {
+  margin-top: 18px;
+}
+.la-document-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ln-border);
+}
+.la-document-section h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.la-document-facts td small {
+  display: block;
+  margin-top: 6px;
+  color: var(--ln-muted);
+  line-height: 1.5;
+}
+.la-document-facts td:last-child {
+  min-width: 190px;
+}
+.la-fact-sources {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.la-fact-sources li + li {
+  margin-top: 10px;
+}
+.la-fact-sources blockquote {
+  margin: 4px 0 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--ln-border);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.la-type-evidence > summary {
+  cursor: pointer;
+  color: var(--ln-muted);
+  font-size: 12px;
+}
+.la-type-evidence > summary:focus-visible {
+  outline: 2px solid var(--ln-brand);
+  outline-offset: 2px;
+}
+.la-type-evidence .la-fact-sources {
+  margin-top: 10px;
+}
+.la-missing-fields {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}

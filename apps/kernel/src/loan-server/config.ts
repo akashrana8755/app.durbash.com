@@ -6,8 +6,10 @@ export interface LoanServerConfig {
   readonly databaseUrl: string;
   readonly workspaceId: ReturnType<typeof workspaceId>;
   readonly principalId: ReturnType<typeof principalId>;
-  readonly tokenSha256: string;
-  readonly tokenExpiresAt: number;
+  readonly tokenSha256?: string;
+  readonly tokenExpiresAt?: number;
+  readonly staffEnabled?: boolean;
+  readonly automationPrincipalId?: ReturnType<typeof principalId>;
 }
 
 const maximumTokenLifetimeMs = 90 * 24 * 60 * 60 * 1000;
@@ -54,30 +56,50 @@ export function loadLoanServerConfig(
       "DATABASE_URL must identify a PostgreSQL database using durbash_app",
     );
   }
-  const tokenSha256 = required(env, "LOAN_ACCESS_TOKEN_SHA256");
-  if (!/^[a-f0-9]{64}$/.test(tokenSha256)) {
+  if (![undefined, "false", "true"].includes(env["LOAN_STAFF_ENABLED"]))
+    throw new Error("LOAN_STAFF_ENABLED must be true or false");
+  const staffEnabled = env["LOAN_STAFF_ENABLED"] === "true";
+  const tokenSha256 = staffEnabled
+    ? undefined
+    : required(env, "LOAN_ACCESS_TOKEN_SHA256");
+  if (tokenSha256 !== undefined && !/^[a-f0-9]{64}$/.test(tokenSha256)) {
     throw new Error("LOAN_ACCESS_TOKEN_SHA256 must be a SHA-256 hex digest");
   }
-  const expiration = required(env, "LOAN_ACCESS_TOKEN_EXPIRES_AT");
-  const tokenExpiresAt = Date.parse(expiration);
+  const expiration = staffEnabled
+    ? undefined
+    : required(env, "LOAN_ACCESS_TOKEN_EXPIRES_AT");
+  const tokenExpiresAt =
+    expiration === undefined ? undefined : Date.parse(expiration);
   if (
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(expiration) ||
-    !Number.isFinite(tokenExpiresAt) ||
-    tokenExpiresAt <= now ||
-    tokenExpiresAt > now + maximumTokenLifetimeMs
+    expiration !== undefined &&
+    tokenExpiresAt !== undefined &&
+    (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(expiration) ||
+      !Number.isFinite(tokenExpiresAt) ||
+      tokenExpiresAt <= now ||
+      tokenExpiresAt > now + maximumTokenLifetimeMs)
   ) {
     throw new Error(
       "LOAN_ACCESS_TOKEN_EXPIRES_AT must be a future UTC timestamp within 90 days",
     );
   }
+  const configuredPrincipalId = principalId(required(env, "LOAN_PRINCIPAL_ID"));
+  const automationPrincipalId = env["LOAN_AUTOMATION_PRINCIPAL_ID"]
+    ? principalId(required(env, "LOAN_AUTOMATION_PRINCIPAL_ID"))
+    : undefined;
+  if (automationPrincipalId === configuredPrincipalId)
+    throw new Error(
+      "The automation identity must be separate from the staff owner",
+    );
   return Object.freeze({
     host: host as LoanServerConfig["host"],
     port,
     databaseUrl,
     workspaceId: workspaceId(required(env, "LOAN_WORKSPACE_ID")),
-    principalId: principalId(required(env, "LOAN_PRINCIPAL_ID")),
-    tokenSha256,
-    tokenExpiresAt,
+    principalId: configuredPrincipalId,
+    ...(staffEnabled ? { staffEnabled: true } : {}),
+    ...(tokenSha256 === undefined ? {} : { tokenSha256 }),
+    ...(tokenExpiresAt === undefined ? {} : { tokenExpiresAt }),
+    ...(automationPrincipalId === undefined ? {} : { automationPrincipalId }),
   });
 }
 

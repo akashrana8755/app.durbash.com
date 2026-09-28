@@ -1,5 +1,22 @@
+import type { LoanStructuredDocumentSection } from "../loan-documents/contracts.js";
+
 /** Model proposals have no tenant, contact, campaign or lead selectors. */
 export interface LoanToolArguments {
+  readonly get_customer_document_fields: {
+    readonly attachmentId: string | null;
+    readonly documentType:
+      | "salary_slip"
+      | "bank_statement"
+      | "identity_document"
+      | "property_document"
+      | "other"
+      | null;
+    readonly fieldKeys: readonly string[];
+  };
+  readonly search_customer_documents: {
+    readonly attachmentId: string | null;
+    readonly query: string;
+  };
   readonly send_document: {
     readonly libraryDocumentId: string;
     readonly caption: string;
@@ -124,6 +141,7 @@ export interface LoanToolExecutionResult {
   readonly handoffMessageId?: string;
   /** Approved immutable file, queued for the turn's single outbound delivery. */
   readonly documentToSend?: LoanDocumentSendPlan;
+  readonly documentReads?: readonly LoanCustomerDocumentRead[];
 }
 
 export interface LoanDocumentSendPlan {
@@ -139,4 +157,32 @@ export interface LoanToolDefinition {
   readonly name: LoanToolName;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
+/** Private observations, scoped by the server; no authenticity/verification claim. */
+export interface LoanCustomerDocumentRead {
+  readonly actionId: string;
+  readonly tool: "get_customer_document_fields" | "search_customer_documents";
+  readonly status: "FOUND" | "EMPTY";
+  readonly truncated: boolean;
+  readonly documents: readonly {
+    readonly attachmentId: string;
+    readonly sourceSha256: string;
+    readonly documentType: string | null;
+    readonly verificationStatus: "UNVERIFIED";
+    readonly extractionStatus: "EXTRACTED" | "NEEDS_REVIEW";
+    readonly sections?: readonly LoanStructuredDocumentSection[];
+    readonly snippets?: readonly {
+      readonly pageNumber: number;
+      readonly excerpt: string;
+    }[];
+  }[];
+}
+export function isCustomerDocumentRead(
+  tool: LoanToolName,
+): tool is LoanCustomerDocumentRead["tool"] {
+  return (
+    tool === "get_customer_document_fields" ||
+    tool === "search_customer_documents"
+  );
 }

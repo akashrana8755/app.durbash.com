@@ -21,6 +21,7 @@ export function registerLoanOutboundRoutes(
     requireRead: preHandlerHookHandler;
     requireWrite: preHandlerHookHandler;
     followUps?: boolean;
+    channel?: "whap" | "whatsapp-cloud";
   },
 ): void {
   const closed = { additionalProperties: false } as const;
@@ -34,7 +35,7 @@ export function registerLoanOutboundRoutes(
     async (_request, reply) => {
       reply.header("cache-control", "no-store");
       return {
-        channel: "whap",
+        channel: dependencies.channel ?? "whap",
         campaignLaunch: true,
         advisorSend: true,
         followUps: dependencies.followUps === true,

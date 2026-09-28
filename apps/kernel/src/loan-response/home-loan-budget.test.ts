@@ -28,7 +28,7 @@ const artifact = (name: string) =>
 // Use the actual uploadable campaign fixture: a miniature graph would miss the
 // incident where agent instructions + immutable registry alone exceeded 32k.
 const data = JSON.parse(artifact("workspace.json")) as LoanWorkspaceData;
-const inputTokenLimit = 64_000;
+const inputTokenLimit = 128_000;
 const knowledge: LoanContextKnowledgeResult = {
   status: "FOUND",
   sourceFingerprint: "sample-checklist-v1",
@@ -183,7 +183,26 @@ function adapter(value: LoanTurnOutput) {
         {
           type: "message",
           role: "assistant",
-          content: [{ type: "output_text", text: JSON.stringify(value) }],
+          content: [
+            {
+              type: "output_text",
+              text: JSON.stringify({
+                ...value,
+                proposedActions: Object.fromEntries(
+                  TOOL_DEFINITIONS.map(({ name }) => {
+                    const action = value.proposedActions.find(
+                      (item) => item.tool === name,
+                    );
+                    if (!action) return [name, null];
+                    const slot = Object.fromEntries(
+                      Object.entries(action).filter(([key]) => key !== "id"),
+                    );
+                    return [name, slot];
+                  }),
+                ),
+              }),
+            },
+          ],
         },
       ],
     }),
@@ -198,7 +217,7 @@ function adapter(value: LoanTurnOutput) {
 }
 
 describe("complete home-loan campaign input budget", () => {
-  it("keeps the real uploaded agent, eight messages, summary, RAG and every immutable tool within the local 64k bound", () => {
+  it("keeps the real uploaded agent, eight messages, summary, RAG and every immutable tool within the local 128,000-byte bound", () => {
     expect(Value.Check(LoanWorkspaceDataSchema, data)).toBe(true);
     expect(data.agents[0]!.configuration!.document).toEqual(
       JSON.parse(artifact("home-loan-agent.json")),
@@ -213,7 +232,7 @@ describe("complete home-loan campaign input budget", () => {
       disposition: "BLOCKED",
       reasons: ["REQUIRED_CONTEXT_EXCEEDS_BUDGET"],
     });
-    const context = buildLoanContext(source, knowledge, "local-64k", {
+    const context = buildLoanContext(source, knowledge, "local-128k", {
       enableTools: true,
       inputTokenLimit,
       knowledgeTokenLimit: 2_500,
@@ -329,6 +348,173 @@ describe("complete home-loan campaign input budget", () => {
     );
   });
 
+  it("fits a persisted 37-message backlog without repeating evidence enums and returns to eight recent messages after summary maintenance", async () => {
+    const base = snapshot();
+    const history: LoanContextMessage[] = Array.from(
+      { length: 37 },
+      (_, index) => ({
+        ...base.input,
+        id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+        position: String(index + 5),
+        direction: index % 2 ? "outbound" : "inbound",
+        text: "नमूना होम लोन के दस्तावेज़ अभी सलाहकार को जाँचने हैं। The sample documents still need advisor verification.",
+      }),
+    );
+    const makeSource = (
+      messages: LoanContextMessage[],
+    ): LoanContextSnapshot => ({
+      ...base,
+      input: { ...base.input, position: "42" },
+      identity: { ...base.identity, admittedThroughPosition: "42" },
+      recentMessages: messages.slice(-8),
+      unsummarizedMessages: messages,
+    });
+    const build = (source: LoanContextSnapshot) =>
+      buildLoanContext(source, knowledge, "backlog", {
+        enableTools: true,
+        inputTokenLimit,
+      });
+    const summary: LoanTurnOutput = {
+      ...output(base),
+      proposedActions: [
+        {
+          id: "maintain-summary",
+          tool: "save_conversation_summary",
+          arguments: {
+            throughPosition: "42",
+            segments: [
+              {
+                scope: "LEAD",
+                text: "The fictional loan customer awaits advisor verification of sample documents.",
+                evidenceMessageIds: [base.input.id],
+              },
+            ],
+          },
+          evidenceMessageIds: [base.input.id],
+          evidenceAttachmentIds: [],
+        },
+      ],
+    };
+    const { model, fetch } = adapter(summary);
+    const size = (request: {
+      input: unknown[];
+      text: { format: { schema: unknown } };
+    }) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          messages: request.input,
+          availableTools: [],
+          responseFormat: request.text.format.schema,
+        }),
+      ) + 128;
+    await model.generate(build(makeSource(history)));
+    const initial = JSON.parse(fetch.mock.calls[0]![1]!.body as string) as {
+      input: { role: string; content: string }[];
+      text: { format: { schema: Record<string, unknown> } };
+    };
+    // Reproduce a near-limit persisted backlog without saving customer data in
+    // the fixture. Add plain text across messages, preserving all 37 entries.
+    let remaining = 62_000 - size(initial);
+    expect(remaining).toBeGreaterThan(0);
+    const padded = history.map((message, index) => {
+      const count = Math.ceil(remaining / (history.length - index));
+      remaining -= count;
+      return {
+        ...message,
+        text:
+          message.text +
+          " Sample customer repeats the loan enquiry."
+            .repeat(Math.ceil(count / 41))
+            .slice(0, count),
+      };
+    });
+    const source = makeSource(padded);
+    const context = build(source);
+    expect(context.disposition).toBe("READY");
+    expect(context.trace.summaryMaintenanceRequired).toBe(true);
+    const originalUser = context.llmRequest.messages.find(
+      (message) => message.role === "user",
+    )!.content;
+    expect(
+      (JSON.parse(originalUser) as { priorMessages: unknown[] }).priorMessages,
+    ).toHaveLength(37);
+    await model.generate(context);
+    const request = JSON.parse(
+      fetch.mock.calls[1]![1]!.body as string,
+    ) as typeof initial;
+    expect(size(request)).toBeLessThanOrEqual(64_000);
+    expect(
+      request.input.find((message) => message.role === "user")!.content,
+    ).toBe(originalUser);
+    expect(request.input[0]!.content).toContain(
+      JSON.stringify(
+        source.agent.configuration!.document.advanced_settings.advanced_prompt,
+      ),
+    );
+    const schema = request.text.format.schema;
+    const actions = (
+      schema["properties"] as Record<string, Record<string, unknown>>
+    )["proposedActions"]!;
+    expect(
+      (actions["properties"] as Record<string, Record<string, unknown>>)[
+        "save_conversation_summary"
+      ]!["type"],
+    ).toBe("object");
+    // The old three overlapping flat enums cross the former 64k limit.
+    const expanded = structuredClone(request);
+    const defs = expanded.text.format.schema["$defs"] as Record<
+      string,
+      Record<string, unknown>
+    >;
+    const messages = context.trace.includedMessageIds;
+    defs["summaryEvidenceId"] = {
+      type: "string",
+      enum: [
+        ...new Set([
+          ...messages,
+          ...(context.trace.summaryEvidenceMessageIds ?? []),
+        ]),
+      ],
+    };
+    defs["replyEvidenceRef"] = {
+      type: "string",
+      enum: [...messages, ...context.trace.knowledgeEvidenceIds],
+    };
+    expect(size(expanded)).toBeGreaterThan(64_000);
+    const reply: LoanContextMessage = {
+      ...source.input,
+      id: "backlog-reply",
+      position: "43",
+      direction: "outbound",
+      text: "An advisor will verify the sample documents.",
+    };
+    const nextInput = {
+      ...source.input,
+      id: "next-customer-input",
+      position: "44",
+      text: "What is the next step?",
+    };
+    const refreshed = build({
+      ...source,
+      input: nextInput,
+      identity: {
+        ...source.identity,
+        inboundMessageId: nextInput.id,
+        admittedThroughPosition: "44",
+      },
+      summary: { ...source.summary!, version: 2, throughPosition: "42" },
+      recentMessages: [...padded.slice(-6), source.input, reply],
+      unsummarizedMessages: [reply],
+    });
+    expect(refreshed.trace.summaryMaintenanceRequired).toBe(false);
+    const envelope = JSON.parse(
+      refreshed.llmRequest.messages.find((message) => message.role === "user")!
+        .content,
+    ) as { priorMessages: unknown[]; summary: { throughPosition: string } };
+    expect(envelope.priorMessages).toHaveLength(8);
+    expect(envelope.summary.throughPosition).toBe("42");
+  });
+
   it("still blocks an oversized valid multilingual continuation before calling the provider", async () => {
     const source = snapshot();
     const context = buildLoanContext(source, knowledge, "full-context", {
@@ -344,7 +530,7 @@ describe("complete home-loan campaign input budget", () => {
           tool: "save_conversation_summary",
           arguments: {
             throughPosition: source.input.position,
-            segments: Array.from({ length: 4 }, () => ({
+            segments: Array.from({ length: 10 }, () => ({
               scope: "LEAD" as const,
               text: "अ".repeat(3000),
               evidenceMessageIds: [source.input.id],
@@ -378,4 +564,202 @@ describe("complete home-loan campaign input budget", () => {
     ).rejects.toMatchObject({ code: "LOAN_RESPONSE_MODEL_INPUT_TOO_LARGE" });
     expect(fetch).not.toHaveBeenCalled();
   });
+});
+
+it("keeps two bounded document lookups with the real campaign inside the final-round budget", async () => {
+  const base = snapshot();
+  const source: LoanContextSnapshot = {
+    ...base,
+    unsummarizedMessages: [],
+    summary: {
+      version: 2,
+      throughPosition: base.input.position,
+      segments: [
+        {
+          scope: "LEAD",
+          campaignId: base.identity.campaignId,
+          leadId: base.identity.leadId,
+          text: "The fictional customer awaits advisor verification of income and property documents. ".repeat(
+            24,
+          ),
+          evidenceMessageIds: [base.input.id],
+        },
+      ],
+    },
+  };
+  const attachmentIds = ["lookup-file-1", "lookup-file-2", "lookup-file-3"];
+  const context = buildLoanContext(
+    {
+      ...source,
+      attachments: attachmentIds.map((id) => ({
+        id,
+        sourceMessageId: source.input.id,
+        fileName: `${id}.pdf`,
+        mimeType: "application/pdf",
+        status: "READY" as const,
+        documentType: "salary slip",
+        checklistItem: null,
+        leadId: source.identity.leadId,
+        campaignId: source.identity.campaignId,
+        extractionStatus: "SUCCEEDED" as const,
+      })),
+    },
+    knowledge,
+    "lookup-budget",
+    { enableTools: true, inputTokenLimit, knowledgeTokenLimit: 2500 },
+  );
+  const previous: LoanTurnOutput = {
+    ...output(source),
+    proposedActions: [
+      {
+        id: "save-summary",
+        tool: "save_conversation_summary",
+        arguments: {
+          throughPosition: source.input.position,
+          segments: source.summary!.segments.map((segment) => ({
+            scope: segment.scope,
+            text: segment.text,
+            evidenceMessageIds: segment.evidenceMessageIds,
+          })),
+        },
+        evidenceMessageIds: [source.input.id],
+        evidenceAttachmentIds: [],
+      },
+      {
+        id: "read-fields",
+        tool: "get_customer_document_fields",
+        arguments: {
+          attachmentId: null,
+          documentType: "salary_slip",
+          fieldKeys: ["netSalary"],
+        },
+        evidenceMessageIds: [source.input.id],
+        evidenceAttachmentIds: [],
+      },
+      {
+        id: "read-text",
+        tool: "search_customer_documents",
+        arguments: { attachmentId: null, query: "salary" },
+        evidenceMessageIds: [source.input.id],
+        evidenceAttachmentIds: [],
+      },
+    ],
+  };
+  const section = {
+    id: "section-1",
+    documentType: "salary_slip" as const,
+    status: "CLASSIFIED" as const,
+    pageNumbers: [1],
+    classificationEvidence: [{ pageNumber: 1, excerpt: "Salary slip" }],
+    fields: [
+      {
+        name: "netSalary",
+        valueType: "amount" as const,
+        value: "90000",
+        rawValue: "90000",
+        currency: "INR",
+        period: "August 2026",
+        status: "EXTRACTED" as const,
+        confidence: null,
+        evidence: [
+          { pageNumber: 1, excerpt: "Net salary INR 90000".padEnd(450, " ") },
+        ],
+      },
+    ],
+    missingFields: ["grossSalary"],
+    warnings: [],
+  };
+  const docs = attachmentIds.map((attachmentId) => ({
+    attachmentId,
+    sourceSha256: "a".repeat(64),
+    documentType: "salary slip",
+    verificationStatus: "UNVERIFIED" as const,
+    extractionStatus: "EXTRACTED" as const,
+  }));
+  const continuation: LoanResponseContinuation = {
+    round: 2,
+    previousOutput: previous,
+    toolResult: {
+      results: previous.proposedActions.map((action) => ({
+        actionId: action.id,
+        tool: action.tool,
+        status: "APPLIED",
+        code: "OK",
+      })),
+      workspaceRevision: context.sources.workspaceRevision,
+      summaryVersion: context.sources.summaryVersion,
+      suppressReply: false,
+      documentReads: [
+        {
+          actionId: "read-fields",
+          tool: "get_customer_document_fields",
+          status: "FOUND",
+          truncated: true,
+          documents: docs.map((doc) => ({ ...doc, sections: [section] })),
+        },
+        {
+          actionId: "read-text",
+          tool: "search_customer_documents",
+          status: "FOUND",
+          truncated: true,
+          documents: docs.map((doc) => ({
+            ...doc,
+            snippets: [
+              {
+                pageNumber: 1,
+                excerpt: "Salary observation ".padEnd(640, "x"),
+              },
+            ],
+          })),
+        },
+      ],
+    },
+  };
+  const { model, fetch } = adapter({ ...output(source), proposedActions: [] });
+  await model.generate(context, continuation);
+  expect(fetch).toHaveBeenCalledOnce();
+  const captured = JSON.parse(fetch.mock.calls[0]![1]!.body as string) as {
+    input: { content: string }[];
+  };
+  const envelope = captured.input
+    .map((message) => {
+      try {
+        return JSON.parse(message.content) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })
+    .find((value) => value?.["kind"] === "UNTRUSTED_TOOL_CONTINUATION")!;
+  expect(envelope["previousOutput"]).toMatchObject({
+    proposedActions: [
+      {
+        id: "save-summary",
+        tool: "save_conversation_summary",
+        arguments: { throughPosition: source.input.position },
+        committedSummaryInContext: { version: 2 },
+      },
+      { tool: "get_customer_document_fields" },
+      { tool: "search_customer_documents" },
+    ],
+  });
+  expect(JSON.stringify(envelope["previousOutput"])).not.toContain(
+    source.summary!.segments[0]!.text,
+  );
+  expect(JSON.stringify(context.llmRequest.messages)).toContain(
+    source.summary!.segments[0]!.text,
+  );
+  const request = JSON.parse(fetch.mock.calls[0]![1]!.body as string) as {
+    input: unknown[];
+    text: { format: { schema: unknown } };
+  };
+  expect(
+    Buffer.byteLength(
+      JSON.stringify({
+        messages: request.input,
+        availableTools: [],
+        responseFormat: request.text.format.schema,
+      }),
+      "utf8",
+    ),
+  ).toBeLessThanOrEqual(inputTokenLimit);
 });

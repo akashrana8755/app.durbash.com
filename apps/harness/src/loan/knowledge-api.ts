@@ -1,3 +1,4 @@
+import { loanFetch } from "./staff-http";
 import { endpointUrl } from "../api";
 import type { KnowledgeSourceLocation } from "@durbash/knowledge";
 
@@ -94,14 +95,13 @@ export async function knowledgeRequest<T>(
     );
   const headers: Record<string, string> = {
     Accept: "application/json",
-    Authorization: `Bearer ${token.trim()}`,
   };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.method && options.method !== "GET")
     headers["Idempotency-Key"] = options.idempotencyKey ?? crypto.randomUUID();
   let response: Response;
   try {
-    response = await fetch(endpointUrl(`/api/v1/knowledge${path}`), {
+    response = await loanFetch(token, endpointUrl(`/api/v1/knowledge${path}`), {
       method: options.method ?? "GET",
       headers,
       body:

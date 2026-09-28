@@ -24,9 +24,14 @@ import {
 import { PostgresLoanWorkspaceService } from "./postgres-loan-workspace-service.js";
 import { PostgresLoanWhatsappService } from "./postgres-loan-whatsapp-service.js";
 import type {
+  LoanDocumentExtractionEngine,
   LoanDocumentExtractionResult,
   LoanPrivateFileStore,
 } from "../loan-documents/contracts.js";
+import {
+  deriveLoanDocumentData,
+  unclassifiedLoanDocumentData,
+} from "../loan-documents/structured-facts.js";
 import { loadTestConfig } from "../testing/test-environment.js";
 
 const config = loadTestConfig();
@@ -116,6 +121,530 @@ const validResult = (): LoanDocumentExtractionResult => ({
 });
 
 describe("durable private-document extraction", () => {
+  it("resolves one extractor snapshot per batch and uses a changed model on the next tick", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    await uploaded(f.actor);
+    const firstResult = { ...validResult(), providerVersion: "model-a-v1" };
+    const secondResult = { ...validResult(), providerVersion: "model-b-v1" };
+    const firstExtract = vi.fn(async () => firstResult);
+    const secondExtract = vi.fn(async () => secondResult);
+    let selected: LoanDocumentExtractionEngine = {
+      provider: "native-test",
+      version: "model-a-v1",
+      extract: firstExtract,
+    };
+    const resolveExtractor = vi.fn(async () => selected);
+    const worker = new PostgresLoanDocumentExtractionService(
+      uow,
+      store,
+      { provider: "unused", version: "unused-v1", extract: f.extract },
+      f.clock,
+      { resolveExtractor },
+    );
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    firstExtract.mockImplementationOnce(async () => {
+      entered();
+      await pending;
+      return firstResult;
+    });
+    const inFlight = worker.tick(f.actor, { limit: 2 });
+    await started;
+    selected = {
+      provider: "native-test",
+      version: "model-b-v1",
+      extract: secondExtract,
+    };
+    release();
+    expect(await inFlight).toMatchObject({ discovered: 2, extracted: 2 });
+    expect(resolveExtractor).toHaveBeenCalledExactlyOnceWith(f.actor);
+    expect(firstExtract).toHaveBeenCalledTimes(2);
+    expect(secondExtract).not.toHaveBeenCalled();
+    await uploaded(f.actor);
+    expect(await worker.tick(f.actor)).toMatchObject({
+      discovered: 1,
+      extracted: 1,
+    });
+    expect(resolveExtractor).toHaveBeenCalledTimes(2);
+    expect(secondExtract).toHaveBeenCalledTimes(1);
+    expect(f.extract).not.toHaveBeenCalled();
+    const jobs = await admin.query<{
+      extractor_version: string;
+      result: LoanDocumentExtractionResult;
+    }>(
+      "SELECT extractor_version,result FROM loan.document_extraction_jobs WHERE workspace_id=$1 ORDER BY extractor_version",
+      [f.actor.workspaceId],
+    );
+    expect(
+      jobs.rows.map((job) => [
+        job.extractor_version,
+        job.result.providerVersion,
+      ]),
+    ).toEqual([
+      ["model-a-v1", "model-a-v1"],
+      ["model-a-v1", "model-a-v1"],
+      ["model-b-v1", "model-b-v1"],
+    ]);
+  });
+
+  it("retries with the current extractor before its first discovery and preserves retry command replay", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    const firstExtract = vi.fn(async () => ({
+      ...validResult(),
+      providerVersion: "model-a-v1",
+      needsReview: true,
+    }));
+    const secondResult = { ...validResult(), providerVersion: "model-b-v1" };
+    const secondExtract = vi.fn(async () => secondResult);
+    let selected: LoanDocumentExtractionEngine = {
+      provider: "native-test",
+      version: "model-a-v1",
+      extract: firstExtract,
+    };
+    const resolveExtractor = vi.fn(async () => selected);
+    const worker = new PostgresLoanDocumentExtractionService(
+      uow,
+      store,
+      { provider: "unused", version: "unused-v1", extract: f.extract },
+      f.clock,
+      { resolveExtractor },
+    );
+    expect((await worker.tick(f.actor)).needsReview).toBe(1);
+    selected = {
+      provider: "native-test",
+      version: "model-b-v1",
+      extract: secondExtract,
+    };
+    const attachment = (await documents.listForLead(f.actor, "lead-a"))[0]!;
+    const command = { commandId: randomUUID(), expectedSha256: sha(pdf) };
+    expect(await worker.retry(f.actor, attachment.id, command)).toMatchObject({
+      extraction: {
+        status: "QUEUED",
+        providerVersion: "model-b-v1",
+        attempts: 0,
+      },
+    });
+    expect(resolveExtractor).toHaveBeenCalledTimes(2);
+    expect((await worker.tick(f.actor)).extracted).toBe(1);
+    expect(firstExtract).toHaveBeenCalledTimes(1);
+    expect(secondExtract).toHaveBeenCalledTimes(1);
+    await worker.retry(f.actor, attachment.id, command);
+    expect((await worker.tick(f.actor)).processed).toBe(0);
+    expect(secondExtract).toHaveBeenCalledTimes(1);
+    expect(f.extract).not.toHaveBeenCalled();
+    const jobs = await admin.query<{
+      extractor_version: string;
+      status: string;
+      attempts: number;
+    }>(
+      "SELECT extractor_version,status,attempts FROM loan.document_extraction_jobs WHERE workspace_id=$1 ORDER BY extractor_version",
+      [f.actor.workspaceId],
+    );
+    expect(jobs.rows).toEqual([
+      { extractor_version: "model-a-v1", status: "NEEDS_REVIEW", attempts: 1 },
+      { extractor_version: "model-b-v1", status: "EXTRACTED", attempts: 1 },
+    ]);
+  });
+
+  it("a changed model waits for in-flight extraction and publishes its cached completion without another provider call", async () => {
+    const f = await fixture();
+    const upload = await uploaded(f.actor);
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const firstExtract = vi.fn(async () => {
+      entered();
+      await pending;
+      return { ...validResult(), providerVersion: "model-a-v1" };
+    });
+    const secondExtract = vi.fn(async () => ({
+      ...validResult(),
+      providerVersion: "model-b-v1",
+    }));
+    let selected: LoanDocumentExtractionEngine = {
+      provider: "native-test",
+      version: "model-a-v1",
+      extract: firstExtract,
+    };
+    const worker = new PostgresLoanDocumentExtractionService(
+      uow,
+      store,
+      { provider: "unused", version: "unused-v1", extract: f.extract },
+      f.clock,
+      { resolveExtractor: async () => selected },
+    );
+    const inFlight = worker.tick(f.actor);
+    await started;
+    selected = {
+      provider: "native-test",
+      version: "model-b-v1",
+      extract: secondExtract,
+    };
+    try {
+      expect(await worker.tick(f.actor)).toMatchObject({
+        discovered: 0,
+        processed: 0,
+      });
+      await responseLease(f.actor, upload.admissionId);
+    } finally {
+      release();
+      await inFlight;
+    }
+    expect((await inFlight).processed).toBe(0);
+    await clearResponseLease(f.actor);
+    expect(await worker.tick(f.actor)).toMatchObject({
+      discovered: 0,
+      extracted: 1,
+    });
+    expect(firstExtract).toHaveBeenCalledTimes(1);
+    expect(secondExtract).not.toHaveBeenCalled();
+    expect(f.extract).not.toHaveBeenCalled();
+    expect(
+      (await documents.listForLead(f.actor, "lead-a"))[0]?.extraction,
+    ).toMatchObject({
+      status: "EXTRACTED",
+      providerVersion: "model-a-v1",
+      attempts: 1,
+    });
+  });
+
+  it("switching back to an earlier model does not resume an old queued retry over a newer completed extraction", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    const firstExtract = vi
+      .fn(async () => validResult())
+      .mockRejectedValueOnce(
+        Object.assign(new Error("temporary provider failure"), {
+          code: "EXTRACTION_PROVIDER_UNAVAILABLE",
+          retryable: true,
+        }),
+      );
+    const secondExtract = vi.fn(async () => ({
+      ...validResult(),
+      providerVersion: "model-b-v1",
+    }));
+    const first: LoanDocumentExtractionEngine = {
+      provider: "native-test",
+      version: "model-a-v1",
+      extract: firstExtract,
+    };
+    let selected = first;
+    const worker = new PostgresLoanDocumentExtractionService(
+      uow,
+      store,
+      { provider: "unused", version: "unused-v1", extract: f.extract },
+      f.clock,
+      { resolveExtractor: async () => selected },
+    );
+    expect((await worker.tick(f.actor)).retried).toBe(1);
+    selected = {
+      provider: "native-test",
+      version: "model-b-v1",
+      extract: secondExtract,
+    };
+    expect(await worker.tick(f.actor)).toMatchObject({
+      discovered: 1,
+      extracted: 1,
+    });
+    selected = first;
+    f.now += 60_000;
+    expect(await worker.tick(f.actor)).toMatchObject({
+      discovered: 0,
+      processed: 0,
+    });
+    expect(firstExtract).toHaveBeenCalledTimes(1);
+    expect(secondExtract).toHaveBeenCalledTimes(1);
+    expect(
+      (await documents.listForLead(f.actor, "lead-a"))[0]?.extraction,
+    ).toMatchObject({
+      status: "EXTRACTED",
+      providerVersion: "model-b-v1",
+      attempts: 1,
+    });
+  });
+
+  it("fences an expired different-model call when resuming an existing queued recipe", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    const firstExtract = vi
+      .fn(async () => ({ ...validResult(), providerVersion: "model-a-v1" }))
+      .mockRejectedValueOnce(
+        Object.assign(new Error("temporary provider failure"), {
+          code: "EXTRACTION_PROVIDER_UNAVAILABLE",
+          retryable: true,
+        }),
+      );
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const secondExtract = vi.fn(async () => {
+      entered();
+      await pending;
+      return { ...validResult(), providerVersion: "model-b-stale" };
+    });
+    const first: LoanDocumentExtractionEngine = {
+      provider: "native-test",
+      version: "model-a-v1",
+      extract: firstExtract,
+    };
+    let selected = first;
+    const worker = new PostgresLoanDocumentExtractionService(
+      uow,
+      store,
+      { provider: "unused", version: "unused-v1", extract: f.extract },
+      f.clock,
+      { leaseMs: 1000, resolveExtractor: async () => selected },
+    );
+    expect((await worker.tick(f.actor)).retried).toBe(1);
+    selected = {
+      provider: "native-test",
+      version: "model-b-v1",
+      extract: secondExtract,
+    };
+    const oldRun = worker.tick(f.actor);
+    await started;
+    selected = first;
+    f.now += 60_000;
+    try {
+      expect((await worker.tick(f.actor)).extracted).toBe(1);
+    } finally {
+      release();
+      await oldRun;
+    }
+    expect((await oldRun).processed).toBe(0);
+    expect(
+      (await documents.listForLead(f.actor, "lead-a"))[0]?.extraction,
+    ).toMatchObject({
+      status: "EXTRACTED",
+      providerVersion: "model-a-v1",
+      attempts: 2,
+    });
+    expect(firstExtract).toHaveBeenCalledTimes(2);
+    expect(secondExtract).toHaveBeenCalledTimes(1);
+  });
+
+  it("persists typed observations and publishes source evidence to advisor review without changing CRM or verification", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    const before = await new PostgresLoanWorkspaceService(uow).load(f.actor);
+    const result = structuredResult();
+    f.extract.mockResolvedValue(result);
+    expect((await f.worker().tick(f.actor)).extracted).toBe(1);
+    const attachment = (await documents.listForLead(f.actor, "lead-a"))[0]!;
+    expect(attachment).toMatchObject({
+      verified: false,
+      extractionStatus: "SUCCEEDED",
+      extraction: {
+        status: "EXTRACTED",
+        sha256: sha(pdf),
+        documentData: result.documentData,
+      },
+    });
+    expect(
+      attachment.extraction?.documentData?.sections[0]?.fields[0],
+    ).toMatchObject({
+      name: "netSalary",
+      value: "78000",
+      currency: "INR",
+      confidence: null,
+      status: "EXTRACTED",
+      evidence: [{ pageNumber: 1, excerpt: "Net salary INR 78000" }],
+    });
+    const stored = await admin.query<{ result: LoanDocumentExtractionResult }>(
+      "SELECT result FROM loan.document_extraction_jobs WHERE workspace_id=$1",
+      [f.actor.workspaceId],
+    );
+    expect(stored.rows[0]?.result).toEqual(result);
+    expect(
+      (await new PostgresLoanWorkspaceService(uow).load(f.actor)).data
+        .applications,
+    ).toEqual(before.data.applications);
+    expect(
+      (await new PostgresLoanWorkspaceService(uow).load(f.actor)).data.contacts,
+    ).toEqual(before.data.contacts);
+  });
+
+  it("keeps uncertain structured classifications in review even when the provider reports otherwise", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    const base = validResult();
+    const result = {
+      ...base,
+      needsReview: false,
+      documentData: unclassifiedLoanDocumentData(base.pages),
+    };
+    f.extract.mockResolvedValue(result);
+    expect((await f.worker().tick(f.actor)).needsReview).toBe(1);
+    const attachment = (await documents.listForLead(f.actor, "lead-a"))[0]!;
+    expect(attachment).toMatchObject({
+      verified: false,
+      extractionStatus: "NOT_ATTEMPTED",
+      extraction: { status: "NEEDS_REVIEW", documentData: result.documentData },
+    });
+    expect(attachment.extractedText).toBeUndefined();
+  });
+
+  it("upgrades a legacy successful extraction once by reusing hash-matched private OCR and preserving its audit", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    const legacy = { ...structuredResult() };
+    delete legacy.documentData;
+    f.extract.mockResolvedValue(legacy);
+    expect((await f.worker().tick(f.actor)).extracted).toBe(1);
+    const extract = vi.fn(async () => structuredResult());
+    const structureExisting = vi.fn(
+      async (previous: LoanDocumentExtractionResult) => ({
+        ...previous,
+        documentData: structuredResult().documentData!,
+      }),
+    );
+    const worker = () =>
+      new PostgresLoanDocumentExtractionService(
+        uow,
+        store,
+        {
+          provider: "typed-test",
+          version: "typed-v2",
+          documentDataSchemaVersion: "loan-document-data-v1",
+          structureExisting,
+          extract,
+        },
+        f.clock,
+      );
+    expect(await worker().tick(f.actor)).toMatchObject({
+      discovered: 1,
+      processed: 1,
+      extracted: 1,
+    });
+    expect(structureExisting).toHaveBeenCalledExactlyOnceWith(legacy);
+    expect(extract).not.toHaveBeenCalled();
+    expect(await worker().tick(f.actor)).toMatchObject({
+      discovered: 0,
+      processed: 0,
+    });
+    expect(structureExisting).toHaveBeenCalledTimes(1);
+    const jobs = await admin.query<{
+      extractor_version: string;
+      source_sha256: string;
+      status: string;
+      result: LoanDocumentExtractionResult;
+    }>(
+      "SELECT extractor_version,source_sha256,status,result FROM loan.document_extraction_jobs WHERE workspace_id=$1 ORDER BY created_at,job_id",
+      [f.actor.workspaceId],
+    );
+    expect(jobs.rows).toHaveLength(2);
+    expect(
+      jobs.rows.find((row) => row.extractor_version === "test-v1"),
+    ).toMatchObject({
+      source_sha256: sha(pdf),
+      status: "EXTRACTED",
+      result: legacy,
+    });
+    expect(
+      jobs.rows.find((row) => row.extractor_version === "typed-v2"),
+    ).toMatchObject({
+      source_sha256: sha(pdf),
+      status: "EXTRACTED",
+      result: { documentData: structuredResult().documentData },
+    });
+    expect(
+      (await documents.listForLead(f.actor, "lead-a"))[0]?.extraction
+        ?.documentData,
+    ).toEqual(structuredResult().documentData);
+  });
+
+  it("checks original bytes before invoking either structure backfill or OCR", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    expect((await f.worker().tick(f.actor)).extracted).toBe(1);
+    const attachment = (await documents.listForLead(f.actor, "lead-a"))[0]!;
+    files.set(
+      `${f.actor.workspaceId}/${attachment.id}`,
+      Buffer.from("%PDF-1.4\nChanged after extraction\n%%EOF"),
+    );
+    const extract = vi.fn(async () => structuredResult());
+    const structureExisting = vi.fn(async () => structuredResult());
+    const worker = new PostgresLoanDocumentExtractionService(
+      uow,
+      store,
+      {
+        provider: "typed-test",
+        version: "typed-v2",
+        documentDataSchemaVersion: "loan-document-data-v1",
+        structureExisting,
+        extract,
+      },
+      f.clock,
+    );
+    expect(await worker.tick(f.actor)).toMatchObject({
+      discovered: 1,
+      failed: 1,
+    });
+    expect(structureExisting).not.toHaveBeenCalled();
+    expect(extract).not.toHaveBeenCalled();
+    expect(
+      (await documents.listForLead(f.actor, "lead-a"))[0]?.extraction,
+    ).toMatchObject({ errorCode: "FILE_HASH_MISMATCH", retryable: false });
+  });
+
+  it("does not reuse legacy OCR when the attachment now refers to a different source hash", async () => {
+    const f = await fixture();
+    await uploaded(f.actor);
+    expect((await f.worker().tick(f.actor)).extracted).toBe(1);
+    const attachment = (await documents.listForLead(f.actor, "lead-a"))[0]!;
+    const replacement = Buffer.from("%PDF-1.4\nReplacement source\n%%EOF");
+    files.set(`${f.actor.workspaceId}/${attachment.id}`, replacement);
+    await admin.query(
+      "UPDATE loan.lead_attachments SET sha256=$3,byte_size=$4 WHERE workspace_id=$1 AND attachment_id=$2",
+      [
+        f.actor.workspaceId,
+        attachment.id,
+        sha(replacement),
+        replacement.byteLength,
+      ],
+    );
+    const extract = vi.fn(async () => structuredResult());
+    const structureExisting = vi.fn(async () => structuredResult());
+    const worker = new PostgresLoanDocumentExtractionService(
+      uow,
+      store,
+      {
+        provider: "typed-test",
+        version: "typed-v2",
+        documentDataSchemaVersion: "loan-document-data-v1",
+        structureExisting,
+        extract,
+      },
+      f.clock,
+    );
+    expect(await worker.tick(f.actor)).toMatchObject({
+      discovered: 1,
+      extracted: 1,
+    });
+    expect(structureExisting).not.toHaveBeenCalled();
+    expect(extract).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sha256: sha(replacement), bytes: replacement }),
+    );
+  });
+
   it("extracts asynchronously once across worker recreation, preserves raw labels/provenance and never verifies", async () => {
     const f = await fixture();
     const upload = await uploaded(f.actor);
@@ -511,6 +1040,41 @@ describe("durable private-document extraction", () => {
     });
   });
 });
+
+function structuredResult(): LoanDocumentExtractionResult {
+  const result = validResult();
+  const pages = result.pages.map((page) => ({
+    ...page,
+    text: `Salary slip\n${page.text}`,
+  }));
+  const documentData = deriveLoanDocumentData(
+    {
+      sections: [
+        {
+          documentType: "salary_slip",
+          status: "CLASSIFIED",
+          pageNumbers: [1],
+          classificationEvidence: [
+            { pageNumber: 1, excerpt: "Salary slip" },
+            { pageNumber: 1, excerpt: "Gross salary INR 90000" },
+          ],
+          fields: [
+            {
+              name: "netSalary",
+              rawValue: "INR 78000",
+              currency: "INR",
+              period: null,
+              ambiguous: false,
+              evidence: [{ pageNumber: 1, excerpt: "Net salary INR 78000" }],
+            },
+          ],
+        },
+      ],
+    },
+    pages,
+  );
+  return { ...result, pages, documentData };
+}
 
 async function workspaceRevision(actor: ActorContext) {
   return (

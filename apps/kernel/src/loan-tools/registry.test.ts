@@ -40,6 +40,8 @@ function action(
 describe("loan tool registry", () => {
   it("exposes only immutable server-owned definitions and preserves zero values", () => {
     expect(TOOL_DEFINITIONS.map((definition) => definition.name)).toEqual([
+      "get_customer_document_fields",
+      "search_customer_documents",
       "send_document",
       "update_contact_details",
       "update_lead_details",
@@ -60,6 +62,88 @@ describe("loan tool registry", () => {
     expect(parsed).toEqual(value);
     expect(Object.isFrozen(parsed.proposedActions[0]!.arguments)).toBe(true);
     expect(parsed).not.toBe(value);
+  });
+
+  it("accepts bounded private reads and rejects caller-selected identity", () => {
+    expect(
+      validateLoanTurnOutput(
+        output([
+          action("get_customer_document_fields", {
+            attachmentId: null,
+            documentType: "salary_slip",
+            fieldKeys: ["netSalary"],
+          }),
+        ]),
+      ).proposedActions,
+    ).toHaveLength(1);
+    expect(() =>
+      validateLoanTurnOutput(
+        output([
+          action("search_customer_documents", {
+            attachmentId: null,
+            query: "property clause",
+            leadId: "other",
+          }),
+        ]),
+      ),
+    ).toThrow();
+    expect(() =>
+      validateLoanTurnOutput(
+        output([
+          action("get_customer_document_fields", {
+            attachmentId: null,
+            documentType: "arbitrary",
+            fieldKeys: [],
+          }),
+        ]),
+      ),
+    ).toThrow();
+    expect(() =>
+      validateLoanTurnOutput(
+        output([
+          action("get_customer_document_fields", {
+            attachmentId: null,
+            documentType: null,
+            fieldKeys: ["netSalary", "netSalary"],
+          }),
+        ]),
+      ),
+    ).toThrow();
+  });
+
+  it("requires canonical field keys and routes narrative content to text search", () => {
+    expect(() =>
+      validateLoanTurnOutput(
+        output([
+          action("get_customer_document_fields", {
+            attachmentId: null,
+            documentType: "salary_slip",
+            fieldKeys: [],
+          }),
+        ]),
+      ),
+    ).toThrow();
+    expect(() =>
+      validateLoanTurnOutput(
+        output([
+          action("get_customer_document_fields", {
+            attachmentId: null,
+            documentType: "salary_slip",
+            fieldKeys: ["travelReceiptDeadline"],
+          }),
+        ]),
+      ),
+    ).toThrow();
+    expect(
+      validateLoanTurnOutput(
+        output([
+          action("search_customer_documents", {
+            attachmentId: null,
+            query: "travel receipt deadline reimbursement code",
+          }),
+        ]),
+      ).proposedActions[0]?.tool,
+    ).toBe("search_customer_documents");
   });
 
   it.each([

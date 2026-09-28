@@ -20,6 +20,7 @@ import { loadTestConfig } from "../testing/test-environment.js";
 import { PostgresLoanWorkspaceService } from "../composition/postgres-loan-workspace-service.js";
 import { PostgresLoanWhatsappService } from "../composition/postgres-loan-whatsapp-service.js";
 import { PostgresLoanContextService } from "../composition/postgres-loan-context-service.js";
+import { readLoanDocumentInScope } from "../composition/postgres-loan-document-read-service.js";
 import { PostgresLoanResponseService } from "../composition/postgres-loan-response-service.js";
 import { PostgresLoanToolService } from "../composition/postgres-loan-tool-service.js";
 import type {
@@ -253,6 +254,182 @@ async function active() {
 }
 
 describe("conditional second model round with real loan tools", () => {
+  it("scopes document reads by tenant, campaign, lead and admission cutoff even with overbroad supplied IDs", async () => {
+    const actor = await active();
+    const identity = await incoming(actor, "Read my uploaded documents");
+    const own = await addReadableAttachment(actor, identity);
+    const otherCampaign = await addReadableAttachment(actor, identity);
+    await admin.query(
+      "UPDATE loan.lead_attachments SET campaign_id='campaign-b',lead_id='lead-b' WHERE workspace_id=$1 AND attachment_id=$2",
+      [actor.workspaceId, otherCampaign],
+    );
+    const built = await context.build(actor, identity);
+    const future = await addReadableAttachment(
+      actor,
+      await incoming(actor, "A later upload"),
+    );
+    const otherActor = await active();
+    const otherTenant = await addReadableAttachment(
+      otherActor,
+      await incoming(otherActor, "Private file"),
+    );
+    const broadened = {
+      ...built,
+      trace: {
+        ...built.trace,
+        attachmentEvidenceIds: [own, otherCampaign, future, otherTenant],
+      },
+    };
+    const read = await uow.withActor(actor, (scope) =>
+      readLoanDocumentInScope(scope, broadened, {
+        id: "scope-test",
+        tool: "search_customer_documents",
+        arguments: { attachmentId: null, query: "salary" },
+        evidenceMessageIds: [identity.inboundMessageId],
+        evidenceAttachmentIds: [],
+      }),
+    );
+    expect(read.documents.map((document) => document.attachmentId)).toEqual([
+      own,
+    ]);
+    const foreign = await uow.withActor(actor, (scope) =>
+      readLoanDocumentInScope(scope, broadened, {
+        id: "scope-test",
+        tool: "search_customer_documents",
+        arguments: { attachmentId: otherTenant, query: "salary" },
+        evidenceMessageIds: [identity.inboundMessageId],
+        evidenceAttachmentIds: [],
+      }),
+    );
+    expect(foreign).toMatchObject({ status: "EMPTY", documents: [] });
+  });
+
+  it("loads private passages before dependent CRM writes, sends the second reply once, and replays durably", async () => {
+    const actor = await active();
+    const identity = await incoming(
+      actor,
+      "Please check my uploaded salary slip and record its net salary.",
+    );
+    const attachmentId = await addReadableAttachment(actor, identity);
+    const r = runtime(async (c, continuation) => {
+      if (!continuation) {
+        expect(JSON.stringify(c.llmRequest.messages)).not.toContain(
+          "Net salary: INR 90000",
+        );
+        expect(c.trace.crmAttachmentEvidenceIds).not.toContain(attachmentId);
+        return {
+          ...output(c),
+          proposedActions: [
+            {
+              id: "read-salary",
+              tool: "search_customer_documents",
+              arguments: { attachmentId, query: "net salary" },
+              evidenceMessageIds: [c.identity.inboundMessageId],
+              evidenceAttachmentIds: [],
+            },
+          ],
+        };
+      }
+      expect(
+        (await workspace.load(actor)).data.applications[0]?.details
+          ?.monthlyIncome,
+      ).toBeUndefined();
+      expect(continuation.toolResult.documentReads).toMatchObject([
+        {
+          actionId: "read-salary",
+          tool: "search_customer_documents",
+          status: "FOUND",
+          documents: [
+            {
+              attachmentId,
+              snippets: [
+                {
+                  pageNumber: 1,
+                  excerpt: "Salary slip. Net salary: INR 90000.",
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+      return {
+        ...output(c),
+        replyDraft: {
+          text: "Your uploaded slip states INR 90000 net salary; it remains unverified.",
+          language: "en",
+          evidenceRefs: [attachmentId],
+        },
+        proposedActions: [
+          {
+            id: "record-salary",
+            tool: "update_lead_details",
+            arguments: { fields: { monthlyIncome: 90000 } },
+            evidenceMessageIds: [],
+            evidenceAttachmentIds: [attachmentId],
+          },
+        ],
+      };
+    });
+    const result = await r.service.build(actor, identity);
+    expect(result.responseStatus).toBe("SENT");
+    expect(r.model.generate).toHaveBeenCalledTimes(2);
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+    expect(
+      (await workspace.load(actor)).data.applications[0]?.details
+        ?.monthlyIncome,
+    ).toBe(90000);
+    const count = await counts(actor);
+    expect(await r.service.build(actor, identity)).toEqual(result);
+    expect(await counts(actor)).toEqual(count);
+    expect(r.model.generate).toHaveBeenCalledTimes(2);
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it("withholds document-dependent CRM changes if the source changes after a read", async () => {
+    const actor = await active();
+    const identity = await incoming(actor, "Check my uploaded salary slip.");
+    const attachmentId = await addReadableAttachment(actor, identity);
+    const r = runtime(async (c, continuation) => {
+      if (!continuation)
+        return {
+          ...output(c),
+          proposedActions: [
+            {
+              id: "read",
+              tool: "search_customer_documents",
+              arguments: { attachmentId, query: "net salary" },
+              evidenceMessageIds: [c.identity.inboundMessageId],
+              evidenceAttachmentIds: [],
+            },
+          ],
+        };
+      await admin.query(
+        "UPDATE loan.lead_attachments SET sha256=$3 WHERE workspace_id=$1 AND attachment_id=$2",
+        [actor.workspaceId, attachmentId, "c".repeat(64)],
+      );
+      return {
+        ...output(c),
+        proposedActions: [
+          {
+            id: "update",
+            tool: "update_lead_details",
+            arguments: { fields: { monthlyIncome: 90000 } },
+            evidenceMessageIds: [],
+            evidenceAttachmentIds: [attachmentId],
+          },
+        ],
+      };
+    });
+    expect((await r.service.build(actor, identity)).responseStatus).toBe(
+      "SUPPRESSED",
+    );
+    expect(
+      (await workspace.load(actor)).data.applications[0]?.details
+        ?.monthlyIncome,
+    ).toBeUndefined();
+    expect(r.sender.sendText).not.toHaveBeenCalled();
+  });
+
   it("rebuilds context after CRM writes and sends only the grounded second reply once", async () => {
     const actor = await active();
     const identity = await incoming(actor, "I live in Mumbai");
@@ -1048,4 +1225,23 @@ async function fixture(): Promise<ActorContext> {
   };
   await workspace.save(actor, { expectedRevision: 0, data });
   return actor;
+}
+
+async function addReadableAttachment(
+  actor: ActorContext,
+  identity: LoanContextIdentity,
+): Promise<string> {
+  const id = randomUUID();
+  await admin.query(
+    `INSERT INTO loan.lead_attachments(workspace_id,attachment_id,admission_id,contact_id,inbound_message_id,campaign_id,lead_id,binding_version,provider_account_id,provider_media_id,provider_sender,original_filename,mime_type,status,storage_key,byte_size,sha256,received_at,extraction_status,extracted_text)
+    VALUES($1,$2::uuid,$3,'customer',$4,'campaign-a','lead-a',1,'whap-account',$2::text,'919999999999','salary.pdf','application/pdf','READY',$2::text,100,$5,clock_timestamp(),'SUCCEEDED','Salary slip. Net salary: INR 90000.')`,
+    [
+      actor.workspaceId,
+      id,
+      identity.admissionId,
+      identity.inboundMessageId,
+      "b".repeat(64),
+    ],
+  );
+  return id;
 }

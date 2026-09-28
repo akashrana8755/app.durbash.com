@@ -10,6 +10,45 @@ export type LoanExtractionStatus =
   | "NEEDS_REVIEW"
   | "FAILED"
   | "UNSUPPORTED";
+export type LoanDocumentType =
+  | "salary_slip"
+  | "bank_statement"
+  | "identity_document"
+  | "property_document"
+  | "other";
+export interface LoanDocumentFieldEvidence {
+  readonly pageNumber: number;
+  readonly excerpt: string;
+}
+/** Observations from an unverified document; never an approval or CRM mutation. */
+export interface LoanStructuredDocumentField {
+  readonly name: string;
+  readonly valueType: "text" | "amount" | "date";
+  /** Decimal strings avoid rounding money; dates stay literal if ambiguous. */
+  readonly value: string;
+  readonly rawValue: string;
+  readonly currency: string | null;
+  readonly period: string | null;
+  readonly status: "EXTRACTED" | "AMBIGUOUS" | "CONFLICT";
+  readonly confidence: null;
+  readonly evidence: readonly LoanDocumentFieldEvidence[];
+}
+export interface LoanStructuredDocumentSection {
+  readonly id: string;
+  readonly documentType: LoanDocumentType;
+  readonly status: "CLASSIFIED" | "NEEDS_REVIEW";
+  readonly pageNumbers: readonly number[];
+  readonly classificationEvidence: readonly LoanDocumentFieldEvidence[];
+  readonly fields: readonly LoanStructuredDocumentField[];
+  readonly missingFields: readonly string[];
+  readonly warnings: readonly string[];
+}
+export interface LoanStructuredDocumentData {
+  readonly schemaVersion: "loan-document-data-v1";
+  readonly status: "CLASSIFIED" | "NEEDS_REVIEW";
+  readonly sections: readonly LoanStructuredDocumentSection[];
+  readonly warnings: readonly string[];
+}
 export interface LoanDocumentExtractionResult {
   readonly provider: string;
   readonly providerVersion: string;
@@ -26,11 +65,18 @@ export interface LoanDocumentExtractionResult {
   }[];
   readonly warnings: readonly string[];
   readonly needsReview?: boolean;
+  /** Absent for historical extraction recipes until explicitly reprocessed. */
+  readonly documentData?: LoanStructuredDocumentData;
 }
 export interface LoanDocumentExtractionEngine {
   readonly provider: string;
   /** Stable recipe/configuration identity, including the configured processor version. */
   readonly version: string;
+  readonly documentDataSchemaVersion?: "loan-document-data-v1";
+  /** Reuses hash-matched private transcription for recipe upgrades without new OCR. */
+  structureExisting?(
+    result: LoanDocumentExtractionResult,
+  ): Promise<LoanDocumentExtractionResult>;
   extract(input: {
     bytes: Uint8Array;
     mimeType: string;

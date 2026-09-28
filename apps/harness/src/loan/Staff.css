@@ -1,0 +1,119 @@
+.ln-staff-page {
+  display: grid;
+  gap: 22px;
+}
+.ln-staff-card {
+  padding: 24px;
+}
+.ln-staff-card h2 {
+  margin: 0 0 10px;
+  font-size: 17px;
+}
+.ln-staff-card p {
+  color: var(--ln-muted, #78716c);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.ln-staff-invite {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 180px auto;
+  gap: 16px;
+  align-items: end;
+  margin-top: 22px;
+}
+.ln-staff-invite-link {
+  display: flex;
+  gap: 12px;
+  align-items: end;
+  margin-top: 18px;
+  padding: 16px;
+  background: #fff6ed;
+  border-radius: 10px;
+}
+.ln-staff-invite-link label {
+  flex: 1;
+}
+.ln-staff-role-guide {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-top: 20px;
+  border-top: 1px solid #eee8e3;
+  padding-top: 8px;
+}
+.ln-staff-role-guide strong,
+.ln-staff-table small,
+.ln-staff-list small {
+  display: block;
+}
+.ln-staff-table-wrap {
+  overflow: auto;
+}
+.ln-staff-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+.ln-staff-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: #817b74;
+}
+.ln-staff-table th,
+.ln-staff-table td {
+  padding: 16px 12px;
+  border-bottom: 1px solid #eee8e3;
+}
+.ln-staff-table select,
+.ln-staff-assignment select {
+  padding: 8px;
+  border: 1px solid #dfd9d3;
+  background: white;
+  border-radius: 8px;
+  max-width: 100%;
+}
+.ln-staff-table small,
+.ln-staff-list small {
+  margin-top: 5px;
+  color: #78716c;
+}
+.ln-staff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ln-staff-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.ln-staff-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 0;
+  border-top: 1px solid #eee8e3;
+  font-size: 13px;
+}
+.ln-staff-list time {
+  color: #78716c;
+  font-size: 12px;
+}
+.ln-staff-assignment small {
+  display: block;
+  color: #b33c2b;
+}
+@media (max-width: 760px) {
+  .ln-staff-invite,
+  .ln-staff-role-guide {
+    grid-template-columns: 1fr;
+  }
+  .ln-staff-invite-link {
+    flex-wrap: wrap;
+  }
+  .ln-staff-card {
+    padding: 16px;
+  }
+}

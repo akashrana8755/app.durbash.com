@@ -1,7 +1,8 @@
+import { loanFetch } from "./staff-http";
 import { WorkspaceRequestError } from "./workspace-store";
 
 export interface OutboundCapabilities {
-  channel: "whap";
+  channel: "whap" | "whatsapp-cloud";
   campaignLaunch: boolean;
   advisorSend: boolean;
   followUps?: boolean;
@@ -34,17 +35,20 @@ export async function outboundRequest<T>(
 ): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/v1/loan-workspace/outbound${path}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    response = await loanFetch(
+      token,
+      `/api/v1/loan-workspace/outbound${path}`,
+      {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+
+        cache: "no-store",
+        signal: AbortSignal.timeout(60_000),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      credentials: "omit",
-      cache: "no-store",
-      signal: AbortSignal.timeout(60_000),
-    });
+    );
   } catch {
     throw new WorkspaceRequestError(
       0,

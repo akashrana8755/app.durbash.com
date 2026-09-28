@@ -3,6 +3,7 @@ import Fastify, {
   LogController,
   type FastifyBaseLogger,
   type FastifyInstance,
+  type preHandlerAsyncHookHandler,
 } from "fastify";
 import pino from "pino";
 
@@ -58,10 +59,29 @@ import { registerLoanResponseRoutes } from "../loan-response/routes.js";
 import type { LoanOutboundHttpService } from "../loan-outbound/contracts.js";
 import { registerLoanOutboundRoutes } from "../loan-outbound/routes.js";
 import type { HumanReplyQueueService } from "../loan-workspace/human-reply-queue.js";
+import type { AdvisorQueueService } from "../loan-workspace/advisor-queue.js";
 import { registerHumanReplyQueueRoutes } from "../loan-workspace/human-reply-queue-routes.js";
+import { registerAdvisorQueueRoutes } from "../loan-workspace/advisor-queue-routes.js";
+import type { LoanStaffAuthService } from "../loan-staff/service.js";
+import type { LoanStaffRepository } from "../loan-staff/contracts.js";
+import { registerLoanStaffRoutes } from "../loan-staff/routes.js";
+import type { PostgresLoanStaffAccessService } from "../composition/postgres-loan-staff-access-service.js";
+import { registerLoanStaffAccessRoutes } from "../loan-staff/access-routes.js";
+import type { LoanAiProviderService } from "../loan-ai-provider/contracts.js";
+import { registerLoanAiProviderRoutes } from "../loan-ai-provider/routes.js";
+import { registerLoanWhatsappCloudRoutes } from "../loan-whatsapp-cloud/routes.js";
+import type { LoanWhatsappCloudService } from "../loan-whatsapp-cloud/contracts.js";
+import { registerCloudWebhookRoutes } from "../loan-whatsapp-cloud/webhook.js";
 
 interface Dependencies {
-  readonly authenticator: IdentityAuthenticator;
+  readonly authenticator?: IdentityAuthenticator;
+  readonly staffService?: LoanStaffAuthService;
+  readonly staffRepository?: LoanStaffRepository;
+  readonly staffAccessService?: PostgresLoanStaffAccessService;
+  readonly aiProviderService?: LoanAiProviderService;
+  readonly whatsappCloudService?: LoanWhatsappCloudService;
+  readonly cloudWebhook?: Parameters<typeof registerCloudWebhookRoutes>[1];
+  readonly outboundChannel?: "whap" | "whatsapp-cloud";
   readonly resolveActor: ResolveActor;
   readonly service: LoanWorkspaceHttpService;
   readonly knowledgeCurationService?: KnowledgeCurationHttpService;
@@ -72,6 +92,7 @@ interface Dependencies {
   readonly responseService?: LoanResponseHttpService;
   readonly outboundService?: LoanOutboundHttpService;
   readonly humanReplyQueueService?: HumanReplyQueueService;
+  readonly advisorQueueService?: AdvisorQueueService;
   readonly followUpsEnabled?: boolean;
   readonly whatsappService?: PostgresLoanWhatsappService;
   readonly whatsapp?: {
@@ -89,6 +110,17 @@ interface Dependencies {
 export async function createLoanHttpServer(
   dependencies: Dependencies,
 ): Promise<FastifyInstance> {
+  if (!dependencies.authenticator && !dependencies.staffService)
+    throw new Error("An authentication mode is required");
+  if (
+    dependencies.staffService &&
+    (!dependencies.staffRepository ||
+      !dependencies.staffAccessService ||
+      dependencies.authenticator)
+  )
+    throw new Error(
+      "Staff authentication must be complete and cannot fall back to an access key",
+    );
   // A single API process sits behind one trusted ingress. Bound authentication
   // attempts even before identity resolution; ingress also enforces client limits.
   let attemptWindowStartedAt = Date.now();
@@ -103,6 +135,15 @@ export async function createLoanHttpServer(
       "token",
       "password",
       "databaseUrl",
+      "apiKey",
+      "clientSecret",
+      "encryptionKey",
+      "req.body.apiKey",
+      "accessToken",
+      "appSecret",
+      "verifyToken",
+      "req.body.accessToken",
+      "req.body.appSecret",
     ],
     serializers: {
       err: (error: { name?: string; code?: string }) => ({
@@ -221,22 +262,91 @@ export async function createLoanHttpServer(
   app.addHook("onRequestAbort", generationAdmission.onRequestAbort);
   installErrorHandler(app);
   registerHealthRoutes(app, dependencies);
-  const authenticate = authenticateRequest(
-    dependencies.authenticator,
-    dependencies.resolveActor,
-    new PrincipalRateLimiter({
-      windowMs: 60_000,
-      readLimit: 600,
-      writeLimit: 120,
-      maxPrincipals: 1,
-    }),
-  );
+  const rateLimiter = new PrincipalRateLimiter({
+    windowMs: 60_000,
+    readLimit: 600,
+    writeLimit: 120,
+    maxPrincipals: 1000,
+  });
+  const legacyAuthenticate = dependencies.authenticator
+    ? authenticateRequest(
+        dependencies.authenticator,
+        dependencies.resolveActor,
+        rateLimiter,
+      )
+    : undefined;
+  const authenticate: preHandlerAsyncHookHandler = async (request, reply) => {
+    if (dependencies.staffService) {
+      if (!["GET", "HEAD", "OPTIONS"].includes(request.method))
+        dependencies.staffService.assertCsrf(
+          request.headers.origin,
+          typeof request.headers["x-durbash-csrf"] === "string"
+            ? request.headers["x-durbash-csrf"]
+            : undefined,
+        );
+      const identity = await dependencies.staffService.authenticateCookie(
+        request.headers.cookie,
+        request.durbashRequestId,
+        request.durbashTraceId,
+      );
+      request.actor = await dependencies.resolveActor.execute(identity);
+      rateLimiter.consume(request.actor, request.method);
+      await dependencies.staffAccessService!.authorizeRequest(request.actor, {
+        method: request.method,
+        route: request.routeOptions.url ?? "",
+        params: request.params,
+        query: request.query,
+        body: request.body,
+      });
+    } else {
+      await legacyAuthenticate!.call(app, request, reply);
+    }
+  };
+  if (
+    dependencies.staffService &&
+    dependencies.staffRepository &&
+    dependencies.staffAccessService
+  ) {
+    registerLoanStaffRoutes(app, {
+      service: dependencies.staffService,
+      repository: dependencies.staffRepository,
+      authenticate,
+    });
+    registerLoanStaffAccessRoutes(app, {
+      service: dependencies.staffAccessService,
+      authenticate,
+      requireRead: requirePermission("loan:read"),
+      requireWrite: requirePermission("loan:write"),
+    });
+    if (dependencies.aiProviderService)
+      registerLoanAiProviderRoutes(app, {
+        service: dependencies.aiProviderService,
+        authenticate,
+      });
+    if (dependencies.whatsappCloudService)
+      registerLoanWhatsappCloudRoutes(app, {
+        service: dependencies.whatsappCloudService,
+        authenticate,
+      });
+  } else {
+    app.get("/api/v1/loan-auth/config", async (_request, reply) => {
+      reply.header("cache-control", "no-store");
+      return { enabled: false };
+    });
+  }
   registerLoanWorkspaceRoutes(app, {
     authenticate,
     requireLoanWorkspaceRead: requirePermission("loan:read"),
     requireLoanWorkspaceWrite: requirePermission("loan:write"),
     service: dependencies.service,
   });
+  if (dependencies.advisorQueueService) {
+    registerAdvisorQueueRoutes(app, {
+      authenticate,
+      requireRead: requirePermission("loan:read"),
+      service: dependencies.advisorQueueService,
+    });
+  }
   if (dependencies.humanReplyQueueService !== undefined)
     registerHumanReplyQueueRoutes(app, {
       authenticate,
@@ -266,6 +376,8 @@ export async function createLoanHttpServer(
     });
   if (dependencies.whatsapp !== undefined)
     registerLoanWhatsappWebhookRoutes(app, dependencies.whatsapp);
+  if (dependencies.cloudWebhook)
+    registerCloudWebhookRoutes(app, dependencies.cloudWebhook);
   if (dependencies.documentService !== undefined)
     registerLoanDocumentRoutes(app, {
       service: dependencies.documentService,
@@ -294,6 +406,7 @@ export async function createLoanHttpServer(
     registerLoanOutboundRoutes(app, {
       service: dependencies.outboundService,
       followUps: dependencies.followUpsEnabled === true,
+      channel: dependencies.outboundChannel ?? "whap",
       authenticate,
       requireRead: requirePermission("loan:read"),
       requireWrite: requirePermission("loan:write"),

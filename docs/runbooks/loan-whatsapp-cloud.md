@@ -1,0 +1,110 @@
+# WhatsApp Cloud API connection
+
+Owners manage **Settings → Connections → WhatsApp Cloud API**. Whap remains the
+sender for existing simulator campaigns. Saving credentials, validating them,
+verifying the callback, importing a template, and activating campaigns are
+separate actions. Activation does not launch a campaign.
+
+## Connect later
+
+1. Use a registered Meta business phone number, its Phone Number ID and WhatsApp
+   Business Account ID, and the matching Meta App ID, App Secret and access token.
+   Use a suitable system-user token with `whatsapp_business_messaging` and
+   `whatsapp_business_management`; temporary dashboard tokens can expire.
+2. Save these in Connections. Only the token suffix and whether an app secret
+   exists are returned after saving. Click **Validate credentials** to check the
+   app, token permissions, account and phone ownership. No message is sent.
+3. Configure a public HTTPS origin on the server, then copy the displayed callback
+   URL and reveal/copy its verify token into Meta. Subscribe the app to the WABA
+   and to the `messages` webhook field. Meta's verification GET must succeed.
+   Reload settings to see the verified status. Localhost cannot receive Meta
+   callbacks directly; a deliberately configured HTTPS tunnel can be used for
+   local testing. The app does not create or expose a tunnel automatically.
+4. Load approved templates. **Add template to workspace** imports supported Meta
+   templates into Templates; select them in campaigns and funnel follow-ups.
+   This version supports Marketing/Utility BODY-only templates with static text
+   or named `{{name}}` and `{{loan_type}}` variables. Headers, buttons, numbered
+   variables and other parameter names require additional editor/mapping support.
+   Local simulator approval is never accepted as Meta approval.
+5. Optionally choose a static approved template and a specific recipient, then
+   click **Send test message**. This sends one real template message; it does not
+   activate campaigns. Account/test-number restrictions still apply at Meta.
+6. Create a new draft campaign with new test contacts, import the approved opening
+   template, and choose that campaign in Connections. Click **Activate live
+   sending**, then launch the campaign from Campaigns when ready.
+
+Campaigns or contacts with existing transcripts, simulator admissions, outbound
+commands or scheduled jobs cannot be newly assigned to Cloud API. This prevents
+old testing work from becoming real customer outreach. Assigned campaigns remain
+bound to the Cloud connection after deactivation; they never fall back to Whap.
+Pause individual campaigns through their existing campaign controls. Deactivate
+the Cloud connection to stop subsequent live sends. Already begun provider
+requests finish under the existing workspace send fence.
+
+## Server configuration
+
+The local staff-enabled entrypoint includes connection settings automatically.
+Its protected configuration remains in `~/Library/Application Support/DurbashLocal`.
+No Meta credentials are required until the Owner saves them.
+
+| Variable                                      | Purpose                                                                                                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `LOAN_WHATSAPP_CLOUD_ENCRYPTION_KEY`          | Canonical base64 32-byte wrapping key, outside the database. Falls back to `LOAN_AI_PROVIDER_ENCRYPTION_KEY` with a separate encryption purpose. |
+| `LOAN_WHATSAPP_CLOUD_ALLOW_LIVE=true`         | Allows explicit validation/test requests and enabled live sending. Saving settings alone does not send.                                          |
+| `LOAN_WHATSAPP_CLOUD_GRAPH_VERSION`           | Pinned Graph API version; default `v23.0`. Validate again after changing it.                                                                     |
+| `LOAN_WHATSAPP_CLOUD_PUBLIC_WEBHOOK_BASE_URL` | Public HTTPS origin, with no path/query/credentials.                                                                                             |
+| `LOAN_WHATSAPP_CLOUD_ENABLED=true`            | Opts the production `loan-server` entrypoint into the response/file runtime. Not required by the existing local Whap runtime.                    |
+
+Production Cloud runtime additionally requires staff authentication, an independent
+`LOAN_AUTOMATION_PRINCIPAL_ID`, `LOAN_RESPONSE_ENABLED=true`, an explicitly enabled
+OpenAI response provider, and an absolute private `LOAN_DOCUMENT_STORAGE_DIR`.
+Use the existing OCR settings if document extraction is required. The production
+entrypoint never enables the simulator or the fake response model.
+
+The deployment compose file supplies a `/data/loan-private` bind mount. Before
+deployment, create `private-files` with ownership matching the container runtime
+user and restrictive permissions. Back up these files and the encryption key
+separately from PostgreSQL. Nginx config includes the Cloud settings and webhook
+paths with access logging disabled; these changes do not deploy automatically.
+
+## Processing and storage
+
+- Migration 0060: `loan.whatsapp_cloud_settings`, workspace RLS, encrypted secrets,
+  optimistic revision checks, audited Owner mutations and permanent campaign
+  assignments. Account identity is `meta:<connection UUID>`, distinct from Whap.
+- Migration 0061: durable `loan.whatsapp_cloud_inbox` and sanitized
+  `loan.whatsapp_cloud_receipts`. Webhooks verify the exact raw-body HMAC, WABA
+  and phone ID before committing events and returning success.
+- A two-second worker claims inbox events with a database lease, then uses the
+  existing admission → documents → context → tools → response pipeline. Retries
+  preserve the provider message ID; admissions and send intents deduplicate.
+  Events received while disabled remain ignored. Events predating the current
+  activation cannot restart automation after reactivation (provider timestamps
+  have second precision).
+- Free-text/document replies require a recent inbound message on the same Cloud
+  account within the customer-service window. Campaign and follow-up templates
+  are sent as actual templates after checking Meta's current approved definition.
+- Incoming PDF/JPEG/PNG files use authenticated Graph media lookup and an
+  allowlisted Meta download host, bounded to 10 MB. They attach through the
+  existing lead/document/OCR path. Outbound supported documents upload privately
+  to Meta before sending; arbitrary customer URLs are not fetched.
+- Sent/delivered/read/failed receipts are stored independently. Read-time overlays
+  provide message delivery status without modifying the append-only transcript.
+  Campaign launch delivery changes only after a receipt, never just HTTP success.
+  Out-of-order receipts cannot downgrade a delivered/read message.
+- Known local pre-send refusals cancel/suppress the send; uncertain network or
+  commit outcomes remain UNKNOWN and require the existing reconciliation flow.
+  They are never automatically retried as a new send.
+
+## Verification performed
+
+Mocked HTTP tests exercise text/template/media calls, credential checks, signed
+webhooks, host/account isolation, and messaging windows. Isolated PostgreSQL tests
+exercise Owner/RLS controls, revision races, assignment guards, template import,
+durable queue recovery, duplicate events, receipt ordering and immutable message
+history. Existing Whap admission, response, outbound and follow-up suites pass.
+The Owner settings page was checked in the local browser at desktop and mobile
+widths. A real Meta round trip still requires credentials and public webhook setup.
+
+Protocol references: [Meta Cloud API messages](https://www.postman.com/meta/whatsapp-business-platform/folder/o48mro7/messages),
+[Meta Cloud API collection](https://www.postman.com/meta/whatsapp-business-platform/collection/wlk6lh4/whatsapp-cloud-api).

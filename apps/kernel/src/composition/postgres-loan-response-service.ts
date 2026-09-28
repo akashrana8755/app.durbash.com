@@ -18,6 +18,7 @@ import type {
   LoanDocumentSendPlan,
 } from "../loan-tools/contracts.js";
 import type { PostgresLoanLibraryService } from "./postgres-loan-library-service.js";
+import { validatedCustomerDocumentReads } from "../loan-response/document-reads.js";
 import { validateLoanTurnOutput } from "../loan-tools/registry.js";
 import type {
   LoanResponseContext,
@@ -182,6 +183,11 @@ export class PostgresLoanResponseService {
         return await this.suppress(actor, turn, token, "TOOL_REPLY_WITHHELD");
 
       if (needsContinuation(firstEffects)) {
+        validatedCustomerDocumentReads(
+          context,
+          turn.model_output!,
+          firstEffects,
+        );
         if (!turn.continuation_context) {
           if (!(await this.canContinue(actor, turn, token)))
             return await this.suppress(
@@ -742,9 +748,16 @@ export class PostgresLoanResponseService {
         );
         return result(await readTurn(scope, turn.turn_id));
       });
-    } catch {
+    } catch (error) {
       // Network timeout, invalid provider output, or commit loss may all mean sent.
       // Keep the original send intent and require reconciliation instead of replay.
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "providerAttempted" in error &&
+        error.providerAttempted === false
+      )
+        sendAttempted = false;
       return this.unitOfWork.withActor(actor, async (scope) => {
         const current = await readTurn(scope, turn.turn_id, true);
         if (current.status !== "SENT") {
@@ -1013,6 +1026,10 @@ async function persistSent(
     direction: "outbound",
     sender: "AI",
     at: now.toISOString(),
+    channel: outbox.account_id.startsWith("meta:") ? "whatsapp-cloud" : "whap",
+    ...(outbox.account_id.startsWith("meta:")
+      ? { deliveryStatus: "sent", deliveryUpdatedAt: now.toISOString() }
+      : {}),
     ...(documentPlan
       ? {
           documentAttachment: {

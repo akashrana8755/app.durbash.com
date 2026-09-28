@@ -13,7 +13,6 @@ for (const width of [320, 390]) {
       "ai-agents",
       "templates",
       "library",
-      "ai-insights",
     ]) {
       await page.goto(`/#${route}`);
       await expect(page.locator(".ln-page-header h1")).toBeVisible();

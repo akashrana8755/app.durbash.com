@@ -53,4 +53,11 @@ if [[ -n "${LOAN_KNOWLEDGE_WORKER_PRINCIPAL_ID:-}" ]]; then
     --set ON_ERROR_STOP=1 < "${script_dir}/bootstrap-knowledge.sql"
 fi
 
+if [[ -n "${LOAN_AUTOMATION_PRINCIPAL_ID:-}" ]]; then
+  "${compose[@]}" exec -T \
+    -e DURBASH_WORKSPACE_ID -e DURBASH_PRINCIPAL_ID -e LOAN_AUTOMATION_PRINCIPAL_ID \
+    postgres psql -X --no-password --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+    --set ON_ERROR_STOP=1 < "${script_dir}/bootstrap-automation.sql"
+fi
+
 printf 'Production schema and loan operator are ready; no demonstration records were created.\n'

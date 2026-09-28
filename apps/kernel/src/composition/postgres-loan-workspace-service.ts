@@ -23,7 +23,18 @@ import {
   type TenantScope,
   type TenantUnitOfWork,
 } from "@durbash/shared";
+import {
+  isStaffAdvisor,
+  lockStaffAccess,
+  assignedLeadSql,
+  visibleMessageSql,
+  scopeAdvisorWorkspace,
+  staffForbidden,
+  assertStaffActiveContact,
+  auditStaffAction,
+} from "../loan-staff/access-policy.js";
 import type { LoanWorkspaceHttpService } from "../loan-workspace/http-service.js";
+import { withCloudDelivery } from "./loan-message-delivery.js";
 
 const collections = [
   "contacts",
@@ -41,6 +52,7 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
 
   load(actor: ActorContext): Promise<LoanWorkspaceSnapshot> {
     return this.unitOfWork.withActor(actor, async (scope) => {
+      await lockStaffAccess(scope, actor);
       const metadata = await sql<{ revision: number }>`
         SELECT revision::float8 AS revision FROM loan.workspaces
         WHERE workspace_id = ${scope.workspaceId}::uuid FOR SHARE
@@ -72,10 +84,24 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
           safeMessage: "The saved loan workspace could not be read",
         });
       }
+      const visible = isStaffAdvisor(actor)
+        ? scopeAdvisorWorkspace(
+            data,
+            new Set(
+              (
+                await sql<{
+                  lead_id: string;
+                }>`SELECT lead_id FROM loan.staff_lead_assignments WHERE workspace_id=${scope.workspaceId}::uuid AND principal_id=${actor.principalId}::uuid`.execute(
+                  tenantDatabase(scope),
+                )
+              ).rows.map((r) => r.lead_id),
+            ),
+          )
+        : data;
       return {
         revision: metadata.rows[0].revision,
-        data,
-        messageSummaries: await summaries(scope),
+        data: visible,
+        messageSummaries: await summaries(scope, undefined, actor),
       };
     });
   }
@@ -84,6 +110,7 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
     actor: ActorContext,
     request: SaveLoanWorkspaceRequest,
   ): Promise<LoanWorkspaceSnapshot> {
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     validateWorkspace(request);
     if (request.data.messages.length)
       throw invalidWorkspace(
@@ -96,6 +123,7 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
     actor: ActorContext,
     request: SaveLoanWorkspaceRequest,
   ): Promise<LoanWorkspaceSnapshot> {
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     validateWorkspace(request);
     return this.persist(actor, request, true);
   }
@@ -115,6 +143,7 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
       }>`SELECT revision::float8 AS revision FROM loan.workspaces WHERE workspace_id = ${scope.workspaceId}::uuid FOR UPDATE`.execute(
         database,
       );
+      await lockStaffAccess(scope, actor);
       if (metadata.rows[0]?.revision !== request.expectedRevision)
         throw conflict(
           "LOAN_WORKSPACE_REVISION_CONFLICT",
@@ -186,6 +215,12 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
       }>`UPDATE loan.workspaces SET revision = revision + 1, updated_at = clock_timestamp(), updated_by_principal_id = ${actor.principalId}::uuid WHERE workspace_id = ${scope.workspaceId}::uuid RETURNING revision::float8 AS revision`.execute(
         database,
       );
+      await auditStaffAction(
+        scope,
+        actor,
+        importing ? "WORKSPACE_IMPORTED" : "WORKSPACE_UPDATED",
+        { revision: updated.rows[0]!.revision },
+      );
       return {
         revision: updated.rows[0]!.revision,
         data: { ...request.data, messages: [] },
@@ -206,22 +241,26 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
     const limit = Number(query.limit ?? 50);
     return this.unitOfWork.withActor(actor, async (scope) => {
       await lockWorkspace(scope);
+      await lockStaffAccess(scope, actor);
       // Keep the page and its summary consistent with concurrent appends.
       await sql`SELECT id FROM loan.contacts WHERE workspace_id = ${scope.workspaceId}::uuid AND id = ${query.contactId} FOR SHARE`.execute(
         tenantDatabase(scope),
       );
-      const summary = (await summaries(scope, query.contactId))[0];
+      const summary = (await summaries(scope, query.contactId, actor))[0];
       if (!summary) throw missingContact();
       const result = await sql<{ payload: LoanMessage; position: string }>`
         SELECT payload, position::text FROM loan.messages
-        WHERE workspace_id = ${scope.workspaceId}::uuid AND contact_id = ${query.contactId}
+        WHERE workspace_id = ${scope.workspaceId}::uuid AND contact_id = ${query.contactId} AND ${visibleMessageSql(actor)}
           ${before === null ? sql`` : sql`AND position < ${before}::bigint`}
         ORDER BY loan.messages.position DESC LIMIT ${limit + 1}
       `.execute(tenantDatabase(scope));
       const selected = result.rows.slice(0, limit);
       const last = selected.at(-1);
       return {
-        messages: selected.map((row) => row.payload).reverse(),
+        messages: await withCloudDelivery(
+          scope,
+          selected.map((row) => row.payload).reverse(),
+        ),
         nextCursor:
           result.rows.length > limit && last
             ? encodeCursor(scope.workspaceId, query.contactId, last.position)
@@ -235,10 +274,55 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
     actor: ActorContext,
     message: LoanMessage,
   ): Promise<AppendLoanMessageResponse> {
+    if (isStaffAdvisor(actor)) {
+      if (
+        message.direction !== "note" ||
+        message.templateId ||
+        message.documentAttachment ||
+        !(
+          message.text ===
+            "Conversation assigned to AI assistant for follow-ups." ||
+          /^Conversation assigned to advisor .+\.$/u.test(message.text)
+        )
+      )
+        throw staffForbidden();
+      message = {
+        ...message,
+        sender: actor.principalId,
+        text:
+          message.text ===
+          "Conversation assigned to AI assistant for follow-ups."
+            ? message.text
+            : `Conversation assigned to advisor ${actor.principalId}.`,
+      };
+    }
     if (!Value.Check(LoanMessageSchema, message))
       throw invalidWorkspace("The message is invalid.");
     return this.unitOfWork.withActor(actor, async (scope) => {
       await lockWorkspace(scope);
+      await lockStaffAccess(scope, actor);
+      let binding = await assertStaffActiveContact(
+        scope,
+        actor,
+        message.contactId,
+      );
+      if (
+        !binding &&
+        message.direction === "note" &&
+        message.text.startsWith("Conversation assigned to ")
+      ) {
+        const attribution = await sql<{
+          lead_id: string;
+          campaign_id: string;
+        }>`SELECT lead_id,campaign_id FROM loan.whatsapp_bindings WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${message.contactId} AND active`.execute(
+          tenantDatabase(scope),
+        );
+        if (attribution.rows[0])
+          binding = {
+            leadId: attribution.rows[0].lead_id,
+            campaignId: attribution.rows[0].campaign_id,
+          };
+      }
       const database = tenantDatabase(scope);
       const contact = await sql<{
         id: string;
@@ -269,9 +353,18 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
           "LOAN_MESSAGE_ID_CONFLICT",
           "This message ID is already used by different content.",
         );
+      if (binding)
+        await sql`INSERT INTO loan.staff_message_attribution(workspace_id,message_id,lead_id,campaign_id,principal_id) VALUES(${scope.workspaceId}::uuid,${message.id},${binding.leadId},${binding.campaignId},${actor.principalId}::uuid) ON CONFLICT DO NOTHING`.execute(
+          database,
+        );
+      await auditStaffAction(scope, actor, "CONVERSATION_CONTROL_CHANGED", {
+        contactId: message.contactId,
+        messageId: message.id,
+        ...binding,
+      });
       return {
         message: result.rows[0].payload,
-        summary: (await summaries(scope, message.contactId))[0]!,
+        summary: (await summaries(scope, message.contactId, actor))[0]!,
       };
     });
   }
@@ -287,6 +380,7 @@ async function lockWorkspace(scope: TenantScope): Promise<void> {
 async function summaries(
   scope: TenantScope,
   contactId?: string,
+  actor?: ActorContext,
 ): Promise<LoanMessageSummary[]> {
   const result = await sql<{
     contact_id: string;
@@ -302,34 +396,44 @@ async function summaries(
     FROM loan.contacts c
     LEFT JOIN LATERAL (
       SELECT payload || jsonb_build_object('text', left(payload ->> 'text', 512)) AS payload
-      FROM loan.messages WHERE workspace_id = c.workspace_id AND contact_id = c.id AND direction <> 'note'
+      FROM loan.messages WHERE workspace_id = c.workspace_id AND contact_id = c.id AND ${actor ? visibleMessageSql(actor) : sql`true`} AND direction <> 'note'
       ORDER BY position DESC LIMIT 1
     ) latest ON true
     LEFT JOIN LATERAL (
-      SELECT occurred_at FROM loan.messages WHERE workspace_id = c.workspace_id AND contact_id = c.id AND direction = 'inbound'
+      SELECT occurred_at FROM loan.messages WHERE workspace_id = c.workspace_id AND contact_id = c.id AND ${actor ? visibleMessageSql(actor) : sql`true`} AND direction = 'inbound'
       ORDER BY occurred_at DESC, position DESC LIMIT 1
     ) inbound ON true
     LEFT JOIN LATERAL (
       SELECT (payload ->> 'text') LIKE '%advisor%' AS is_human
-      FROM loan.messages WHERE workspace_id = c.workspace_id AND contact_id = c.id AND is_handoff
+      FROM loan.messages WHERE workspace_id = c.workspace_id AND contact_id = c.id AND ${actor ? visibleMessageSql(actor) : sql`true`} AND is_handoff
       ORDER BY position DESC LIMIT 1
     ) handoff ON true
     LEFT JOIN LATERAL (
       SELECT array_agg(at ORDER BY occurred_at, position) AS times FROM (
         SELECT payload ->> 'at' AS at, occurred_at, position FROM loan.messages
-        WHERE workspace_id = c.workspace_id AND contact_id = c.id AND direction = 'outbound'
+        WHERE workspace_id = c.workspace_id AND contact_id = c.id AND ${actor ? visibleMessageSql(actor) : sql`true`} AND direction = 'outbound'
         ORDER BY occurred_at DESC, position DESC LIMIT 2
       ) recent
     ) outbound ON true
-    WHERE c.workspace_id = ${scope.workspaceId}::uuid ${contactId === undefined ? sql`` : sql`AND c.id = ${contactId}`}
+    WHERE c.workspace_id = ${scope.workspaceId}::uuid
+      ${actor && isStaffAdvisor(actor) ? sql`AND EXISTS(SELECT 1 FROM loan.applications app WHERE app.workspace_id=c.workspace_id AND app.contact_id=c.id AND ${assignedLeadSql(actor, sql`app.id`)})` : sql``}
+      ${contactId === undefined ? sql`` : sql`AND c.id = ${contactId}`}
     ORDER BY c.position
   `.execute(tenantDatabase(scope));
+  const latestById = new Map(
+    (
+      await withCloudDelivery(
+        scope,
+        result.rows.flatMap((row) => (row.latest ? [row.latest] : [])),
+      )
+    ).map((message) => [message.id, message]),
+  );
   return result.rows.map((row) => ({
     contactId: row.contact_id,
     ...(row.latest
       ? {
           latestMessage: {
-            ...row.latest,
+            ...(latestById.get(row.latest.id) ?? row.latest),
             text: boundedPreview(row.latest.text),
           },
         }

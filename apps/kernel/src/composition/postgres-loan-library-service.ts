@@ -1,3 +1,9 @@
+import {
+  isStaffAdvisor,
+  lockStaffAccess,
+  assignedLeadSql,
+  staffForbidden,
+} from "../loan-staff/access-policy.js";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
@@ -156,11 +162,12 @@ export class PostgresLoanLibraryService
   ) {}
   list(actor: ActorContext): Promise<{ documents: LibraryFile[] }> {
     return this.unitOfWork.withActor(actor, async (scope) => {
+      await lockStaffAccess(scope, actor);
       await authorize(scope, actor, false);
       const rows =
         await sql<FileRow>`SELECT f.*,d.payload AS catalog FROM loan.library_document_files f
         JOIN loan.documents d ON d.workspace_id=f.workspace_id AND d.id=f.document_id
-        WHERE f.workspace_id=${scope.workspaceId}::uuid ORDER BY d.position,d.id LIMIT 10000`.execute(
+        WHERE f.workspace_id=${scope.workspaceId}::uuid ${isStaffAdvisor(actor) ? sql`AND f.approved_for_customer_sharing AND EXISTS(SELECT 1 FROM loan.campaign_documents cd JOIN loan.campaign_leads cl ON cl.workspace_id=cd.workspace_id AND cl.campaign_id=cd.campaign_id WHERE cd.workspace_id=f.workspace_id AND cd.document_id=f.document_id AND ${assignedLeadSql(actor, sql`cl.application_id`)})` : sql``} ORDER BY d.position,d.id LIMIT 10000`.execute(
           tenantDatabase(scope),
         );
       return { documents: rows.rows.map(descriptor) };
@@ -172,14 +179,15 @@ export class PostgresLoanLibraryService
   ): Promise<{ document: LibraryFile }> {
     if (actor.authenticationMethod === "WEBHOOK")
       throw libraryFailure("FORBIDDEN", "AUTHORIZATION");
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     const decoded = decodeLibraryUpload(input);
     return this.unitOfWork.withActor(actor, async (scope) => {
-      await authorize(scope, actor, true);
       const db = tenantDatabase(scope);
       await sql`INSERT INTO loan.workspaces(workspace_id) VALUES(${scope.workspaceId}::uuid) ON CONFLICT DO NOTHING`.execute(
         db,
       );
       await lockWorkspace(scope, true);
+      await authorize(scope, actor, true);
       const replay = await sql<{
         document_id: string;
         upload_fingerprint: string;
@@ -253,9 +261,10 @@ export class PostgresLoanLibraryService
       !/^[a-f0-9]{64}$/u.test(input.expectedSha256)
     )
       throw libraryFailure("INPUT_INVALID");
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     return this.unitOfWork.withActor(actor, async (scope) => {
-      await authorize(scope, actor, true);
       await lockWorkspace(scope, true);
+      await authorize(scope, actor, true);
       const row = await readFile(scope, documentId);
       if (row.sha256 !== input.expectedSha256)
         throw libraryFailure("FILE_CHANGED", "CONFLICT");
@@ -286,9 +295,17 @@ export class PostgresLoanLibraryService
     documentId: string,
   ): Promise<{ document: LibraryFile; bytes: Uint8Array }> {
     return this.unitOfWork.withActor(actor, async (scope) => {
+      await lockStaffAccess(scope, actor);
       await authorize(scope, actor, false);
       await lockWorkspace(scope);
       const row = await readFile(scope, documentId);
+      if (isStaffAdvisor(actor)) {
+        const permitted =
+          await sql`SELECT f.document_id FROM loan.library_document_files f WHERE f.workspace_id=${scope.workspaceId}::uuid AND f.document_id=${documentId} ${isStaffAdvisor(actor) ? sql`AND f.approved_for_customer_sharing AND EXISTS(SELECT 1 FROM loan.campaign_documents cd JOIN loan.campaign_leads cl ON cl.workspace_id=cd.workspace_id AND cl.campaign_id=cd.campaign_id WHERE cd.workspace_id=f.workspace_id AND cd.document_id=f.document_id AND ${assignedLeadSql(actor, sql`cl.application_id`)})` : sql``}`.execute(
+            tenantDatabase(scope),
+          );
+        if (!permitted.rows.length) throw staffForbidden();
+      }
       const bytes = await this.store.read(scope.workspaceId, row.storage_key);
       validateLibraryBytes(bytes, row.mime_type, row.file_name, row.sha256);
       return { document: descriptor(row), bytes };
@@ -300,7 +317,10 @@ export class PostgresLoanLibraryService
     input: LibrarySendSelection,
   ): Promise<{ document: LibraryFile; bytes: Uint8Array }> {
     await authorize(scope, actor, true);
-    const selected = await readLibraryDocumentForSend(scope, input);
+    const selected = await readLibraryDocumentForSend(scope, {
+      ...input,
+      ai: input.ai || isStaffAdvisor(actor),
+    });
     const bytes = await this.store.read(scope.workspaceId, selected.storageKey);
     validateLibraryBytes(
       bytes,

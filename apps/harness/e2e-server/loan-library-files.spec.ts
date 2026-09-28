@@ -346,3 +346,16 @@ test("file-only sends retain the same document and request after uncertain deliv
   });
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
 });
+
+// These compatibility tests exercise the existing access-token mode.
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v1/loan-workspace/outbound/capabilities", (route) =>
+    route.fulfill({
+      status: 404,
+      json: { error: { message: "Sender not configured" } },
+    }),
+  );
+  await page.route("**/api/v1/loan-auth/config", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
+});

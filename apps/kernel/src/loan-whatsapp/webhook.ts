@@ -86,6 +86,8 @@ export function verifyWhatsappWebhook(input: {
   rawBody: Uint8Array;
   signature: string | undefined;
   secret: string;
+  /** Cloud receives reactions and other event types that are not customer text. */
+  skipUnsupportedMessages?: boolean;
 }): VerifiedWhatsappMessage[] {
   if (input.rawBody.byteLength > MAX_WHATSAPP_WEBHOOK_BYTES) {
     throw new WhapWebhookError(
@@ -154,8 +156,10 @@ export function verifyWhatsappWebhook(input: {
           return invalid("Webhook contains too many messages");
         }
         const message = record(messageValue);
-        if (!["text", "document", "image"].includes(String(message["type"])))
+        if (!["text", "document", "image"].includes(String(message["type"]))) {
+          if (input.skipUnsupportedMessages) continue;
           return invalid("Only text, PDF and image messages are supported");
+        }
         const providerMessageId = identifier(
           message["id"],
           "provider message ID",

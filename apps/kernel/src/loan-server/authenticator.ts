@@ -17,6 +17,14 @@ export class LoanAccessKeyAuthenticator implements IdentityAuthenticator {
     private readonly config: LoanServerConfig,
     private readonly now: () => number = Date.now,
   ) {
+    if (
+      config.staffEnabled ||
+      !config.tokenSha256 ||
+      config.tokenExpiresAt === undefined
+    )
+      throw new Error(
+        "Legacy access-key authentication is disabled for staff sign-in",
+      );
     this.expectedDigest = Buffer.from(config.tokenSha256, "hex");
   }
 
@@ -35,7 +43,11 @@ export class LoanAccessKeyAuthenticator implements IdentityAuthenticator {
     }
     const digest = createHash("sha256").update(token).digest();
     const matches = timingSafeEqual(digest, this.expectedDigest);
-    if (!matches || this.now() >= this.config.tokenExpiresAt) {
+    if (
+      !matches ||
+      this.config.tokenExpiresAt === undefined ||
+      this.now() >= this.config.tokenExpiresAt
+    ) {
       throw authenticationFailure();
     }
     return Object.freeze({

@@ -1,3 +1,4 @@
+import { useStaff, LeadAssignmentPicker } from "./Staff";
 import { useConversationHistory, useHistoryMode } from "./ConversationHistory";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ApplicationLifecycle } from "./ApplicationLifecycle";
@@ -199,6 +200,8 @@ function CustomerDetails({
   WorkspacePageProps,
   "data" | "onChange"
 >) {
+  const staff = useStaff();
+  const advisor = staff?.session.user.role === "ADVISOR";
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -221,16 +224,18 @@ function CustomerDetails({
     }
     const patch: Partial<Contact> = {
       name,
-      phone,
+      phone: advisor ? contact.phone : phone,
       email: text(fields, "email"),
       city: text(fields, "city"),
       state: text(fields, "state"),
       language: text(fields, "language"),
       occupation: text(fields, "occupation"),
       employer: text(fields, "employer"),
-      group: text(fields, "group"),
-      owner: text(fields, "owner"),
-      consent: text(fields, "consent") as Contact["consent"],
+      group: advisor ? contact.group : text(fields, "group"),
+      owner: staff ? contact.owner : text(fields, "owner"),
+      consent: advisor
+        ? contact.consent
+        : (text(fields, "consent") as Contact["consent"]),
     };
     onChange((current) => ({
       ...current,
@@ -275,6 +280,7 @@ function CustomerDetails({
               WhatsApp mobile number
               <input
                 name="phone"
+                readOnly={advisor}
                 required
                 type="tel"
                 defaultValue={contact.phone}
@@ -356,6 +362,7 @@ function CustomerDetails({
               Customer group
               <input
                 name="group"
+                readOnly={advisor}
                 list="cp-group-options"
                 maxLength={120}
                 defaultValue={contact.group}
@@ -371,28 +378,34 @@ function CustomerDetails({
                 ))}
               </datalist>
             </label>
-            <label className="ln-field">
-              Assigned advisor
-              <input
-                name="owner"
-                list="cp-owner-options"
-                maxLength={120}
-                defaultValue={contact.owner}
-                placeholder="Not provided"
-              />
-              <datalist id="cp-owner-options">
-                {[
-                  ...new Set(
-                    data.contacts.map((item) => item.owner).filter(Boolean),
-                  ),
-                ].map((owner) => (
-                  <option key={owner}>{owner}</option>
-                ))}
-              </datalist>
-            </label>
+            {!staff && (
+              <label className="ln-field">
+                Assigned advisor
+                <input
+                  name="owner"
+                  list="cp-owner-options"
+                  maxLength={120}
+                  defaultValue={contact.owner}
+                  placeholder="Not provided"
+                />
+                <datalist id="cp-owner-options">
+                  {[
+                    ...new Set(
+                      data.contacts.map((item) => item.owner).filter(Boolean),
+                    ),
+                  ].map((owner) => (
+                    <option key={owner}>{owner}</option>
+                  ))}
+                </datalist>
+              </label>
+            )}
             <label className="ln-field">
               WhatsApp consent
-              <select name="consent" defaultValue={contact.consent}>
+              <select
+                name="consent"
+                defaultValue={contact.consent}
+                disabled={advisor}
+              >
                 <option>Unknown</option>
                 <option>Opted in</option>
                 <option>Opted out</option>
@@ -435,7 +448,14 @@ function CustomerDetails({
             ["Occupation", provided(contact.occupation)],
             ["Employer or business name", provided(contact.employer)],
             ["Customer group", provided(contact.group)],
-            ["Assigned advisor", provided(contact.owner)],
+            ...(!staff
+              ? [
+                  ["Assigned advisor", provided(contact.owner)] as [
+                    string,
+                    ReactNode,
+                  ],
+                ]
+              : []),
             ["WhatsApp consent", contact.consent],
           ]}
         />
@@ -823,6 +843,7 @@ export function CustomerProfile({
   initialTab?: "Overview" | "Applications";
   onClose: () => void;
 }) {
+  const staff = useStaff();
   const [tab, setTab] = useState<ProfileTab>(initialTab);
   const [applicationId, setApplicationId] = useState(
     initialApplicationId ?? "",
@@ -915,7 +936,12 @@ export function CustomerProfile({
             <strong>{closedCount}</strong> Closed
           </span>
           <span>
-            Advisor <strong>{provided(contact.owner)}</strong>
+            Advisor{" "}
+            {staff ? (
+              <LeadAssignmentPicker leadId={application?.id} />
+            ) : (
+              <strong>{provided(contact.owner)}</strong>
+            )}
           </span>
         </div>
       </header>

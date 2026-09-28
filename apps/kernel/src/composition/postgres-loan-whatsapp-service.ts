@@ -45,7 +45,14 @@ type AdmissionRow = {
 
 /** Tenant transactions lock workspace metadata then the contact, matching transcript writes. */
 export class PostgresLoanWhatsappService {
-  constructor(private readonly unitOfWork: TenantUnitOfWork) {}
+  constructor(
+    private readonly unitOfWork: TenantUnitOfWork,
+    private readonly admissionPolicy?: (
+      scope: TenantScope,
+      message: VerifiedWhatsappMessage,
+      campaignId: string | undefined,
+    ) => Promise<void>,
+  ) {}
 
   activate(
     actor: ActorContext,
@@ -166,6 +173,12 @@ export class PostgresLoanWhatsappService {
       if (existing.rows[0]) {
         if (existing.rows[0].payload_hash !== message.payloadHash)
           throw conflict("LOAN_WHATSAPP_MESSAGE_CONFLICT");
+        if (message.accountId.startsWith("meta:"))
+          await this.admissionPolicy?.(
+            scope,
+            message,
+            existing.rows[0].campaign_id ?? undefined,
+          );
         return admission(scope.workspaceId, existing.rows[0], true);
       }
       // Indian local numbers are canonicalized explicitly; no caller-supplied contact/tenant selector exists.
@@ -183,6 +196,7 @@ export class PostgresLoanWhatsappService {
       await lockContact(scope, contactId);
       const current = await readBinding(scope, contactId);
       const scopeBinding = current?.active ? current : undefined;
+      await this.admissionPolicy?.(scope, message, scopeBinding?.campaign_id);
       let reason = scopeBinding
         ? await eligibility(
             scope,
@@ -215,6 +229,9 @@ export class PostgresLoanWhatsappService {
         direction: "inbound",
         sender: message.sender,
         at: message.occurredAt,
+        channel: message.accountId.startsWith("meta:")
+          ? "whatsapp-cloud"
+          : "whap",
       };
       const inserted = await sql<{
         position: string;

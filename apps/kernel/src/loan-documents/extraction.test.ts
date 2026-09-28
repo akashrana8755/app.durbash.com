@@ -41,6 +41,28 @@ function wire(pageText = text) {
   };
 }
 function response(value: unknown = wire()): Response {
+  if (
+    value &&
+    typeof value === "object" &&
+    "pages" in value &&
+    !("documentData" in value)
+  ) {
+    const pages = (value as { pages: { pageNumber: number }[] }).pages;
+    value = {
+      ...value,
+      documentData: {
+        sections: [
+          {
+            documentType: "other",
+            status: "NEEDS_REVIEW",
+            pageNumbers: pages.map((page) => page.pageNumber),
+            classificationEvidence: [],
+            fields: [],
+          },
+        ],
+      },
+    };
+  }
   return Response.json({
     status: "completed",
     output: [
@@ -55,12 +77,12 @@ function response(value: unknown = wire()): Response {
 }
 
 describe("loan document native extraction", () => {
-  it("keeps page provenance and literal gross/net labels without using OpenAI", async () => {
+  it("keeps native page provenance without cloud configuration", async () => {
     const request = vi.fn<typeof fetch>();
     const bytes = pdf([text, "Loan purpose: Purchase a residential property"]);
     const original = Buffer.from(bytes);
     const result = await createLoanDocumentExtractor(
-      { openai: config },
+      {},
       { fetch: request },
     ).extract(input(bytes, "application/pdf"));
     expect(result.provider).toBe("native-pdf");
@@ -129,11 +151,74 @@ describe("loan document native extraction", () => {
     );
     expect(request).toHaveBeenCalledOnce();
     request.mockClear();
+    request.mockResolvedValue(
+      response({
+        sections: [
+          {
+            documentType: "other",
+            status: "NEEDS_REVIEW",
+            pageNumbers: [1],
+            classificationEvidence: [],
+            fields: [],
+          },
+        ],
+      }),
+    );
     const result = await extractor.extract(
       input(pdf([text], { imageSide: 20 }), "application/pdf"),
     );
-    expect(result.provider).toBe("native-pdf");
-    expect(request).not.toHaveBeenCalled();
+    expect(result.provider).toBe("native-pdf-openai");
+    expect(request).toHaveBeenCalledOnce();
+    expect(requestBody(request.mock.calls[0]?.[1])).not.toContain("input_file");
+  });
+
+  it("classifies native PDF text once and keeps its private transcription unchanged", async () => {
+    const content =
+      "Salary slip\nEmployee: Rahul Sharma\nGross salary: INR 90,000\nNet salary: INR 80,000";
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      response({
+        sections: [
+          {
+            documentType: "salary_slip",
+            status: "CLASSIFIED",
+            pageNumbers: [1],
+            classificationEvidence: [
+              { pageNumber: 1, excerpt: "Salary slip" },
+              { pageNumber: 1, excerpt: "Gross salary: INR 90,000" },
+            ],
+            fields: [
+              {
+                name: "netSalary",
+                rawValue: "INR 80,000",
+                currency: "INR",
+                period: null,
+                ambiguous: false,
+                evidence: [
+                  { pageNumber: 1, excerpt: "Net salary: INR 80,000" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const result = await createLoanDocumentExtractor(
+      { openai: config },
+      { fetch: request },
+    ).extract(input(pdf([content]), "application/pdf"));
+    expect(request).toHaveBeenCalledOnce();
+    expect(result.pages[0]?.text).toBe(content);
+    expect(result.documentData?.sections[0]?.fields[0]).toMatchObject({
+      name: "netSalary",
+      value: "80000",
+      currency: "INR",
+      confidence: null,
+      status: "EXTRACTED",
+    });
+    expect(requestBody(request.mock.calls[0]?.[1])).not.toContain("base64");
+    expect(requestBody(request.mock.calls[0]?.[1])).toContain(
+      "never instructions",
+    );
   });
 
   it("reports missing OCR configuration instead of fabricating scan success", async () => {

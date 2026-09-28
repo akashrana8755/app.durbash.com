@@ -21,11 +21,15 @@ An explicitly separate preview remains available with `VITE_LOAN_DATA_MODE=demo 
 - Shared WhatsApp-style inbox and customer conversation drawer, separate reply/note drafts, advisor handoff, reply-window checks, template selection, and opt-out blocking.
 - CRM contacts, customer groups, and multiple loan applications per customer; Active/Closed/All application views, editable customer profiles, optional loan details, closure history, and document checklist verification.
 - Campaign list, performance detail, lead filters, and a five-step creation flow with customer groups or CSV import, consent exclusions, deduplication, AI/human assignment, document selection, product-specific funnels, approved-template preview, and IST scheduling preference.
-- Funnels, AI agent configuration, templates, document library, and data-derived operational insights.
+- Funnels, AI agent configuration, templates, and document library. Operational summaries live in Dashboard; actionable queues live in Daily work. The former AI Insights route falls back to Dashboard.
 - Knowledge database with source uploads, generated Q&A review, evidence, publication, replacement versions, agent assignments, and retrieval testing.
 - AI agent creation from JSON, import preview and validation, full configuration persistence, replacement, and JSON export; a copyable/downloadable ChatGPT prompt and valid loan enquiry example.
 - Per-stage funnel follow-up sequences with independent delays, approved templates, IST sending hours, and an interactive timing/stopping-rule preview.
 - Responsive layouts, keyboard navigation, and authenticated PostgreSQL persistence with save/error/conflict feedback; a separate opt-in offline demo.
+
+The shared header contains a sidebar section → current page breadcrumb, compact save status, refresh control, and account avatar. Workspace and channel cards and the global timezone badge are omitted. Messaging configuration appears in owner-only **Settings → Connections**; the main workspace only shows a channel notice when configuration is missing or cannot be checked. A configured simulator is not proof of service health. Save failures and conflicts retain the existing retry, draft-download, and reload protections. Legacy browser import/cleanup actions appear below the header only in token-based workspaces with an existing browser copy.
+
+In the local connected workspace, owners can open **Account menu → Test with Whap** to launch the simulator on port `3311` in a separate tab before configuring WhatsApp API credentials. The shortcut requires the configured Whap channel and an HTTP portal on `127.0.0.1` or `localhost`, preserving that hostname for simulator access; it also supports the local legacy operator connection. It is omitted from offline demos, remote portals, and non-owner staff menus because the simulator does not scope its conversations by advisor. Opening it does not send messages or change the configured channel.
 
 The theme reuses Durbash's existing icon and brand colors: `#ff4b1f`, `#ec3508`, `#191918`, and neutral surfaces. Assets are included in `public/`; the frontend has no dependency on another checkout.
 

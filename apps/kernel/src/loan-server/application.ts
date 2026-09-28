@@ -18,10 +18,12 @@ import {
   traceId,
   SystemClock,
   UuidV7Generator,
+  type TenantScope,
 } from "@durbash/shared";
 
 import { PostgresLoanWorkspaceService } from "../composition/postgres-loan-workspace-service.js";
 import { PostgresLoanHumanReplyQueueService } from "../composition/postgres-loan-human-reply-queue-service.js";
+import { PostgresLoanAdvisorQueueService } from "../composition/postgres-loan-advisor-queue-service.js";
 import { PostgresKnowledgeCurationService } from "../composition/postgres-knowledge-curation-service.js";
 import { PostgresLoanContextService } from "../composition/postgres-loan-context-service.js";
 import { PostgresLoanContextKnowledgeProvider } from "../composition/postgres-loan-context-knowledge.js";
@@ -50,26 +52,73 @@ import { RuntimeLifecycle } from "../runtime/index.js";
 import { LoanAccessKeyAuthenticator } from "./authenticator.js";
 import type { LoanServerConfig } from "./config.js";
 import { createLoanHttpServer } from "./http-server.js";
+import type { LoanStaffConfig } from "../loan-staff/config.js";
+import { PostgresLoanStaffService } from "../composition/postgres-loan-staff-service.js";
+import { LoanStaffAuthService } from "../loan-staff/service.js";
+import { PostgresLoanStaffAccessService } from "../composition/postgres-loan-staff-access-service.js";
+import { resolveLoanAutomationActor } from "./automation-identity.js";
+import type { LoanAiProviderConfig } from "../loan-ai-provider/config.js";
+import { PostgresLoanAiProviderService } from "../composition/postgres-loan-ai-provider-service.js";
+import { PostgresLoanWhatsappCloudService } from "../composition/postgres-loan-whatsapp-cloud-service.js";
+import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
+import type { LoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
+import type {
+  CloudWebhookConnection,
+  CloudWhatsappStatus,
+} from "../loan-whatsapp-cloud/webhook.js";
+import type { VerifiedWhatsappMessage } from "../loan-whatsapp/webhook.js";
+import type { LoanMediaProvider } from "../loan-documents/contracts.js";
+import type { LoanWhatsappCloudRuntime } from "../loan-whatsapp-cloud/contracts.js";
+import { createCloudWhatsappAdapter } from "../loan-whatsapp-cloud/adapter.js";
+import { createManagedWhatsappTransport } from "../loan-whatsapp-cloud/managed-transport.js";
+import {
+  campaignMessagingAccount,
+  cloudRoutingFailure,
+} from "../loan-whatsapp-cloud/routing.js";
+import {
+  createManagedLoanDocumentExtractor,
+  createManagedLoanResponseModel,
+} from "../loan-ai-provider/runtime.js";
 
 export async function createLoanApplication(
   config: LoanServerConfig,
   whatsapp?: LoanWhatsappConfig,
   options: {
     response?: LoanResponseModelConfig;
-    documents?: { storageDirectory: string; mediaBaseUrl: string };
+    documents?: { storageDirectory: string; mediaBaseUrl?: string };
     extraction?: LoanDocumentExtractionConfig;
     modelOverride?: LoanResponseModel;
+    staff?: LoanStaffConfig;
+    aiProvider?: LoanAiProviderConfig;
+    whatsappCloud?: LoanWhatsappCloudConfig;
   } = {},
 ) {
+  if (Boolean(config.staffEnabled) !== Boolean(options.staff))
+    throw new Error(
+      "Staff authentication configuration must be explicitly complete",
+    );
+  if (options.aiProvider && !options.staff)
+    throw new Error("AI provider settings require staff authentication");
+  if (
+    (options.response?.provider === "managed-openai" ||
+      options.extraction?.managedOpenai) &&
+    !options.aiProvider
+  )
+    throw new Error("Managed OpenAI requires AI provider settings");
+  if (config.staffEnabled && whatsapp && !config.automationPrincipalId)
+    throw new Error(
+      "Staff-enabled messaging requires an independent automation identity",
+    );
   if (
     (options.response !== undefined ||
       options.documents !== undefined ||
       options.extraction !== undefined ||
       options.modelOverride !== undefined) &&
-    whatsapp === undefined
+    whatsapp === undefined &&
+    !options.whatsappCloud
   )
     throw new Error(
-      "Loan responses and chat files currently require the explicit local Whap environment",
+      "Loan responses and chat files require a configured messaging runtime",
     );
   if (options.modelOverride !== undefined && process.env["NODE_ENV"] !== "test")
     throw new Error("Model overrides are restricted to tests");
@@ -113,6 +162,170 @@ export async function createLoanApplication(
       unitOfWork,
       new PostgresMembershipRepository(),
     );
+    const workspaceService = new PostgresLoanWorkspaceService(unitOfWork);
+    const staffRepository = options.staff
+      ? new PostgresLoanStaffService(unitOfWork, options.staff, config)
+      : undefined;
+    const staffService =
+      options.staff && staffRepository
+        ? new LoanStaffAuthService(
+            staffRepository,
+            options.staff,
+            config.workspaceId,
+          )
+        : undefined;
+    const staffAccessService = staffService
+      ? new PostgresLoanStaffAccessService(unitOfWork, workspaceService)
+      : undefined;
+    const aiProviderService = options.aiProvider
+      ? new PostgresLoanAiProviderService(unitOfWork, options.aiProvider)
+      : undefined;
+    const automationActor = () =>
+      resolveLoanAutomationActor(
+        config,
+        resolveActor,
+        requestId(ids.next()),
+        traceId(ids.next()),
+        "API_KEY",
+      );
+    const cloudService =
+      options.whatsappCloud && options.staff
+        ? new PostgresLoanWhatsappCloudService(
+            unitOfWork,
+            {
+              ...options.whatsappCloud,
+              runtimeAvailable: Boolean(
+                config.automationPrincipalId &&
+                options.response &&
+                options.documents,
+              ),
+            },
+            {
+              validate: async (credentials) => {
+                try {
+                  await createCloudWhatsappAdapter(
+                    credentials,
+                  ).validateConnection();
+                  return { success: true, errorCode: null };
+                } catch {
+                  return { success: false, errorCode: "INVALID_CREDENTIALS" };
+                }
+              },
+              templates: async (credentials) => {
+                const templates =
+                  await createCloudWhatsappAdapter(
+                    credentials,
+                  ).listApprovedTemplates();
+                return templates
+                  .filter(
+                    (t) =>
+                      t.components.length === 1 &&
+                      t.components[0]?.["type"] === "BODY" &&
+                      typeof t.components[0]?.["text"] === "string",
+                  )
+                  .map((t) => ({
+                    id: t.id,
+                    name: t.name,
+                    language: t.language,
+                    category: t.category,
+                    body: t.components[0]!["text"] as string,
+                    parameters: [
+                      ...new Set(
+                        [
+                          ...(t.components[0]!["text"] as string).matchAll(
+                            /\{\{\s*([^{}]+?)\s*\}\}/g,
+                          ),
+                        ].map((m) => m[1]!),
+                      ),
+                    ],
+                  }));
+              },
+              sendTest: async (credentials, message) => {
+                try {
+                  const adapter = createCloudWhatsappAdapter(credentials);
+                  const templates = await adapter.listApprovedTemplates();
+                  const selected = templates.find(
+                    (t) =>
+                      t.name === message.templateName &&
+                      t.language === message.language,
+                  );
+                  if (
+                    !selected ||
+                    selected.components.some(
+                      (c) =>
+                        c["type"] !== "BODY" ||
+                        typeof c["text"] !== "string" ||
+                        /\{\{/.test(c["text"]),
+                    )
+                  )
+                    return {
+                      success: false,
+                      errorCode: "TEMPLATE_UNAVAILABLE",
+                    };
+                  const result = await adapter.sendTemplate({
+                    recipient: message.recipient,
+                    template: {
+                      name: selected.name,
+                      language: selected.language,
+                    },
+                  });
+                  return { success: true, errorCode: null, ...result };
+                } catch {
+                  return { success: false, errorCode: "PROVIDER_UNAVAILABLE" };
+                }
+              },
+            },
+          )
+        : undefined;
+    const cloudConnection = async () =>
+      cloudService?.resolveForRuntime(await automationActor());
+    const cloudInbox = cloudService
+      ? new PostgresLoanCloudInbox(unitOfWork)
+      : undefined;
+    const whapMedia =
+      whatsapp && options.documents?.mediaBaseUrl
+        ? new LocalWhapMediaProvider(
+            options.documents.mediaBaseUrl,
+            whatsapp.accounts.map((a) => a.accountId),
+          )
+        : undefined;
+    const messagingSender = cloudService
+      ? createManagedWhatsappTransport({
+          unitOfWork,
+          actor: automationActor,
+          connection: cloudConnection,
+          allowLive: options.whatsappCloud!.allowLive,
+          ...(whatsapp
+            ? {
+                whap: {
+                  accountId: whatsapp.accounts[0]!.accountId,
+                  sender: createWhapAdapter(whatsapp),
+                  ...(whapMedia ? { media: whapMedia } : {}),
+                },
+              }
+            : {}),
+        })
+      : whatsapp
+        ? createWhapAdapter(whatsapp)
+        : undefined;
+    const resolveAiCredentials = async () =>
+      aiProviderService!.resolveForRuntime(
+        await resolveLoanAutomationActor(
+          config,
+          resolveActor,
+          requestId(ids.next()),
+          traceId(ids.next()),
+          "API_KEY",
+        ),
+      );
+    if (config.automationPrincipalId && whatsapp)
+      await resolveLoanAutomationActor(
+        config,
+        resolveActor,
+        requestId(ids.next()),
+        traceId(ids.next()),
+        "API_KEY",
+      );
     const contextService = new PostgresLoanContextService(
       unitOfWork,
       new PostgresLoanContextKnowledgeProvider(unitOfWork),
@@ -121,12 +334,51 @@ export async function createLoanApplication(
       {
         // Conservative UTF-8 byte budget includes the uploaded agent and tool registry.
         // Leave room for the optional tool-result continuation in a normal campaign.
-        inputTokenLimit: 64_000,
+        inputTokenLimit: 128_000,
         knowledgeTokenLimit: 2_500,
         enableTools: options.response !== undefined,
       },
     );
-    const whatsappService = new PostgresLoanWhatsappService(unitOfWork);
+    const routing = cloudService
+      ? {
+          accountForCampaign: (scope: TenantScope, campaignId: string) =>
+            campaignMessagingAccount(
+              scope,
+              campaignId,
+              whatsapp?.accounts[0]?.accountId,
+            ),
+        }
+      : undefined;
+    const whatsappService = new PostgresLoanWhatsappService(
+      unitOfWork,
+      routing
+        ? async (scope, message, campaignId) => {
+            if (
+              !campaignId &&
+              whatsapp?.accounts.some(
+                (account) => account.accountId === message.accountId,
+              )
+            )
+              return;
+            if (message.accountId.startsWith("meta:")) {
+              const current = await cloudConnection();
+              if (
+                !current?.enabled ||
+                !current.enabledAt ||
+                Date.parse(message.occurredAt) <
+                  Math.floor(Date.parse(current.enabledAt) / 1000) * 1000
+              )
+                throw cloudRoutingFailure("WHATSAPP_CLOUD_DISABLED");
+            }
+            if (
+              !campaignId ||
+              (await routing.accountForCampaign(scope, campaignId)) !==
+                message.accountId
+            )
+              throw cloudRoutingFailure("WHATSAPP_CONNECTION_MISMATCH");
+          }
+        : undefined,
+    );
     const documentFileStore =
       options.documents === undefined
         ? undefined
@@ -136,30 +388,28 @@ export async function createLoanApplication(
         ? undefined
         : new PostgresLoanLibraryService(unitOfWork, documentFileStore, clock);
     const outboundService =
-      whatsapp === undefined
+      messagingSender === undefined
         ? undefined
         : new PostgresLoanOutboundService(
             unitOfWork,
             whatsappService,
-            createWhapAdapter(whatsapp),
-            whatsapp.accounts[0]!.accountId,
+            messagingSender,
+            whatsapp?.accounts[0]?.accountId ?? "cloud-unassigned",
             clock,
             libraryService,
+            routing,
           );
     const followUpService =
       outboundService === undefined
         ? undefined
         : new PostgresLoanFollowUpService(unitOfWork, outboundService, clock);
     const documentService =
-      options.documents === undefined || whatsapp === undefined
+      options.documents === undefined || messagingSender === undefined
         ? undefined
         : new PostgresLoanDocumentService(
             unitOfWork,
             documentFileStore!,
-            new LocalWhapMediaProvider(
-              options.documents.mediaBaseUrl,
-              whatsapp.accounts.map((account) => account.accountId),
-            ),
+            cloudService ? (messagingSender as LoanMediaProvider) : whapMedia!,
           );
     const documentExtractionService =
       options.extraction === undefined || documentFileStore === undefined
@@ -167,8 +417,21 @@ export async function createLoanApplication(
         : new PostgresLoanDocumentExtractionService(
             unitOfWork,
             documentFileStore,
-            createLoanDocumentExtractor(options.extraction),
+            createLoanDocumentExtractor(
+              options.extraction.managedOpenai ? {} : options.extraction,
+            ),
             clock,
+            aiProviderService &&
+              (options.extraction.openai || options.extraction.managedOpenai)
+              ? {
+                  resolveExtractor: async (actor) =>
+                    createManagedLoanDocumentExtractor(
+                      await aiProviderService.resolveForRuntime(actor),
+                      options.extraction!.managedOpenai?.timeoutMs ??
+                        options.extraction!.openai!.timeoutMs,
+                    ),
+                }
+              : {},
           );
     const verifyKnowledge =
       contextService.verifyKnowledgeInScope.bind(contextService);
@@ -179,32 +442,44 @@ export async function createLoanApplication(
       verifyKnowledge,
     );
     const responseService =
-      options.response === undefined || whatsapp === undefined
+      options.response === undefined || messagingSender === undefined
         ? undefined
         : new PostgresLoanResponseService(
             unitOfWork,
             contextService,
             toolService,
-            options.modelOverride ?? createLoanResponseModel(options.response),
-            createWhapAdapter(whatsapp),
+            options.modelOverride ??
+              (aiProviderService && options.response.provider !== "local"
+                ? createManagedLoanResponseModel(
+                    resolveAiCredentials,
+                    options.response.timeoutMs,
+                  )
+                : createLoanResponseModel(options.response)),
+            messagingSender,
             clock,
             ids,
             verifyKnowledge,
             libraryService,
           );
     const whatsappHandler =
-      whatsapp === undefined
+      messagingSender === undefined
         ? undefined
         : new LoanWhatsappIncomingHandler(
             whatsappService,
             responseService ?? contextService,
             async (accountId, requestId, traceId) => {
+              const cloud = accountId.startsWith("meta:")
+                ? await cloudConnection()
+                : undefined;
+              if (accountId.startsWith("meta:") && !cloud?.enabled)
+                throw cloudRoutingFailure("WHATSAPP_CLOUD_DISABLED");
               if (
-                !whatsapp.accounts.some(
+                !whatsapp?.accounts.some(
                   (account) =>
                     account.accountId === accountId &&
                     account.workspaceId === config.workspaceId,
-                )
+                ) &&
+                cloud?.accountId !== accountId
               ) {
                 throw applicationFailure({
                   code: "WHAP_ACCOUNT_UNKNOWN",
@@ -213,20 +488,66 @@ export async function createLoanApplication(
                   safeMessage: "Unknown receiving account",
                 });
               }
-              return resolveActor.execute({
+              return resolveLoanAutomationActor(
+                config,
+                resolveActor,
                 requestId,
                 traceId,
-                workspaceId: config.workspaceId,
-                principalId: config.principalId,
-                principalType: "HUMAN",
-                authenticationMethod: "WEBHOOK",
-              });
+                "WEBHOOK",
+              );
             },
             documentService,
           );
     const http = await createLoanHttpServer({
-      authenticator: new LoanAccessKeyAuthenticator(config),
+      ...(staffService && staffRepository && staffAccessService
+        ? { staffService, staffRepository, staffAccessService }
+        : { authenticator: new LoanAccessKeyAuthenticator(config) }),
       resolveActor,
+      ...(aiProviderService ? { aiProviderService } : {}),
+      ...(cloudService ? { whatsappCloudService: cloudService } : {}),
+      ...(cloudService && cloudInbox
+        ? {
+            cloudWebhook: {
+              resolveConnection: async (connectionId: string) => {
+                const connection = await cloudConnection();
+                return connection?.connectionId === connectionId
+                  ? connection
+                  : null;
+              },
+              onVerified: async (connection: CloudWebhookConnection) => {
+                const confirmed = await cloudService.markWebhookVerified(
+                  await automationActor(),
+                  {
+                    connectionId: connection.connectionId,
+                    revision: (connection as LoanWhatsappCloudRuntime).revision,
+                  },
+                );
+                if (!confirmed)
+                  throw cloudRoutingFailure("WHATSAPP_CONFIGURATION_CHANGED");
+              },
+              onMessages: async (
+                messages: readonly VerifiedWhatsappMessage[],
+                connection: CloudWebhookConnection,
+              ) => {
+                await cloudInbox.enqueue(
+                  await automationActor(),
+                  messages,
+                  (connection as LoanWhatsappCloudRuntime).enabled,
+                );
+              },
+              onStatuses: async (statuses: readonly CloudWhatsappStatus[]) => {
+                await cloudInbox.receipts(
+                  await automationActor(),
+                  statuses.map((s) => ({
+                    ...s,
+                    errorCode: s.errorCodes[0]?.toString() ?? null,
+                  })),
+                );
+              },
+            },
+          }
+        : {}),
+      outboundChannel: whatsapp ? "whap" : "whatsapp-cloud",
       contextService,
       whatsappService,
       ...(documentService === undefined ? {} : { documentService }),
@@ -245,8 +566,12 @@ export async function createLoanApplication(
               webhookSecret: whatsapp.webhookSecret,
             },
           }),
-      service: new PostgresLoanWorkspaceService(unitOfWork),
+      service: workspaceService,
       humanReplyQueueService: new PostgresLoanHumanReplyQueueService(
+        unitOfWork,
+        clock,
+      ),
+      advisorQueueService: new PostgresLoanAdvisorQueueService(
         unitOfWork,
         clock,
       ),
@@ -285,14 +610,13 @@ export async function createLoanApplication(
             )
               return;
             followUpRun = (async () => {
-              const actor = await resolveActor.execute({
-                requestId: requestId(ids.next()),
-                traceId: traceId(ids.next()),
-                workspaceId: config.workspaceId,
-                principalId: config.principalId,
-                principalType: "HUMAN",
-                authenticationMethod: "API_KEY",
-              });
+              const actor = await resolveLoanAutomationActor(
+                config,
+                resolveActor,
+                requestId(ids.next()),
+                traceId(ids.next()),
+                "API_KEY",
+              );
               await followUpService.tick(actor);
             })()
               .catch(() => {
@@ -317,14 +641,13 @@ export async function createLoanApplication(
             )
               return;
             extractionRun = (async () => {
-              const actor = await resolveActor.execute({
-                requestId: requestId(ids.next()),
-                traceId: traceId(ids.next()),
-                workspaceId: config.workspaceId,
-                principalId: config.principalId,
-                principalType: "HUMAN",
-                authenticationMethod: "API_KEY",
-              });
+              const actor = await resolveLoanAutomationActor(
+                config,
+                resolveActor,
+                requestId(ids.next()),
+                traceId(ids.next()),
+                "API_KEY",
+              );
               await documentExtractionService.tick(actor, { limit: 5 });
             })()
               .catch(() => {
@@ -338,6 +661,26 @@ export async function createLoanApplication(
               });
           }, 5_000);
     extractionTimer?.unref();
+    let cloudRun: Promise<void> | undefined;
+    const cloudTimer =
+      cloudInbox && whatsappHandler && config.automationPrincipalId
+        ? setInterval(() => {
+            if (cloudRun || !lifecycle.readiness().acceptingRequests) return;
+            cloudRun = (async () => {
+              await cloudInbox.tick(await automationActor(), whatsappHandler);
+            })()
+              .catch(() => {
+                http.log.warn(
+                  { code: "WHATSAPP_CLOUD_WORKER_FAILED" },
+                  "WhatsApp processing will retry",
+                );
+              })
+              .finally(() => {
+                cloudRun = undefined;
+              });
+          }, 2000)
+        : undefined;
+    cloudTimer?.unref();
     let closing: Promise<void> | undefined;
     return {
       http,
@@ -346,10 +689,12 @@ export async function createLoanApplication(
           lifecycle.beginDrain();
           if (followUpTimer !== undefined) clearInterval(followUpTimer);
           if (extractionTimer !== undefined) clearInterval(extractionTimer);
+          if (cloudTimer !== undefined) clearInterval(cloudTimer);
           try {
             await http.close();
             await followUpRun;
             await extractionRun;
+            await cloudRun;
           } finally {
             await database.destroy();
           }

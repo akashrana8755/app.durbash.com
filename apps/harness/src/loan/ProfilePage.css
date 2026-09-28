@@ -1,0 +1,142 @@
+.ln-profile-page {
+  max-width: 960px;
+  display: grid;
+  gap: 22px;
+}
+.ln-profile-page .ln-page-header {
+  margin-bottom: 0;
+}
+.ln-profile-overview {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 28px;
+}
+.ln-profile-portrait {
+  width: 72px;
+  height: 72px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  color: var(--ln-brand);
+  background: var(--ln-brand-soft);
+  border: 1px solid #f8dace;
+  border-radius: 50%;
+}
+.ln-profile-portrait svg {
+  width: 36px;
+  height: 36px;
+}
+.ln-profile-intro {
+  flex: 1;
+  min-width: 0;
+}
+.ln-profile-intro h2 {
+  font-size: 20px;
+  letter-spacing: -0.4px;
+  overflow-wrap: anywhere;
+}
+.ln-profile-intro p {
+  margin: 4px 0 10px;
+  color: var(--ln-muted);
+  overflow-wrap: anywhere;
+}
+.ln-profile-details,
+.ln-profile-session {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+.ln-profile-card {
+  padding: 24px;
+}
+.ln-profile-card h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.ln-profile-card h2 svg {
+  color: var(--ln-muted);
+}
+.ln-profile-name-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 22px;
+}
+.ln-profile-name-form > button {
+  justify-self: start;
+}
+.ln-profile-name-form p {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+}
+.ln-profile-save-error {
+  color: #a93e2f;
+}
+.ln-profile-save-notice {
+  color: #26784b;
+}
+.ln-profile-card dl {
+  margin: 22px 0 0;
+}
+.ln-profile-card dl > div + div {
+  margin-top: 20px;
+}
+.ln-profile-card dt {
+  font-size: 11px;
+  color: var(--ln-muted);
+  margin-bottom: 5px;
+}
+.ln-profile-card dd {
+  margin: 0;
+  color: var(--ln-ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ln-profile-card .ln-profile-hint {
+  font-size: 12px;
+  line-height: 1.7;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--ln-border);
+  color: var(--ln-muted);
+}
+.ln-profile-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 24px;
+  color: var(--ln-brand);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.ln-profile-link:hover {
+  text-decoration: underline;
+}
+.ln-profile-card .ln-profile-session > div + div {
+  margin-top: 0;
+}
+@media (max-width: 650px) {
+  .ln-profile-details,
+  .ln-profile-session {
+    grid-template-columns: 1fr;
+  }
+  .ln-profile-overview {
+    padding: 22px;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  .ln-profile-overview > .ln-badge {
+    margin-left: 88px;
+  }
+  .ln-profile-intro h2 {
+    font-size: 17px;
+  }
+  .ln-profile-card {
+    padding: 22px;
+  }
+}

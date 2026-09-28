@@ -5,6 +5,8 @@ export interface WorkspaceActions {
   token: string;
   ready: boolean;
   capabilities: OutboundCapabilities | null;
+  capabilityStatus?: "loading" | "configured" | "unconfigured" | "error";
+  refreshCapabilities?: () => Promise<void>;
   refreshMetadata: () => Promise<void>;
 }
 export const WorkspaceActionsContext = createContext<WorkspaceActions | null>(

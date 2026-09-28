@@ -54,12 +54,15 @@ Bootstrap is repeatable and refuses to replace a conflicting existing identity
 or membership. The operator receives `loan:read`, `loan:write`, `knowledge:read`,
 and `knowledge:write`; it is not promoted to owner. The distinct publication
 worker has a SERVICE membership with only `job:execute`. No demo customers are
-created. Schema version 41 includes curated knowledge migration 0039, the
+created. Schema version 59 includes curated knowledge migration 0039, the
 narrow publication-work discovery function in 0040, and incremental message
-writes with indexed conversation paging in 0041. Migrations are checksum verified.
+writes with indexed conversation paging in 0041. Later migrations include document storage, response/tool execution, follow-up sequences, Library delivery and staff authentication/assignment (0056–0057) and encrypted Owner AI provider settings (0058), plus self-service display names (0059). Their runtime features require the relevant deployment configuration. Migrations are checksum verified.
 
-The dedicated production API always generates local extractive Q&A drafts;
-it does not accept an OpenAI generation credential. The `knowledge-worker`
+The dedicated production API generates local extractive knowledge Q&A drafts.
+Owner AI provider settings can be configured when staff sign-in is enabled, but
+this deployment entrypoint does not itself enable the conversation/OCR workers.
+See [the AI provider runbook](../../docs/runbooks/loan-ai-provider.md) for protected
+encryption-key setup and credential rotation. The `knowledge-worker`
 service only processes durable publication jobs. Upload, review, publish, and
 test use the operator's existing workspace session. Assigning collections to
 live runtime agents requires an owner membership, which bootstrap does not
@@ -78,8 +81,9 @@ The browser holds it only for that tab's session. The token provides read/write
 loan and knowledge access to one workspace, and active membership is rechecked
 on every request. Database reuses `durbash.loan-access-token`; it has no separate
 connection form, legacy knowledge token, or `VITE_DEV_TOKEN` fallback.
-This initial deployment has one operator identity; individual staff accounts
-and login/password flows are future work. Do not distribute its operator token to
+The access-key mode has one operator identity. Invite-only staff sign-in is now
+available as an explicit deployment option; follow [the staff runbook](../../docs/runbooks/loan-staff.md)
+to configure a provider, migrate schema 59, and enable it. Do not distribute the legacy operator token to
 customers.
 
 Before expiry, generate a new random token and digest. Replace only the digest
@@ -133,13 +137,13 @@ passwords for cluster roles or the raw workspace token.
 Take a backup before each update. Preserve the previous source archive,
 `RELEASE_TAG`, Compose file, protected environment, and ingress config. Retain the existing worker identity, operator token, protected environment, and operational scripts. Build with a new release tag, stop the old API
 and worker before applying schema changes, run `database-init.sh`, then run
-`docker compose up -d --wait api knowledge-worker web`. Confirm schema 41,
+`docker compose up -d --wait api knowledge-worker web`. Confirm schema 59,
 health, anonymous rejection, authenticated metadata load, the `/api/v1/loan-workspace/messages` GET/POST routes and `/api/v1/loan-workspace/import` validation, knowledge access, and the main website/mail login. The web proxy must forward those exact new subroutes; a generic HTML 404 means the proxy whitelist is stale. Run a fresh backup after validation.
 
 An application-only rollback is safe only when the previous API and worker
 support the installed schema. If compatible, restore the previous `RELEASE_TAG`
 and run `docker compose up -d --wait --no-build api knowledge-worker web`.
-Older schema-38 and schema-40 releases cannot simply be pointed at schema 41. An
+Releases that require an earlier schema cannot simply be pointed at schema 59. An
 incompatible rollback requires a separately restored pre-upgrade database and
 matching binaries, with an explicit decision about records written since the
 backup. Stop the API and publication worker before switching recovery databases.

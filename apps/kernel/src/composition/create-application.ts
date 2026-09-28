@@ -35,6 +35,7 @@ import { createHttpServer } from "../http/index.js";
 import { SignedPageCursorCodec } from "../phase1/index.js";
 import { PostgresLoanWorkspaceService } from "./postgres-loan-workspace-service.js";
 import { PostgresLoanHumanReplyQueueService } from "./postgres-loan-human-reply-queue-service.js";
+import { PostgresLoanAdvisorQueueService } from "./postgres-loan-advisor-queue-service.js";
 import { PostgresPhase1HttpService } from "./postgres-phase1-http-service.js";
 import { PostgresKnowledgeHttpService } from "./postgres-knowledge-http-service.js";
 import { PostgresKnowledgeCurationService } from "./postgres-knowledge-curation-service.js";
@@ -128,6 +129,10 @@ export async function createApplication(
       migrationCompatibility: PHASE_12_COMPATIBILITY,
       loanWorkspaceService: new PostgresLoanWorkspaceService(unitOfWork),
       humanReplyQueueService: new PostgresLoanHumanReplyQueueService(
+        unitOfWork,
+        clock,
+      ),
+      advisorQueueService: new PostgresLoanAdvisorQueueService(
         unitOfWork,
         clock,
       ),

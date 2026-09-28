@@ -1,3 +1,10 @@
+import {
+  assertStaffLead,
+  lockStaffAccess,
+  auditStaffAction,
+  isStaffAdvisor,
+  staffForbidden,
+} from "../loan-staff/access-policy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
@@ -90,7 +97,7 @@ type State = {
   outbound_count: number;
 };
 
-/** Instantiated only by the explicitly opted-in local Whap server. Provider attempts
+/** Provider attempts
  * have a committed intent; timeout/commit loss remains UNKNOWN until owner review. */
 export class PostgresLoanOutboundService {
   constructor(
@@ -100,6 +107,12 @@ export class PostgresLoanOutboundService {
     private readonly accountId: string,
     private readonly clock: Clock = { now: () => new Date() },
     private readonly library?: LoanLibrarySendService,
+    private readonly routing?: {
+      accountForCampaign(
+        scope: TenantScope,
+        campaignId: string,
+      ): Promise<string>;
+    },
   ) {}
 
   async launch(
@@ -110,14 +123,15 @@ export class PostgresLoanOutboundService {
     status: "COMPLETE" | "PARTIAL";
     results: LoanOutboundResult[];
   }> {
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     uuid(input.commandId);
     identifier(input.campaignId);
     const launch = await this.unitOfWork.withActor(actor, async (scope) => {
-      await assertActor(scope, actor);
       const db = tenantDatabase(scope);
       await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
         db,
       );
+      await assertActor(scope, actor);
       const saved = await sql<{
         campaign_id: string;
         template_id: string;
@@ -153,6 +167,7 @@ export class PostgresLoanOutboundService {
       )
         throw failure("CAMPAIGN_NOT_READY");
       const campaign = row.payload;
+      await this.routing?.accountForCampaign(scope, campaign.id);
       const templateId = input.templateId ?? campaign.templateId;
       if (templateId !== campaign.templateId)
         throw failure("TEMPLATE_MISMATCH");
@@ -267,6 +282,7 @@ export class PostgresLoanOutboundService {
       if (input.text.trim()) boundedWhatsappText(input.text);
     } else boundedWhatsappText(input.text);
     const command = await this.unitOfWork.withActor(actor, async (scope) => {
+      await assertStaffLead(scope, actor, input.leadId);
       await assertActor(scope, actor);
       const replay = await read(scope, input.commandId);
       if (replay) {
@@ -305,6 +321,7 @@ export class PostgresLoanOutboundService {
     actor: ActorContext,
     input: SendLoanFollowUp,
   ): Promise<LoanOutboundResult> {
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     uuid(input.commandId);
     identifier(input.contactId);
     identifier(input.leadId);
@@ -333,9 +350,11 @@ export class PostgresLoanOutboundService {
   ): Promise<LoanOutboundResult> {
     uuid(commandId);
     return this.unitOfWork.withActor(actor, async (scope) => {
+      await lockStaffAccess(scope, actor);
       await assertActor(scope, actor);
       const row = await read(scope, commandId, true);
       if (!row) throw failure("NOT_FOUND");
+      await assertStaffLead(scope, actor, row.lead_id);
       return result(await expire(scope, row));
     });
   }
@@ -345,6 +364,7 @@ export class PostgresLoanOutboundService {
     input: ReconcileLoanOutbound,
   ): Promise<LoanOutboundResult> {
     uuid(input.commandId);
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     uuid(input.reconciliationId);
     if (actor.membershipRole !== "OWNER")
       throw failure("OWNER_REQUIRED", false, "AUTHORIZATION");
@@ -356,8 +376,11 @@ export class PostgresLoanOutboundService {
     )
       throw failure("INVALID_COMMAND");
     return this.unitOfWork.withActor(actor, async (scope) => {
-      await assertActor(scope, actor);
       const db = tenantDatabase(scope);
+      await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
+        db,
+      );
+      await assertActor(scope, actor);
       const original = await read(scope, input.commandId);
       if (!original) throw failure("NOT_FOUND");
       await lock(scope, original.contact_id, original.kind === "LAUNCH");
@@ -405,8 +428,9 @@ export class PostgresLoanOutboundService {
   ): Promise<LoanOutboundResult> {
     const token = randomUUID();
     const prepared = await this.unitOfWork.withActor(actor, async (scope) => {
-      await assertActor(scope, actor);
       await lock(scope, input.contactId, input.kind === "LAUNCH");
+      await assertActor(scope, actor);
+      await assertStaffLead(scope, actor, input.leadId);
       const old = await read(scope, input.commandId, true);
       if (old) {
         if (
@@ -438,7 +462,10 @@ export class PostgresLoanOutboundService {
           : {}),
       };
       const messageId = randomUUID();
-      await sql`INSERT INTO loan.outbound_commands(workspace_id,command_id,kind,contact_id,campaign_id,lead_id,binding_version,request_json,account_id,recipient,reply_text,template_id,outbound_message_id,status,processing_token,principal_id) VALUES(${scope.workspaceId}::uuid,${input.commandId}::uuid,${input.kind},${input.contactId},${input.campaignId},${input.leadId},${input.bindingVersion}::bigint,${JSON.stringify(command)}::jsonb,${this.accountId},${target.recipient},${target.text},${input.templateId ?? null},${messageId},'SENDING',${token}::uuid,${actor.principalId}::uuid)`.execute(
+      const accountId = this.routing
+        ? await this.routing.accountForCampaign(scope, input.campaignId)
+        : this.accountId;
+      await sql`INSERT INTO loan.outbound_commands(workspace_id,command_id,kind,contact_id,campaign_id,lead_id,binding_version,request_json,account_id,recipient,reply_text,template_id,outbound_message_id,status,processing_token,principal_id) VALUES(${scope.workspaceId}::uuid,${input.commandId}::uuid,${input.kind},${input.contactId},${input.campaignId},${input.leadId},${input.bindingVersion}::bigint,${JSON.stringify(command)}::jsonb,${accountId},${target.recipient},${target.text},${input.templateId ?? null},${messageId},'SENDING',${token}::uuid,${actor.principalId}::uuid)`.execute(
         tenantDatabase(scope),
       );
       return { row: (await read(scope, input.commandId))!, fresh: true };
@@ -447,8 +474,9 @@ export class PostgresLoanOutboundService {
     let attempted = false;
     try {
       return await this.unitOfWork.withActor(actor, async (scope) => {
-        await assertActor(scope, actor);
         await lock(scope, input.contactId, input.kind === "LAUNCH");
+        await assertActor(scope, actor);
+        await assertStaffLead(scope, actor, input.leadId);
         const row = (await read(scope, input.commandId, true))!;
         if (row.status !== "SENDING" || row.processing_token !== token)
           return result(row);
@@ -461,6 +489,9 @@ export class PostgresLoanOutboundService {
           this.library,
         );
         if (
+          (this.routing &&
+            (await this.routing.accountForCampaign(scope, input.campaignId)) !==
+              row.account_id) ||
           target.recipient !== row.recipient ||
           target.text !== row.reply_text ||
           loanFollowUpConfigHash(
@@ -479,17 +510,40 @@ export class PostgresLoanOutboundService {
                 mimeType: target.document.mimeType,
                 bytes: target.bytes,
               })
-            : await this.sender.sendText({
-                accountId: row.account_id,
-                recipient: row.recipient,
-                text: row.reply_text,
-              });
+            : row.account_id.startsWith("meta:") && target.template
+              ? await (() => {
+                  if (!this.sender.sendTemplate)
+                    throw failure("TEMPLATE_TRANSPORT_UNAVAILABLE");
+                  return this.sender.sendTemplate({
+                    accountId: row.account_id,
+                    recipient: row.recipient,
+                    template: target.template,
+                    variables: target.variables,
+                  });
+                })()
+              : await this.sender.sendText({
+                  accountId: row.account_id,
+                  recipient: row.recipient,
+                  text: row.reply_text,
+                });
         if (!validProviderId(sent.providerMessageId))
           throw failure("INVALID_PROVIDER_RESULT");
         await persistSent(scope, row, sent.providerMessageId, this.clock.now());
+        await auditStaffAction(scope, actor, "ADVISOR_MESSAGE_SENT", {
+          commandId: input.commandId,
+          leadId: input.leadId,
+          contactId: input.contactId,
+        });
         return result((await read(scope, input.commandId))!);
       });
     } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "providerAttempted" in error &&
+        error.providerAttempted === false
+      )
+        attempted = false;
       return this.unitOfWork.withActor(actor, async (scope) => {
         const row = (await read(scope, input.commandId, true))!;
         if (row.status === "SENDING") {
@@ -518,6 +572,8 @@ async function guard(
 ): Promise<{
   recipient: string;
   text: string;
+  template: LoanWorkspaceData["templates"][number] | null;
+  variables: { name: string; loan_type: string };
   document?: LibraryFile;
   bytes?: Uint8Array;
 }> {
@@ -634,7 +690,13 @@ async function guard(
   }
   // Keep the actor fence inside the same transaction as the provider attempt.
   await assertActor(scope, actor);
-  return { recipient: crmPhone(row.contact.phone), text, ...file };
+  return {
+    recipient: crmPhone(row.contact.phone),
+    text,
+    template,
+    variables: { name: row.contact.name, loan_type: row.campaign.product },
+    ...file,
+  };
 }
 function documentMetadata(
   document: LibraryFile,
@@ -724,6 +786,10 @@ async function persistSent(
     direction: "outbound",
     sender: row.kind === "ADVISOR" ? "Advisor" : "Campaign assistant",
     at: at.toISOString(),
+    channel: row.account_id.startsWith("meta:") ? "whatsapp-cloud" : "whap",
+    ...(row.account_id.startsWith("meta:")
+      ? { deliveryStatus: "sent", deliveryUpdatedAt: at.toISOString() }
+      : {}),
     ...(row.template_id ? { templateId: row.template_id } : {}),
     ...(row.request_json.document
       ? {
@@ -742,7 +808,7 @@ async function persistSent(
   await sql`UPDATE loan.outbound_commands SET status='SENT',provider_message_id=${providerId},sent_at=${at},reason=NULL WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${row.command_id}::uuid`.execute(
     db,
   );
-  if (row.kind === "LAUNCH") {
+  if (row.kind === "LAUNCH" && !row.account_id.startsWith("meta:")) {
     await sql`UPDATE loan.campaigns SET payload=jsonb_set(payload,'{leads}',(SELECT jsonb_agg(CASE WHEN member->>'contactId'=${row.contact_id} AND member->>'applicationId'=${row.lead_id} THEN jsonb_set(member,'{delivery}','"Delivered"'::jsonb) ELSE member END ORDER BY ordinal) FROM jsonb_array_elements(payload->'leads') WITH ORDINALITY AS members(member,ordinal))) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${row.campaign_id}`.execute(
       db,
     );

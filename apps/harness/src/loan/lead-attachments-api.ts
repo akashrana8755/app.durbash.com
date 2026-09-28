@@ -1,3 +1,4 @@
+import { loanFetch } from "./staff-http";
 import { endpointUrl } from "../api";
 
 export type ExtractionStatus =
@@ -18,6 +19,43 @@ export interface ExtractionField {
   pageNumber: number;
   confidence: number | null;
 }
+export type ExtractedDocumentType =
+  | "salary_slip"
+  | "bank_statement"
+  | "identity_document"
+  | "property_document"
+  | "other";
+export interface DocumentEvidence {
+  pageNumber: number;
+  excerpt: string;
+}
+export interface DocumentFact {
+  name: string;
+  valueType: "text" | "amount" | "date";
+  value: string;
+  rawValue: string;
+  currency: string | null;
+  period: string | null;
+  status: "EXTRACTED" | "AMBIGUOUS" | "CONFLICT";
+  confidence: null;
+  evidence: DocumentEvidence[];
+}
+export interface DocumentSection {
+  id: string;
+  documentType: ExtractedDocumentType;
+  status: "CLASSIFIED" | "NEEDS_REVIEW";
+  pageNumbers: number[];
+  classificationEvidence: DocumentEvidence[];
+  fields: DocumentFact[];
+  missingFields: string[];
+  warnings: string[];
+}
+export interface ExtractedDocumentData {
+  schemaVersion: "loan-document-data-v1";
+  status: "CLASSIFIED" | "NEEDS_REVIEW";
+  sections: DocumentSection[];
+  warnings: string[];
+}
 export interface ExtractionMetadata {
   status: ExtractionStatus;
   provider: string;
@@ -31,6 +69,7 @@ export interface ExtractionMetadata {
   fields: ExtractionField[];
   preview: string;
   completedAt: string | null;
+  documentData?: ExtractedDocumentData;
 }
 export interface Attachment {
   id: string;
@@ -69,6 +108,68 @@ const invalidResponse = () =>
   new Error(
     "The server returned invalid document details. Refresh files before using extraction results.",
   );
+
+const stringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+const validEvidence = (value: unknown): value is DocumentEvidence[] =>
+  Array.isArray(value) &&
+  value.every(
+    (item) =>
+      record(item) &&
+      validPage(item.pageNumber) &&
+      typeof item.excerpt === "string",
+  );
+const reviewStatus = (value: unknown) =>
+  value === "CLASSIFIED" || value === "NEEDS_REVIEW";
+
+/** Validate typed observations separately from the legacy OCR preview. */
+export function parseExtractedDocumentData(
+  value: unknown,
+): ExtractedDocumentData {
+  if (
+    !record(value) ||
+    value.schemaVersion !== "loan-document-data-v1" ||
+    !reviewStatus(value.status) ||
+    !stringList(value.warnings) ||
+    !Array.isArray(value.sections) ||
+    !value.sections.every(
+      (section) =>
+        record(section) &&
+        typeof section.id === "string" &&
+        [
+          "salary_slip",
+          "bank_statement",
+          "identity_document",
+          "property_document",
+          "other",
+        ].includes(String(section.documentType)) &&
+        reviewStatus(section.status) &&
+        Array.isArray(section.pageNumbers) &&
+        section.pageNumbers.every(validPage) &&
+        validEvidence(section.classificationEvidence) &&
+        stringList(section.missingFields) &&
+        stringList(section.warnings) &&
+        Array.isArray(section.fields) &&
+        section.fields.every(
+          (field) =>
+            record(field) &&
+            typeof field.name === "string" &&
+            ["text", "amount", "date"].includes(String(field.valueType)) &&
+            typeof field.value === "string" &&
+            typeof field.rawValue === "string" &&
+            nullableText(field.currency) &&
+            nullableText(field.period) &&
+            ["EXTRACTED", "AMBIGUOUS", "CONFLICT"].includes(
+              String(field.status),
+            ) &&
+            field.confidence === null &&
+            validEvidence(field.evidence),
+        ),
+    )
+  )
+    throw invalidResponse();
+  return value as unknown as ExtractedDocumentData;
+}
 
 export function parseExtractionMetadata(value: unknown): ExtractionMetadata {
   if (
@@ -112,6 +213,8 @@ export function parseExtractionMetadata(value: unknown): ExtractionMetadata {
     )
   )
     throw invalidResponse();
+  if (value.documentData !== undefined)
+    parseExtractedDocumentData(value.documentData);
   return value as unknown as ExtractionMetadata;
 }
 
@@ -163,12 +266,16 @@ export async function documentRequest(
     throw new Error("Reconnect your workspace to view customer files.");
   let response: Response;
   try {
-    response = await fetch(endpointUrl(`/api/v1/loan-documents${path}`), {
-      ...options,
-      cache: "no-store",
-      credentials: "omit",
-      headers: { Authorization: `Bearer ${token}`, ...options.headers },
-    });
+    response = await loanFetch(
+      token,
+      endpointUrl(`/api/v1/loan-documents${path}`),
+      {
+        ...options,
+        cache: "no-store",
+
+        headers: { ...options.headers },
+      },
+    );
   } catch (error) {
     if (options.signal?.aborted) throw error;
     // Do not retain provider response text or transport details in UI errors.

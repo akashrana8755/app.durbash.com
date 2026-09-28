@@ -656,7 +656,9 @@ describe("PostgreSQL admitted loan tool execution", () => {
       const fixture = await createFixture();
       const prepared = await prepare(fixture, [action(tool, args)]);
       const result = await execute(fixture, prepared);
-      expect(result.results[0]?.status).toBe("APPLIED");
+      expect(result.results[0], JSON.stringify(result.results)).toMatchObject({
+        status: "APPLIED",
+      });
       expect(result.suppressReply).toBe(true);
       const records = await readRecords(fixture);
       if (tool === "record_contact_opt_out")
@@ -1038,7 +1040,7 @@ describe("PostgreSQL admitted loan tool execution", () => {
     expect(rows.rows).toHaveLength(0);
   });
 
-  it("rejects extracted CRM facts until document extraction succeeded and records their distinct source afterwards", async () => {
+  it("rejects pending extraction and permits CRM observations only after a successful document read", async () => {
     for (const extracted of [false, true]) {
       const fixture = await createFixture();
       const attachment = await addAttachment(fixture);
@@ -1052,14 +1054,26 @@ describe("PostgreSQL admitted loan tool execution", () => {
           [fixture.actor.workspaceId],
         );
       }
-      const prepared = await prepare(fixture, [
+      const actions = [
         action(
           "update_lead_details",
           { fields: { monthlyIncome: 85000 } },
           "message-3",
           [attachment],
         ),
-      ]);
+      ];
+      const prepared = extracted
+        ? await prepareContinuation(
+            fixture,
+            await prepare(fixture, [
+              action("search_customer_documents", {
+                attachmentId: attachment,
+                query: "Monthly income",
+              }),
+            ]),
+            actions,
+          )
+        : await prepare(fixture, actions);
       const result = await execute(fixture, prepared);
       expect(result.results[0]?.status).toBe(
         extracted ? "APPLIED" : "REJECTED",
@@ -1094,12 +1108,16 @@ describe("PostgreSQL admitted loan tool execution", () => {
       `UPDATE loan.lead_attachments SET extraction_status='SUCCEEDED',extracted_text='Monthly income: 85000' WHERE workspace_id=$1 AND attachment_id=$2`,
       [fixture.actor.workspaceId, attachment],
     );
-    const prepared = await prepare(fixture, [
+    const first = await prepare(fixture, [
+      action("search_customer_documents", {
+        attachmentId: attachment,
+        query: "Monthly income",
+      }),
+    ]);
+    const prepared = await prepareContinuation(fixture, first, [
       action(
         "update_lead_details",
-        {
-          fields: { monthlyIncome: 85000 },
-        },
+        { fields: { monthlyIncome: 85000 } },
         "message-3",
         [attachment],
       ),
@@ -1117,6 +1135,97 @@ describe("PostgreSQL admitted loan tool execution", () => {
       [fixture.actor.workspaceId],
     );
     expect(sources.rows).toHaveLength(0);
+  });
+
+  it("does not authorize CRM facts from legacy OCR that was never shown to the model", async () => {
+    const fixture = await createFixture();
+    const attachment = await addAttachment(fixture);
+    await admin.query(
+      `UPDATE loan.lead_attachments SET extraction_status='SUCCEEDED',extracted_text='Monthly income: 85000' WHERE workspace_id=$1 AND attachment_id=$2`,
+      [fixture.actor.workspaceId, attachment],
+    );
+    const prepared = await prepare(fixture, [
+      action(
+        "update_lead_details",
+        { fields: { monthlyIncome: 85000 } },
+        "message-3",
+        [attachment],
+      ),
+    ]);
+    expect(JSON.stringify(prepared.context.llmRequest)).not.toContain(
+      "Monthly income: 85000",
+    );
+    const result = await execute(fixture, prepared);
+    expect(result.results[0]).toMatchObject({
+      status: "REJECTED",
+      code: "DOCUMENT_EVIDENCE_NOT_IN_CONTEXT",
+    });
+    expect((await readRecords(fixture)).lead.details?.monthlyIncome).toBe(
+      55000,
+    );
+  });
+
+  it("rejects a mixed document read and CRM write atomically", async () => {
+    const fixture = await createFixture();
+    const prepared = await prepare(fixture, [
+      action("get_customer_document_fields", {
+        attachmentId: null,
+        documentType: null,
+        fieldKeys: ["netSalary"],
+      }),
+      action("update_lead_details", { fields: { monthlyIncome: 85000 } }),
+    ]);
+    const result = await execute(fixture, prepared);
+    expect(result.results).toHaveLength(2);
+    expect(
+      result.results.every(
+        (item) =>
+          item.status === "REJECTED" &&
+          item.code === "DOCUMENT_READ_REQUIRES_SEPARATE_ROUND",
+      ),
+    ).toBe(true);
+    expect(result.documentReads).toBeUndefined();
+    expect((await readRecords(fixture)).lead.details?.monthlyIncome).toBe(
+      55000,
+    );
+  });
+
+  it("allows summary maintenance alongside a read and prohibits another read in the second round", async () => {
+    const fixture = await createFixture();
+    const first = await prepare(fixture, [
+      action("get_customer_document_fields", {
+        attachmentId: null,
+        documentType: null,
+        fieldKeys: ["netSalary"],
+      }),
+      action("save_conversation_summary", {
+        throughPosition: fixture.identity.admittedThroughPosition,
+        segments: [
+          {
+            scope: "LEAD",
+            text: "Customer reported monthly income 85000.",
+            evidenceMessageIds: ["message-3"],
+          },
+        ],
+      }),
+    ]);
+    const result = await execute(fixture, first);
+    expect(result.results.every((item) => item.status === "APPLIED")).toBe(
+      true,
+    );
+    expect(result.summaryVersion).toBe(1);
+    expect(result.documentReads?.[0]?.status).toBe("EMPTY");
+    const second = await prepareContinuation(fixture, first, [
+      action("search_customer_documents", {
+        attachmentId: null,
+        query: "Monthly income",
+      }),
+    ]);
+    const rejected = await execute(fixture, second);
+    expect(rejected.results[0]).toMatchObject({
+      status: "REJECTED",
+      code: "DOCUMENT_READ_REQUIRES_SEPARATE_ROUND",
+    });
   });
 
   it("rejects a file moved out of the admitted lead scope before classification", async () => {
@@ -1264,7 +1373,7 @@ async function prepare(
 ): Promise<Prepared> {
   const context = await contexts.build(fixture.actor, fixture.identity);
   expect(["READY", "DEGRADED"]).toContain(context.disposition);
-  expect(context.llmRequest.availableTools).toHaveLength(10);
+  expect(context.llmRequest.availableTools).toHaveLength(12);
   const executionId = randomUUID(),
     token = randomUUID();
   const output = proposal(actions, fixture.identity.inboundMessageId);

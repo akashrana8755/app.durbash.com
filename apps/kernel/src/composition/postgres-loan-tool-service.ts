@@ -26,7 +26,14 @@ import type {
   LoanToolExecutionResult,
   LoanToolResult,
   LoanTurnOutput,
+  LoanCustomerDocumentRead,
 } from "../loan-tools/contracts.js";
+import { isCustomerDocumentRead } from "../loan-tools/contracts.js";
+import {
+  documentReadEvidenceIds,
+  validatedCustomerDocumentReads,
+} from "../loan-response/document-reads.js";
+import { readLoanDocumentInScope } from "./postgres-loan-document-read-service.js";
 import { validateLoanTurnOutput } from "../loan-tools/registry.js";
 import { readLibraryDocumentForSend } from "./postgres-loan-library-service.js";
 
@@ -65,6 +72,7 @@ interface Plan {
   note: LoanMessage | null;
   suppressReply: boolean;
   documentToSend: LoanDocumentSendPlan | null;
+  documentReads: LoanCustomerDocumentRead[];
 }
 const COMMON_FIELDS = new Set([
   "purpose",
@@ -93,6 +101,8 @@ const PRODUCT_FIELDS: Record<Lead["product"], readonly string[]> = {
   ],
 };
 const ORDER: Record<LoanToolAction["tool"], number> = {
+  get_customer_document_fields: -2,
+  search_customer_documents: -1,
   send_document: 9,
   update_contact_details: 0,
   update_lead_details: 1,
@@ -192,6 +202,7 @@ export class PostgresLoanToolService {
       )
         throw conflict("LOAN_TOOL_PROPOSAL_MISMATCH", false);
       const priorAppliedTools = new Set<string>();
+      const documentReadSources = new Map<string, string>();
       if (round === 2) {
         const previous = await sql<{
           execution_id: string;
@@ -211,6 +222,19 @@ export class PostgresLoanToolService {
           throw conflict("LOAN_TOOL_PREVIOUS_ROUND_MISMATCH", false);
         for (const result of first.result.results)
           if (result.status === "APPLIED") priorAppliedTools.add(result.tool);
+        const reads = validatedCustomerDocumentReads(
+          context,
+          validateLoanTurnOutput(turn.model_output),
+          first.result,
+        );
+        const eligible = new Set(documentReadEvidenceIds(reads));
+        for (const read of reads)
+          for (const document of read.documents)
+            if (eligible.has(document.attachmentId))
+              documentReadSources.set(
+                document.attachmentId,
+                document.sourceSha256,
+              );
       }
       await this.verifyKnowledgeInScope?.(actor, context, scope);
       const plan: Plan = {
@@ -223,6 +247,7 @@ export class PostgresLoanToolService {
         note: null,
         suppressReply: false,
         documentToSend: null,
+        documentReads: [],
       };
       const results: LoanToolResult[] = [];
       let rejection: string | null = null;
@@ -233,6 +258,18 @@ export class PostgresLoanToolService {
             output.proposedActions.length)
         )
           reject("CONTEXT_NOT_ACTIONABLE");
+        if (
+          output.proposedActions.some((action) =>
+            isCustomerDocumentRead(action.tool),
+          ) &&
+          (round === 2 ||
+            output.proposedActions.some(
+              (action) =>
+                !isCustomerDocumentRead(action.tool) &&
+                action.tool !== "save_conversation_summary",
+            ))
+        )
+          reject("DOCUMENT_READ_REQUIRES_SEPARATE_ROUND");
         for (const action of [...output.proposedActions].sort(
           (a, b) => ORDER[a.tool] - ORDER[b.tool],
         )) {
@@ -246,7 +283,13 @@ export class PostgresLoanToolService {
             reject("TOOL_NOT_AVAILABLE");
           const changes: Change[] = [];
           plan.changes.set(action.id, changes);
-          await validateEvidence(scope, context, state, action);
+          await validateEvidence(
+            scope,
+            context,
+            state,
+            action,
+            documentReadSources,
+          );
           await this.planAction(scope, context, state, plan, action, changes);
         }
         if (
@@ -339,6 +382,9 @@ export class PostgresLoanToolService {
         ...(!rejection && !plan.suppressReply && plan.documentToSend
           ? { documentToSend: plan.documentToSend }
           : {}),
+        ...(!rejection && plan.documentReads.length
+          ? { documentReads: plan.documentReads }
+          : {}),
       };
       await sql`INSERT INTO loan.tool_executions(workspace_id,execution_id,admission_id,context_build_id,request_hash,result,executed_by_principal_id,created_at,round)
         VALUES(${scope.workspaceId}::uuid,${executionId}::uuid,${context.identity.admissionId}::uuid,${context.buildId}::uuid,${requestHash},${JSON.stringify(result)}::jsonb,${actor.principalId}::uuid,${this.clock.now()},${round})`.execute(
@@ -395,6 +441,14 @@ export class PostgresLoanToolService {
         });
     };
     switch (action.tool) {
+      case "get_customer_document_fields":
+      case "search_customer_documents":
+        if (!action.evidenceMessageIds.includes(identity.inboundMessageId))
+          reject("CURRENT_CUSTOMER_REQUEST_REQUIRED");
+        plan.documentReads.push(
+          await readLoanDocumentInScope(scope, context, action),
+        );
+        break;
       case "send_document": {
         if (plan.suppressReply)
           reject("DOCUMENT_CONFLICTS_WITH_TERMINAL_ACTION");
@@ -814,6 +868,7 @@ async function validateEvidence(
   context: LoanContextPackage,
   state: State,
   action: LoanToolAction,
+  documentReadSources: ReadonlyMap<string, string>,
 ): Promise<void> {
   const id = context.identity,
     db = tenantDatabase(scope);
@@ -887,7 +942,8 @@ async function validateEvidence(
   const attachments = await sql<{
     attachment_id: string;
     extraction_status: string;
-  }>`SELECT d.attachment_id,d.extraction_status FROM loan.lead_attachments d JOIN loan.messages m
+    sha256: string | null;
+  }>`SELECT d.attachment_id,d.extraction_status,d.sha256 FROM loan.lead_attachments d JOIN loan.messages m
     ON m.workspace_id=d.workspace_id AND m.id=d.inbound_message_id
     WHERE d.workspace_id=${scope.workspaceId}::uuid AND d.attachment_id=ANY(${[...action.evidenceAttachmentIds]}::uuid[])
       AND d.contact_id=${id.contactId} AND d.lead_id=${id.leadId} AND d.campaign_id=${id.campaignId} AND d.status='READY'
@@ -895,11 +951,28 @@ async function validateEvidence(
   if (attachments.rows.length !== action.evidenceAttachmentIds.length)
     reject("DOCUMENT_EVIDENCE_INVALID");
   if (
+    attachments.rows.some(
+      (file) =>
+        documentReadSources.has(file.attachment_id) &&
+        documentReadSources.get(file.attachment_id) !== file.sha256,
+    )
+  )
+    reject("DOCUMENT_EVIDENCE_INVALID");
+  if (
     ["update_contact_details", "update_lead_details"].includes(action.tool) &&
     action.evidenceAttachmentIds.length &&
     attachments.rows.some((file) => file.extraction_status !== "SUCCEEDED")
   )
     reject("DOCUMENT_EXTRACTION_REQUIRED");
+  if (
+    ["update_contact_details", "update_lead_details"].includes(action.tool) &&
+    action.evidenceAttachmentIds.some(
+      (id) =>
+        !(context.trace.crmAttachmentEvidenceIds ?? []).includes(id) &&
+        !documentReadSources.has(id),
+    )
+  )
+    reject("DOCUMENT_EVIDENCE_NOT_IN_CONTEXT");
   if (
     action.tool !== "save_conversation_summary" &&
     !messages.rows.some((message) => message.direction === "inbound") &&

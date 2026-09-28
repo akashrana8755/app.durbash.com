@@ -7,6 +7,7 @@ import type {
   LoanToolResult,
   LoanTurnOutput,
   LoanDocumentSendPlan,
+  LoanCustomerDocumentRead,
 } from "../loan-tools/contracts.js";
 
 export interface LoanResponseContext {
@@ -30,6 +31,7 @@ export interface LoanToolExecutionResult {
   /** Server-created control note; never supplied by the model. */
   readonly handoffMessageId?: string;
   readonly documentToSend?: LoanDocumentSendPlan;
+  readonly documentReads?: readonly LoanCustomerDocumentRead[];
 }
 export interface LoanResponseContinuation {
   /** The only permitted continuation. Runtime never schedules a third round. */
@@ -48,6 +50,13 @@ export interface LoanResponseTools {
   ): Promise<LoanToolExecutionResult>;
 }
 export interface LoanResponseSender {
+  /** Provider templates are resolved against the provider's approved definition. */
+  sendTemplate?(input: {
+    accountId: string;
+    recipient: string;
+    template: { name: string; language: string; body: string };
+    variables: { name: string; loan_type: string };
+  }): Promise<{ providerMessageId: string }>;
   /** Any error is conservatively ambiguous unless delivery is externally reconciled. */
   sendText(input: {
     accountId: string;

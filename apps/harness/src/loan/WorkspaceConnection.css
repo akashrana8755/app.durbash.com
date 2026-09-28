@@ -23,6 +23,12 @@
   flex-direction: column;
   gap: 19px;
 }
+.ln-connection-account {
+  position: fixed;
+  top: 18px;
+  right: 24px;
+  z-index: 1;
+}
 .ln-connection-card > img {
   max-width: 100%;
   height: auto;
@@ -77,25 +83,41 @@
   border-top: 1px solid var(--ln-border);
   padding-top: 17px;
 }
-.ln-server-toolbar {
-  padding: 9px 30px;
-  background: #fff;
-  border-bottom: 1px solid var(--ln-border);
-  display: flex;
+.ln-workspace-save-controls {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 7px;
+  flex-shrink: 0;
 }
-.ln-server-toolbar > div {
+.ln-workspace-refresh {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: #717582;
+  background: transparent;
+  cursor: pointer;
+}
+.ln-workspace-refresh:hover:not(:disabled) {
+  color: #252936;
+  background: #f0f1f4;
+}
+.ln-workspace-refresh:focus-visible {
+  outline: 2px solid var(--ln-brand);
+  outline-offset: 2px;
+}
+.ln-workspace-refresh:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ln-workspace-maintenance {
   display: flex;
-  align-items: center;
-  gap: 6px;
   flex-wrap: wrap;
-}
-.ln-server-toolbar button {
-  font-size: 11px;
-  padding: 6px 10px;
+  gap: 8px;
+  margin: 16px 24px 0;
 }
 .ln-save-status {
   display: inline-flex;
@@ -103,6 +125,7 @@
   gap: 7px;
   font-size: 11px;
   color: #387857;
+  white-space: nowrap;
 }
 .ln-save-status i {
   width: 6px;
@@ -116,11 +139,14 @@
 .ln-save-status.is-saving i {
   background: #d28b2f;
 }
+.ln-save-status.is-error {
+  color: #a23d32;
+}
+.ln-save-status.is-error i {
+  background: #bb5348;
+}
 @media (max-width: 600px) {
   .ln-connection-card {
     padding: 25px;
-  }
-  .ln-server-toolbar {
-    padding: 9px 16px;
   }
 }

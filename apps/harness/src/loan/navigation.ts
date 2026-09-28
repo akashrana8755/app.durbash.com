@@ -12,7 +12,8 @@ const pages: readonly Page[] = [
   "Templates",
   "Library",
   "Database",
-  "AI Insights",
+  "Profile",
+  "Settings",
 ];
 const slug = (page: Page) => page.toLowerCase().replaceAll(" ", "-");
 

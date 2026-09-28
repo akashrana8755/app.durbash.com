@@ -1,6 +1,7 @@
 import { OPENAI_STATELESS_RESPONSES_MODELS } from "@durbash/llm";
 
 export interface LoanDocumentExtractionConfig {
+  readonly managedOpenai?: { readonly timeoutMs: number };
   readonly openai?: {
     readonly apiKey: string;
     readonly model: string;
@@ -27,10 +28,13 @@ export function loadLoanDocumentExtractionConfig(
   if (env["ALLOW_LIVE_LLM"] !== "true")
     throw new Error("OpenAI document extraction requires ALLOW_LIVE_LLM=true");
   const apiKey = env["OPENAI_API_KEY"] ?? "";
+  const managed =
+    env["LOAN_STAFF_ENABLED"] === "true" &&
+    Boolean(env["LOAN_AI_PROVIDER_ENCRYPTION_KEY"]);
   const model = env["LOAN_DOCUMENT_OCR_MODEL"] ?? "gpt-4.1-mini-2025-04-14";
   const timeout = env["LOAN_DOCUMENT_OCR_TIMEOUT_MS"] ?? "60000";
   if (
-    !/^[^\s]{20,4096}$/u.test(apiKey) ||
+    (!managed && !/^[^\s]{20,4096}$/u.test(apiKey)) ||
     !(OPENAI_STATELESS_RESPONSES_MODELS as readonly string[]).includes(model) ||
     !/^\d+$/u.test(timeout) ||
     Number(timeout) < 1000 ||
@@ -39,6 +43,10 @@ export function loadLoanDocumentExtractionConfig(
     throw new Error(
       "OpenAI extraction requires an API key, an approved pinned model and a timeout between 1000 and 120000ms",
     );
+  if (managed)
+    return Object.freeze({
+      managedOpenai: Object.freeze({ timeoutMs: Number(timeout) }),
+    });
   return Object.freeze({
     openai: Object.freeze({ apiKey, model, timeoutMs: Number(timeout) }),
   });

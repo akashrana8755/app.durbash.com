@@ -59,7 +59,6 @@ test("all loan workspace navigation pages render without runtime errors", async 
     ["AI Agents", "AI Agents"],
     ["Templates", "Message templates"],
     ["Library", "Document library"],
-    ["AI Insights", "AI Insights"],
   ] as const;
   for (const [name, heading] of pages) {
     await navigate(page, name);
@@ -79,7 +78,7 @@ test("all loan workspace navigation pages render without runtime errors", async 
 test("daily task completion and reopening survive reloads", async ({
   page,
 }) => {
-  await page.goto("/#daily-work");
+  await page.goto("/#daily-work?view=tasks");
   const completeButton = page
     .getByRole("button", { name: /^Complete / })
     .first();
@@ -90,21 +89,24 @@ test("daily task completion and reopening survive reloads", async ({
   await expect(
     page.getByRole("button", { name: completeName!, exact: true }),
   ).toHaveCount(0);
-  await page.getByRole("tab", { name: /^Completed / }).click();
+  await page
+    .getByRole("combobox", { name: "Task completion status" })
+    .selectOption("completed");
   await expect(
     page.getByRole("button", { name: reopenName, exact: true }),
   ).toBeVisible();
   await page.reload();
-  await page.getByRole("tab", { name: /^Completed / }).click();
+  await page
+    .getByRole("combobox", { name: "Task completion status" })
+    .selectOption("completed");
   await page.getByRole("button", { name: reopenName, exact: true }).click();
   await expect(
     page.getByRole("button", { name: reopenName, exact: true }),
   ).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole("tab", { name: /^To do / })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.getByRole("combobox", { name: "Task completion status" }),
+  ).toHaveValue("open");
   await expect(
     page.getByRole("button", { name: completeName!, exact: true }),
   ).toBeVisible();

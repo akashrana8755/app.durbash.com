@@ -1,3 +1,4 @@
+import { loanFetch, STAFF_SESSION } from "./staff-http";
 import type { LoanData } from "./types";
 import {
   isMessageSummary,
@@ -94,17 +95,17 @@ async function request(
   }
   let response: Response;
   try {
-    response = await fetch(
+    response = await loanFetch(
+      token,
       importing ? "/api/v1/loan-workspace/import" : "/api/v1/loan-workspace",
       {
         method: snapshot ? "POST" : "GET",
         headers: {
-          Authorization: `Bearer ${token}`,
           ...(snapshot ? { "Content-Type": "application/json" } : {}),
         },
         body,
         cache: "no-store",
-        credentials: "omit",
+
         signal: AbortSignal.timeout(20_000),
       },
     );
@@ -209,6 +210,15 @@ export class WorkspaceStore {
             "Cannot reach the workspace server. Please retry.",
           );
     if (requestError.status === 401) {
+      if (this.token === STAFF_SESSION) {
+        this.importDraft = null;
+        this.publish({
+          data: null,
+          messageSummaries: [],
+          dirty: false,
+          loadId: this.state.loadId + 1,
+        });
+      }
       this.token = "";
       this.generation += 1;
     }
@@ -358,13 +368,50 @@ export class WorkspaceStore {
   };
   /** Refresh command-side CRM changes without closing an open campaign or draft. */
   refreshMetadata = async () => {
-    if (this.state.phase !== "ready" || this.state.dirty || !this.token) return;
+    if (
+      !this.token ||
+      (this.token !== STAFF_SESSION &&
+        (this.state.phase !== "ready" || this.state.dirty))
+    )
+      return;
     const generation = this.generation;
     const sequence = this.editSequence;
     try {
       const result = await this.transport.load(this.token);
       if (generation !== this.generation) return;
-      if (sequence !== this.editSequence || this.state.dirty) return;
+      const scopeChanged =
+        this.token === STAFF_SESSION &&
+        (["contacts", "applications"] as const).some(
+          (key) =>
+            JSON.stringify(
+              this.state.data?.[key].map((item) => item.id).sort(),
+            ) !==
+            JSON.stringify(result.data[key].map((item) => item.id).sort()),
+        );
+      // A revoked assignment supersedes unsaved drafts and in-flight writes.
+      // Remounting discards the conversation/file caches and open customer forms.
+      if (scopeChanged) {
+        this.generation += 1;
+        this.importDraft = null;
+        this.editSequence = 0;
+        this.publish({
+          revision: result.revision,
+          data: { ...result.data, messages: [] },
+          messageSummaries: result.messageSummaries ?? [],
+          phase: "ready",
+          dirty: false,
+          error: "",
+          retryable: false,
+          loadId: this.state.loadId + 1,
+        });
+        return;
+      }
+      if (
+        sequence !== this.editSequence ||
+        this.state.dirty ||
+        this.state.phase !== "ready"
+      )
+        return;
       this.publish({
         revision: result.revision,
         data: { ...result.data, messages: [] },

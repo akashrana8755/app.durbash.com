@@ -20,6 +20,15 @@ const req = requestId("00000000-0000-7000-8000-000000000011");
 const trace = traceId("00000000-0000-7000-8000-000000000012");
 
 describe("loan access key authentication", () => {
+  it("never falls back to the legacy key when staff sign-in is enabled", () => {
+    expect(
+      () => new LoanAccessKeyAuthenticator({ ...config, staffEnabled: true }),
+    ).toThrow();
+    const noLegacyCredentials = { ...config };
+    delete noLegacyCredentials.tokenSha256;
+    delete noLegacyCredentials.tokenExpiresAt;
+    expect(() => new LoanAccessKeyAuthenticator(noLegacyCredentials)).toThrow();
+  });
   it("derives identity only from protected configuration", async () => {
     const identity = await new LoanAccessKeyAuthenticator(
       config,

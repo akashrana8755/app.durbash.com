@@ -82,14 +82,20 @@ BEGIN
         SELECT 1 FROM iam.workspace_memberships
         WHERE workspace_id = configured.workspace_id
           AND principal_id = configured.principal_id
-          AND role = 'OPERATOR' AND status = 'ACTIVE'
-          AND permissions @> ARRAY['loan:read', 'loan:write']::text[]
-          AND (pg_catalog.cardinality(permissions) = 2 OR (
-              pg_catalog.cardinality(permissions) = 4
-              AND permissions @> ARRAY['knowledge:read', 'knowledge:write']::text[]
-          ))
+          AND (
+            (role = 'OPERATOR' AND status = 'ACTIVE'
+             AND permissions @> ARRAY['loan:read', 'loan:write']::text[]
+             AND (pg_catalog.cardinality(permissions) = 2 OR (
+                 pg_catalog.cardinality(permissions) = 4
+                 AND permissions @> ARRAY['knowledge:read', 'knowledge:write']::text[]
+             )))
+            OR (role IN ('OWNER','OPERATOR') AND EXISTS (
+              SELECT 1 FROM loan.staff_bindings b
+              WHERE b.workspace_id=configured.workspace_id AND b.principal_id=configured.principal_id
+            ))
+          )
     ) THEN
-        RAISE EXCEPTION 'Existing membership must be an active loan operator with only loan and optional knowledge permissions';
+        RAISE EXCEPTION 'Existing membership must be the initial operator or a registered staff identity';
     END IF;
 END
 $bootstrap$;

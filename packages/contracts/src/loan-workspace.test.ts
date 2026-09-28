@@ -216,6 +216,24 @@ function fixture(): LoanWorkspaceData {
 }
 
 describe("loan workspace contracts", () => {
+  it("accepts an optional advisor stage and rejects terminal or unrelated stages", () => {
+    const data = fixture();
+    const funnel = data.funnels[0]!;
+    expect(Value.Check(LoanWorkspaceDataSchema, data)).toBe(true);
+    funnel.readyForAdvisorStage = "Documents pending";
+    expect(Value.Check(LoanWorkspaceDataSchema, data)).toBe(true);
+    expect(validateLoanWorkspaceReferences(data)).toBeUndefined();
+    funnel.readyForAdvisorStage = "Under review";
+    expect(validateLoanWorkspaceReferences(data)).toMatch(/open stage/);
+    for (const terminal of ["Closed", "Disbursed"] as const) {
+      funnel.stages.push(terminal);
+      funnel.readyForAdvisorStage = terminal;
+      expect(validateLoanWorkspaceReferences(data)).toMatch(/open stage/);
+    }
+    delete funnel.readyForAdvisorStage;
+    expect(validateLoanWorkspaceReferences(data)).toBeUndefined();
+  });
+
   it("accepts empty workspaces and complete UI data including extension metadata", () => {
     const data = fixture();
     expect(

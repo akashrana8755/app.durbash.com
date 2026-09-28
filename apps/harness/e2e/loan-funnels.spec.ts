@@ -33,6 +33,87 @@ test.beforeEach(async ({ page }) => {
   ).toBeVisible();
 });
 
+test("marks one advisor stage, persists it, and clears the marker when that stage is removed", async ({
+  page,
+}) => {
+  const form = await createForm(page);
+  await form
+    .getByRole("textbox", { name: "Funnel name", exact: true })
+    .fill("Advisor handover test");
+  const ready = form.getByRole("group", {
+    name: "Ready for advisor",
+    exact: true,
+  });
+  await expect(
+    ready.getByRole("checkbox", { name: "Mark Closed as ready for advisor" }),
+  ).toHaveCount(0);
+  await expect(
+    ready.getByRole("checkbox", {
+      name: "Mark Disbursed as ready for advisor",
+    }),
+  ).toHaveCount(0);
+  await ready
+    .getByRole("checkbox", {
+      name: "Mark Documents pending as ready for advisor",
+      exact: true,
+    })
+    .check();
+  await ready
+    .getByRole("checkbox", {
+      name: "Mark Under review as ready for advisor",
+      exact: true,
+    })
+    .check();
+  await expect(
+    ready.getByRole("checkbox", {
+      name: "Mark Documents pending as ready for advisor",
+      exact: true,
+    }),
+  ).not.toBeChecked();
+  await form
+    .getByRole("button", { name: "Create funnel", exact: true })
+    .click();
+  let saved = (await workspace(page)).funnels.find(
+    (funnel) => funnel.name === "Advisor handover test",
+  )!;
+  expect(saved.readyForAdvisorStage).toBe("Under review");
+  await page.reload();
+  const card = page.locator("article").filter({
+    has: page.getByRole("heading", {
+      name: "Advisor handover test",
+      exact: true,
+    }),
+  });
+  await expect(
+    card.getByText("Ready for advisor", { exact: true }),
+  ).toBeVisible();
+  await card.getByRole("button", { name: "Edit stages", exact: true }).click();
+  const editor = page.getByRole("form", { name: "Edit funnel", exact: true });
+  const current = await workspace(page);
+  const unused = saved.stages.find(
+    (stage) =>
+      !["Closed", "Disbursed"].includes(stage) &&
+      !current.applications.some(
+        (lead) => lead.product === saved.product && lead.stage === stage,
+      ),
+  )!;
+  await editor
+    .getByRole("group", { name: "Ready for advisor", exact: true })
+    .getByRole("checkbox", {
+      name: `Mark ${unused} as ready for advisor`,
+      exact: true,
+    })
+    .check();
+  await editor.getByRole("checkbox", { name: unused, exact: true }).uncheck();
+  await editor
+    .getByRole("button", { name: "Save funnel", exact: true })
+    .click();
+  saved = (await workspace(page)).funnels.find(
+    (funnel) => funnel.id === saved.id,
+  )!;
+  expect(saved.readyForAdvisorStage).toBeUndefined();
+});
+
 test("creates a separate funnel with chosen stage order, persists it, and uses it in a campaign", async ({
   page,
 }) => {

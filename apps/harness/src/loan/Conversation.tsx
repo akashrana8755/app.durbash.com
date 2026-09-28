@@ -1,3 +1,4 @@
+import { useStaff, LeadAssignmentPicker } from "./Staff";
 import { useEffect, useRef, useState } from "react";
 import {
   formatINR,
@@ -41,6 +42,8 @@ function ConversationPanel({
   onClose?: () => void;
   initialApplicationId?: string;
 }) {
+  const staff = useStaff();
+  const advisor = staff?.session.user.role === "ADVISOR";
   const history = useConversationHistory(contact.id);
   const workspace = useWorkspaceActions();
   const restored = history.pendingMessage;
@@ -205,7 +208,9 @@ function ConversationPanel({
         contactId: contact.id,
         text,
         direction,
-        sender: contact.owner || "Agency advisor",
+        sender:
+          staff?.session.user.displayName ??
+          (contact.owner || "Agency advisor"),
         at: new Date().toISOString(),
         ...(usedTemplate ? { templateId: usedTemplate } : {}),
         ...(documentAttachment ? { documentAttachment } : {}),
@@ -293,7 +298,7 @@ function ConversationPanel({
       mode === "note"
         ? "Internal note saved."
         : historyMode === "server"
-          ? "Reply sent through Whap."
+          ? "Reply sent through the campaign’s messaging connection."
           : "Demo reply saved to this workspace. No WhatsApp message sent.",
     );
   }
@@ -350,7 +355,7 @@ function ConversationPanel({
               }
               onClick={() =>
                 void append(
-                  `Conversation assigned to ${humanControlled ? "AI assistant for follow-ups" : "advisor " + contact.owner}.`,
+                  `Conversation assigned to ${humanControlled ? "AI assistant for follow-ups" : "advisor " + (staff?.session.user.displayName ?? contact.owner)}.`,
                   "note",
                   "handoff",
                 )
@@ -453,9 +458,18 @@ function ConversationPanel({
                       {message.direction === "outbound"
                         ? historyMode === "demo"
                           ? "Demo"
-                          : workspace?.capabilities?.channel === "whap"
-                            ? "Whap"
-                            : "Saved"
+                          : message.deliveryStatus
+                            ? {
+                                sent: "Sent",
+                                delivered: "Delivered",
+                                read: "Read",
+                                failed: "Delivery failed",
+                              }[message.deliveryStatus]
+                            : message.channel === "whatsapp-cloud"
+                              ? "WhatsApp"
+                              : workspace?.capabilities?.channel === "whap"
+                                ? "Whap"
+                                : "Saved"
                         : ""}
                     </span>
                   </footer>
@@ -495,18 +509,20 @@ function ConversationPanel({
               >
                 Reply
               </button>
-              <button
-                type="button"
-                disabled={history.sending || pendingKind !== null}
-                className={mode === "note" ? "is-active" : ""}
-                onClick={() => {
-                  setMode("note");
-                  setNotice("");
-                }}
-              >
-                <Icon name="note" size={14} />
-                Internal note
-              </button>
+              {!advisor && (
+                <button
+                  type="button"
+                  disabled={history.sending || pendingKind !== null}
+                  className={mode === "note" ? "is-active" : ""}
+                  onClick={() => {
+                    setMode("note");
+                    setNotice("");
+                  }}
+                >
+                  <Icon name="note" size={14} />
+                  Internal note
+                </button>
+              )}
               <span>
                 Visible to {mode === "note" ? "your team" : "customer"}
               </span>
@@ -644,7 +660,7 @@ function ConversationPanel({
               <span>
                 <Icon name="shield" size={13} />{" "}
                 {workspace?.capabilities?.advisorSend
-                  ? "Whap simulator delivery"
+                  ? "Campaign messaging connected"
                   : "Message delivery is not connected"}
               </span>
               {history.pendingDeliveryStatus === "CANCELLED" && (
@@ -703,32 +719,36 @@ function ConversationPanel({
           <div className="ln-context-section">
             <label className="ln-field">
               Assigned advisor
-              <select
-                aria-label="Assigned advisor"
-                value={contact.owner}
-                onChange={(event) =>
-                  onChange((current) => ({
-                    ...current,
-                    contacts: current.contacts.map((item) =>
-                      item.id === contact.id
-                        ? { ...item, owner: event.target.value }
-                        : item,
-                    ),
-                  }))
-                }
-              >
-                {[
-                  ...new Set([
-                    contact.owner,
-                    ...data.contacts.map((item) => item.owner),
-                    ...data.campaigns.map((item) => item.owner),
-                  ]),
-                ].map((owner) => (
-                  <option key={owner} value={owner}>
-                    {owner || "Unassigned"}
-                  </option>
-                ))}
-              </select>
+              {staff ? (
+                <LeadAssignmentPicker leadId={application?.id} />
+              ) : (
+                <select
+                  aria-label="Assigned advisor"
+                  value={contact.owner}
+                  onChange={(event) =>
+                    onChange((current) => ({
+                      ...current,
+                      contacts: current.contacts.map((item) =>
+                        item.id === contact.id
+                          ? { ...item, owner: event.target.value }
+                          : item,
+                      ),
+                    }))
+                  }
+                >
+                  {[
+                    ...new Set([
+                      contact.owner,
+                      ...data.contacts.map((item) => item.owner),
+                      ...data.campaigns.map((item) => item.owner),
+                    ]),
+                  ].map((owner) => (
+                    <option key={owner} value={owner}>
+                      {owner || "Unassigned"}
+                    </option>
+                  ))}
+                </select>
+              )}
             </label>
             <div className="ln-context-line">
               <span>Consent</span>
@@ -904,6 +924,7 @@ export function ContactDrawer(
 }
 
 export function InboxPage(props: WorkspacePageProps) {
+  const staff = useStaff();
   const summaries = useMessageSummaries();
   const [selectedId, setSelectedId] = useState(
     props.data.contacts[0]?.id ?? "",
@@ -913,7 +934,17 @@ export function InboxPage(props: WorkspacePageProps) {
   const contact = props.data.contacts.find((item) => item.id === selectedId);
   const contacts = props.data.contacts.filter(
     (item) =>
-      (!owner || item.owner === owner) &&
+      (!owner ||
+        (staff
+          ? staff.assignments.some(
+              (assignment) =>
+                assignment.principalId === owner &&
+                props.data.applications.some(
+                  (lead) =>
+                    lead.id === assignment.leadId && lead.contactId === item.id,
+                ),
+            )
+          : item.owner === owner)) &&
       `${item.name} ${item.phone}`.toLowerCase().includes(search.toLowerCase()),
   );
   return (
@@ -941,11 +972,15 @@ export function InboxPage(props: WorkspacePageProps) {
               onChange={(event) => setOwner(event.target.value)}
             >
               <option value="">All advisors</option>
-              {[...new Set(props.data.contacts.map((item) => item.owner))].map(
-                (name) => (
-                  <option key={name}>{name}</option>
-                ),
-              )}
+              {staff
+                ? staff.members.map((member) => (
+                    <option key={member.principalId} value={member.principalId}>
+                      {member.displayName}
+                    </option>
+                  ))
+                : [
+                    ...new Set(props.data.contacts.map((item) => item.owner)),
+                  ].map((name) => <option key={name}>{name}</option>)}
             </select>
           </div>
           <div className="ln-inbox-contacts">

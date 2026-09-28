@@ -29,12 +29,17 @@ BEGIN
         JOIN iam.workspace_memberships AS m USING (workspace_id)
         JOIN iam.principals AS p ON p.principal_id = m.principal_id
         WHERE w.workspace_id = configured.workspace_id AND w.status = 'ACTIVE' AND w.deleted_at IS NULL
-          AND m.principal_id = configured.principal_id AND m.status = 'ACTIVE' AND m.role = 'OPERATOR'
+          AND m.principal_id = configured.principal_id
           AND p.principal_type = 'HUMAN' AND p.status = 'ACTIVE'
           AND p.identity_provider = 'durbash-loan-login'
-          AND m.permissions @> ARRAY['loan:read','loan:write']::text[]
-          AND (cardinality(m.permissions) = 2 OR (cardinality(m.permissions) = 4
-              AND m.permissions @> ARRAY['knowledge:read','knowledge:write']::text[]))
+          AND (
+            (m.status='ACTIVE' AND m.role='OPERATOR' AND m.permissions @> ARRAY['loan:read','loan:write']::text[]
+             AND (cardinality(m.permissions) = 2 OR (cardinality(m.permissions) = 4
+                 AND m.permissions @> ARRAY['knowledge:read','knowledge:write']::text[])))
+            OR (m.role IN ('OWNER','OPERATOR') AND EXISTS (
+              SELECT 1 FROM loan.staff_bindings b WHERE b.workspace_id=configured.workspace_id AND b.principal_id=configured.principal_id
+            ))
+          )
     ) THEN
         RAISE EXCEPTION 'The configured active loan operator was not found';
     END IF;
@@ -42,7 +47,8 @@ BEGIN
     SET permissions = ARRAY['loan:read','loan:write','knowledge:read','knowledge:write']::text[],
         permissions_version = permissions_version + 1
     WHERE workspace_id = configured.workspace_id AND principal_id = configured.principal_id
-      AND cardinality(permissions) = 2;
+      AND cardinality(permissions) = 2
+      AND NOT EXISTS(SELECT 1 FROM loan.staff_bindings b WHERE b.workspace_id=configured.workspace_id AND b.principal_id=configured.principal_id);
 
     INSERT INTO iam.principals (principal_id, principal_type, identity_provider, external_subject, display_name)
     VALUES (configured.worker_id, 'SERVICE', 'durbash-loan-knowledge-worker', configured.worker_id::text, 'Knowledge publication worker')

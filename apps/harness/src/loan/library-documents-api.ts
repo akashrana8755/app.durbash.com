@@ -1,3 +1,4 @@
+import { loanFetch } from "./staff-http";
 import { loanProducts, type LibraryDocument } from "./types";
 import { WorkspaceRequestError } from "./workspace-store";
 
@@ -74,14 +75,13 @@ async function libraryRequest(
     );
   let response: Response;
   try {
-    response = await fetch(`${basePath}${path}`, {
+    response = await loanFetch(token, `${basePath}${path}`, {
       method: body === undefined ? "GET" : "POST",
       headers: {
-        Authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      credentials: "omit",
+
       cache: "no-store",
       signal: signal ?? AbortSignal.timeout(60000),
     });

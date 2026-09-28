@@ -54,4 +54,35 @@ describe("dedicated production loan server configuration", () => {
       ),
     ).toThrow(/^DATABASE_URL must identify/);
   });
+
+  it("removes shared credentials from staff-mode configuration", () => {
+    const staff = loadLoanServerConfig(
+      {
+        ...valid,
+        LOAN_STAFF_ENABLED: "true",
+        LOAN_ACCESS_TOKEN_SHA256: undefined,
+        LOAN_ACCESS_TOKEN_EXPIRES_AT: undefined,
+        LOAN_AUTOMATION_PRINCIPAL_ID: "00000000-0000-7000-8000-000000000103",
+      },
+      now,
+    );
+    expect(staff.staffEnabled).toBe(true);
+    expect(staff.tokenSha256).toBeUndefined();
+    expect(staff.tokenExpiresAt).toBeUndefined();
+    expect(staff.automationPrincipalId).toBe(
+      "00000000-0000-7000-8000-000000000103",
+    );
+  });
+
+  it("rejects ambiguous auth modes and a human identity reused for automation", () => {
+    expect(() =>
+      loadLoanServerConfig({ ...valid, LOAN_STAFF_ENABLED: "yes" }, now),
+    ).toThrow();
+    expect(() =>
+      loadLoanServerConfig(
+        { ...valid, LOAN_AUTOMATION_PRINCIPAL_ID: valid.LOAN_PRINCIPAL_ID },
+        now,
+      ),
+    ).toThrow();
+  });
 });

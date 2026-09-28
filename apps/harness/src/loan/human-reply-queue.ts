@@ -1,3 +1,4 @@
+import { loanFetch } from "./staff-http";
 import { endpointUrl } from "../api";
 import type { LoanData } from "./types";
 
@@ -123,16 +124,16 @@ export async function loadHumanReplyQueue(
   });
   let response: Response;
   try {
-    response = await fetch(
+    response = await loanFetch(
+      token,
       endpointUrl(`/api/v1/loan-workspace/human-reply-queue?${query}`),
       {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${token.trim()}`,
           Accept: "application/json",
         },
         cache: "no-store",
-        credentials: "omit",
+
         signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       },
     );

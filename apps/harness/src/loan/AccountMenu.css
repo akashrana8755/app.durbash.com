@@ -1,0 +1,125 @@
+.ln-account {
+  position: relative;
+  flex: 0 0 auto;
+}
+.ln-account-trigger {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #e9e6e3;
+  border-radius: 50%;
+  background: #f5f4f3;
+  color: #858581;
+  cursor: pointer;
+}
+.ln-account-trigger:hover,
+.ln-account-trigger.is-open {
+  color: var(--ln-brand);
+  border-color: #f2c7b9;
+  background: #fff3ed;
+}
+.ln-account-trigger:focus-visible,
+.ln-account-group [role="menuitem"]:focus-visible {
+  outline: 2px solid var(--ln-brand);
+  outline-offset: 3px;
+}
+.ln-account-popover {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  width: 280px;
+  max-width: calc(100vw - 24px);
+  border: 1px solid #eae5e1;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow:
+    0 12px 36px #32221a1a,
+    0 2px 6px #32221a08;
+  padding: 6px;
+  z-index: 70;
+  text-align: left;
+}
+.ln-account-identity {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 12px 16px;
+}
+.ln-account-avatar {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #858581;
+  background: #f5f4f3;
+}
+.ln-account-identity > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.ln-account-identity strong,
+.ln-account-identity span,
+.ln-account-identity small {
+  overflow-wrap: anywhere;
+}
+.ln-account-identity strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ln-ink);
+}
+.ln-account-identity div > span,
+.ln-account-identity small {
+  font-size: 11px;
+  color: var(--ln-muted);
+}
+.ln-account-group {
+  border-top: 1px solid #f0ece9;
+  padding: 6px 0;
+}
+.ln-account-label {
+  display: block;
+  padding: 7px 12px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  color: #96908a;
+  text-transform: uppercase;
+}
+.ln-account-group [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  text-decoration: none;
+  color: #514b46;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ln-account-group [role="menuitem"]:hover,
+.ln-account-group [role="menuitem"]:focus {
+  background: #fff3ed;
+  color: var(--ln-brand);
+}
+.ln-account-group [role="menuitem"]:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.ln-account-group svg {
+  flex-shrink: 0;
+}
+.ln-account-external {
+  display: flex;
+  margin-left: auto;
+  color: var(--ln-muted);
+}

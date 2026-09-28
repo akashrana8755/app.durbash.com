@@ -301,6 +301,7 @@ const funnel = Type.Object(
       maxItems: 8,
       uniqueItems: true,
     }),
+    readyForAdvisorStage: Type.Optional(LoanApplicationStageSchema),
     followUps: Type.Optional(
       Type.Partial(
         Type.Object(
@@ -391,6 +392,18 @@ export const LoanMessageSchema = Type.Object(
     sender: text(),
     at: IsoTimestampSchema,
     templateId: Type.Optional(id),
+    deliveryStatus: Type.Optional(
+      Type.Union([
+        Type.Literal("sent"),
+        Type.Literal("delivered"),
+        Type.Literal("read"),
+        Type.Literal("failed"),
+      ]),
+    ),
+    deliveryUpdatedAt: Type.Optional(IsoTimestampSchema),
+    channel: Type.Optional(
+      Type.Union([Type.Literal("whap"), Type.Literal("whatsapp-cloud")]),
+    ),
     documentAttachment: Type.Optional(
       Type.Object(
         {
@@ -584,6 +597,12 @@ export function validateLoanWorkspaceReferences(
       return "A message refers to a missing customer or template";
   }
   for (const item of data.funnels) {
+    if (
+      item.readyForAdvisorStage !== undefined &&
+      (!item.stages.includes(item.readyForAdvisorStage) ||
+        ["Closed", "Disbursed"].includes(item.readyForAdvisorStage))
+    )
+      return "The ready-for-advisor stage must be an open stage in its funnel";
     for (const [stage, sequence] of Object.entries(item.followUps ?? {})) {
       if (
         !item.stages.includes(

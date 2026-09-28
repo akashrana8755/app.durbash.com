@@ -165,11 +165,24 @@ test("keeps an ambiguous file pending when its campaign changed during assignmen
     .fill("Confirmed by customer.");
   await state.files.getByRole("button", { name: "Confirm attachment" }).click();
   await expect(state.files.getByRole("alert")).toContainText(
-    "active campaign changed",
+    "This file or extraction changed. Refresh files before trying again.",
   );
   await expect(
     state.files.getByText("Needs assignment", { exact: true }),
   ).toBeVisible();
   expect(state.assignments).toHaveLength(1);
   expect(state.workspaceWrites()).toBe(0);
+});
+
+// These compatibility tests exercise the existing access-token mode.
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v1/loan-workspace/outbound/capabilities", (route) =>
+    route.fulfill({
+      status: 404,
+      json: { error: { message: "Sender not configured" } },
+    }),
+  );
+  await page.route("**/api/v1/loan-auth/config", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
 });

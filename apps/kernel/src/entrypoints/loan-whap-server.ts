@@ -1,12 +1,23 @@
 import { createLoanApplication } from "../loan-server/application.js";
 import { loadLocalLoanWhatsappServerConfig } from "../loan-whatsapp/local-server-config.js";
+import { loadLoanStaffConfig } from "../loan-staff/config.js";
+import { loadLoanAiProviderConfig } from "../loan-ai-provider/config.js";
+import { loadLoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
 
 try {
   const config = loadLocalLoanWhatsappServerConfig();
+  const staff = loadLoanStaffConfig();
   const application = await createLoanApplication(
     config.server,
     config.whatsapp,
     {
+      ...(staff
+        ? {
+            staff,
+            aiProvider: loadLoanAiProviderConfig(),
+            whatsappCloud: loadLoanWhatsappCloudConfig(),
+          }
+        : {}),
       ...(config.response === undefined ? {} : { response: config.response }),
       ...(config.extraction === undefined
         ? {}

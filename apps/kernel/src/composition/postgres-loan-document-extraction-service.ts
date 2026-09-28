@@ -18,6 +18,10 @@ import type {
   RetryLoanDocumentExtraction,
 } from "../loan-documents/contracts.js";
 import { validateLoanAttachmentBytes } from "../loan-documents/private-file-store.js";
+import {
+  validateLoanDocumentData,
+  validateStoredLoanDocumentData,
+} from "../loan-documents/structured-facts.js";
 
 export interface LoanExtractionJobRow {
   job_id: string;
@@ -62,6 +66,9 @@ export function projectLoanExtraction(
   row: LoanExtractionJobRow,
 ): LoanExtractionMetadata {
   const result = row.result;
+  const documentData = result?.documentData
+    ? validateStoredLoanDocumentData(result.documentData, result.pages)
+    : undefined;
   let remaining = 12_000;
   const pages = (result?.pages ?? []).map((page) => {
     const text = safeSlice(page.text, Math.max(remaining, 0));
@@ -87,6 +94,7 @@ export function projectLoanExtraction(
     pages,
     fields: result?.fields ?? [],
     warnings: result?.warnings ?? [],
+    ...(documentData ? { documentData } : {}),
     ...(result?.needsReview === undefined
       ? {}
       : { needsReview: result.needsReview }),
@@ -104,7 +112,13 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
     private readonly store: LoanPrivateFileStore,
     private readonly extractor: LoanDocumentExtractionEngine,
     private readonly clock: Clock = { now: () => new Date() },
-    options: { leaseMs?: number; retryDelayMs?: number } = {},
+    private readonly options: {
+      leaseMs?: number;
+      retryDelayMs?: number;
+      resolveExtractor?: (
+        actor: ActorContext,
+      ) => Promise<LoanDocumentExtractionEngine>;
+    } = {},
   ) {
     this.leaseMs = options.leaseMs ?? 240_000;
     this.retryDelayMs = options.retryDelayMs ?? 30_000;
@@ -133,6 +147,8 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
     unsupported: number;
     retried: number;
   }> {
+    if (this.options.resolveExtractor)
+      return (await this.forCurrentConfiguration(actor)).tick(actor, options);
     const limit = options.limit ?? 5;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
       throw new Error("Invalid extraction batch size");
@@ -164,15 +180,42 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
           )
             throw extractionError("FILE_HASH_MISMATCH");
           validateLoanAttachmentBytes(bytes, file.mime_type, job.source_sha256);
-          const raw = await this.extractor.extract({
-            bytes,
-            mimeType: file.mime_type,
-            fileName: file.original_filename,
-            sha256: job.source_sha256,
-          });
+          // A new structured recipe can reuse previously completed OCR from
+          // the exact same private file. Keep the original immutable job/audit.
+          const previous = this.extractor.structureExisting
+            ? await this.unitOfWork.withActor(actor, async (scope) => {
+                const rows = await sql<{
+                  result: LoanDocumentExtractionResult;
+                }>`
+                  SELECT result FROM loan.document_extraction_jobs
+                  WHERE workspace_id=${scope.workspaceId}::uuid AND attachment_id=${job.attachment_id}::uuid
+                    AND source_sha256=${job.source_sha256} AND job_id<>${job.job_id}::uuid
+                    AND contact_id=${job.contact_id} AND lead_id=${job.lead_id} AND campaign_id=${job.campaign_id}
+                    AND status='EXTRACTED' AND result IS NOT NULL
+                  ORDER BY created_at DESC,job_id DESC LIMIT 1`.execute(
+                  tenantDatabase(scope),
+                );
+                if (!rows.rows[0]) return null;
+                try {
+                  return validateResult(rows.rows[0].result);
+                } catch {
+                  return null;
+                }
+              })
+            : null;
+          const raw =
+            previous && this.extractor.structureExisting
+              ? await this.extractor.structureExisting(previous)
+              : await this.extractor.extract({
+                  bytes,
+                  mimeType: file.mime_type,
+                  fileName: file.original_filename,
+                  sha256: job.source_sha256,
+                });
           const result = validateResult(raw);
           const review =
             result.needsReview === true ||
+            result.documentData?.status === "NEEDS_REVIEW" ||
             result.warnings.length > 0 ||
             result.pages.some((page) => !page.text.trim()) ||
             result.pages.some(
@@ -207,6 +250,12 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
     attachmentId: string,
     input: RetryLoanDocumentExtraction,
   ): Promise<{ extraction: LoanExtractionMetadata }> {
+    if (this.options.resolveExtractor)
+      return (await this.forCurrentConfiguration(actor)).retry(
+        actor,
+        attachmentId,
+        input,
+      );
     uuid(attachmentId);
     uuid(input.commandId);
     if (
@@ -255,11 +304,11 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
       }
       const selected =
         await sql<LoanExtractionJobRow>`SELECT j.* FROM loan.document_extraction_jobs j JOIN loan.lead_attachments a ON a.workspace_id=j.workspace_id AND a.attachment_id=j.attachment_id AND a.sha256=j.source_sha256
-        WHERE j.workspace_id=${scope.workspaceId}::uuid AND j.attachment_id=${attachmentId}::uuid AND j.extractor_version=${this.extractor.version}
-          AND a.status='READY' AND a.lead_id=j.lead_id AND a.campaign_id=j.campaign_id ORDER BY j.created_at DESC LIMIT 1 FOR UPDATE OF j`.execute(
+        WHERE j.workspace_id=${scope.workspaceId}::uuid AND j.attachment_id=${attachmentId}::uuid
+          AND a.status='READY' AND a.lead_id=j.lead_id AND a.campaign_id=j.campaign_id ORDER BY j.updated_at DESC,j.created_at DESC,j.job_id DESC LIMIT 1 FOR UPDATE OF j`.execute(
           db,
         );
-      const job = selected.rows[0];
+      let job = selected.rows[0];
       if (!job) throw failure("NOT_FOUND", "NOT_FOUND");
       if (
         input.expectedSha256 !== undefined &&
@@ -268,6 +317,22 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
         throw failure("SOURCE_CHANGED", "CONFLICT");
       if (!projectLoanExtraction(job).retryable)
         throw failure("NOT_RETRYABLE", "CONFLICT");
+      if (job.extractor_version !== this.extractor.version) {
+        // Retry uses the Owner's current selection even before the next worker
+        // discovery pass, preserving the prior recipe's result and attempts.
+        await sql`INSERT INTO loan.document_extraction_jobs(workspace_id,job_id,attachment_id,source_sha256,extractor_version,contact_id,campaign_id,lead_id,inbound_message_id,provider,provider_version,available_at)
+          VALUES(${scope.workspaceId}::uuid,gen_random_uuid(),${job.attachment_id}::uuid,${job.source_sha256},${this.extractor.version},${job.contact_id},${job.campaign_id},${job.lead_id},${job.inbound_message_id},${this.extractor.provider},${this.extractor.version},${this.clock.now()})
+          ON CONFLICT(workspace_id,attachment_id,source_sha256,extractor_version) DO NOTHING`.execute(
+          db,
+        );
+        const target =
+          await sql<LoanExtractionJobRow>`SELECT * FROM loan.document_extraction_jobs WHERE workspace_id=${scope.workspaceId}::uuid AND attachment_id=${attachmentId}::uuid AND source_sha256=${job.source_sha256} AND extractor_version=${this.extractor.version} FOR UPDATE`.execute(
+            db,
+          );
+        job = target.rows[0]!;
+        if (job.status !== "QUEUED" && !projectLoanExtraction(job).retryable)
+          throw failure("NOT_RETRYABLE", "CONFLICT");
+      }
       await sql`INSERT INTO loan.document_extraction_retries(workspace_id,command_id,job_id,attachment_id,request_hash,principal_id)
         VALUES(${scope.workspaceId}::uuid,${input.commandId}::uuid,${job.job_id}::uuid,${attachmentId}::uuid,${hash},${actor.principalId}::uuid)`.execute(
         db,
@@ -286,21 +351,54 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
     });
   }
 
+  private async forCurrentConfiguration(
+    actor: ActorContext,
+  ): Promise<PostgresLoanDocumentExtractionService> {
+    const extractor = await this.options.resolveExtractor!(actor);
+    return new PostgresLoanDocumentExtractionService(
+      this.unitOfWork,
+      this.store,
+      extractor,
+      this.clock,
+      {
+        leaseMs: this.leaseMs,
+        retryDelayMs: this.retryDelayMs,
+      },
+    );
+  }
+
   private discover(actor: ActorContext): Promise<number> {
     return this.unitOfWork.withActor(actor, async (scope) => {
       await lock(scope, actor);
       const db = tenantDatabase(scope);
+      const structuredVersion =
+        this.extractor.documentDataSchemaVersion ?? null;
       const candidates = await sql<{
         attachment_id: string;
         contact_id: string;
       }>`SELECT a.attachment_id,a.contact_id
         FROM loan.lead_attachments a WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.status='READY' AND a.storage_key IS NOT NULL AND a.sha256 IS NOT NULL AND a.lead_id IS NOT NULL
-          AND a.extraction_status<>'SUCCEEDED' AND NOT EXISTS(SELECT 1 FROM loan.document_extraction_jobs j WHERE j.workspace_id=a.workspace_id AND j.attachment_id=a.attachment_id AND j.source_sha256=a.sha256 AND (j.status='EXTRACTED' OR j.extractor_version=${this.extractor.version}))
+          AND (a.extraction_status<>'SUCCEEDED' OR ${structuredVersion}::text IS NOT NULL)
+          AND NOT EXISTS(SELECT 1 FROM loan.document_extraction_jobs j WHERE j.workspace_id=a.workspace_id AND j.attachment_id=a.attachment_id AND j.source_sha256=a.sha256
+            AND (j.extractor_version=${this.extractor.version} OR (j.status='EXTRACTED' AND (${structuredVersion}::text IS NULL OR j.result#>>'{documentData,schemaVersion}'=${structuredVersion}::text))))
+          AND NOT EXISTS(SELECT 1 FROM loan.document_extraction_jobs j WHERE j.workspace_id=a.workspace_id AND j.attachment_id=a.attachment_id AND j.status='PROCESSING'
+            AND (j.lease_until>${this.clock.now()} OR EXISTS(SELECT 1 FROM loan.document_extraction_attempts t WHERE t.workspace_id=j.workspace_id AND t.job_id=j.job_id AND t.attempt=j.attempts AND t.processing_token=j.processing_token AND t.result IS NOT NULL)))
           AND NOT EXISTS(SELECT 1 FROM loan.response_contact_locks l WHERE l.workspace_id=a.workspace_id AND l.contact_id=a.contact_id AND l.lease_until>clock_timestamp())
         ORDER BY a.created_at,a.attachment_id LIMIT 100`.execute(db);
       let count = 0;
       for (const candidate of candidates.rows) {
         if (await responseBusy(scope, candidate.contact_id)) continue;
+        // Fence expired calls from an older recipe before creating replacement
+        // work. A late provider response must not overwrite the new selection.
+        await sql`UPDATE loan.document_extraction_attempts t SET status='ABANDONED',error_code='EXTRACTION_LEASE_EXPIRED',completed_at=${this.clock.now()}
+          FROM loan.document_extraction_jobs j WHERE t.workspace_id=j.workspace_id AND t.job_id=j.job_id AND t.attempt=j.attempts AND t.status='PROCESSING'
+          AND j.workspace_id=${scope.workspaceId}::uuid AND j.attachment_id=${candidate.attachment_id}::uuid AND j.status='PROCESSING' AND j.extractor_version<>${this.extractor.version}`.execute(
+          db,
+        );
+        await sql`UPDATE loan.document_extraction_jobs SET status='FAILED',error_code='EXTRACTION_LEASE_EXPIRED',processing_token=NULL,lease_until=NULL,completed_at=${this.clock.now()},updated_at=clock_timestamp()
+          WHERE workspace_id=${scope.workspaceId}::uuid AND attachment_id=${candidate.attachment_id}::uuid AND status='PROCESSING' AND extractor_version<>${this.extractor.version}`.execute(
+          db,
+        );
         const result =
           await sql`INSERT INTO loan.document_extraction_jobs(workspace_id,job_id,attachment_id,source_sha256,extractor_version,contact_id,campaign_id,lead_id,inbound_message_id,provider,provider_version,available_at)
           SELECT a.workspace_id,gen_random_uuid(),a.attachment_id,a.sha256,${this.extractor.version},a.contact_id,a.campaign_id,a.lead_id,a.inbound_message_id,${this.extractor.provider},${this.extractor.version},${this.clock.now()}
@@ -330,8 +428,10 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
         LoanExtractionJobRow & { cached_outcome: Outcome | null }
       >`SELECT j.*,a.result AS cached_outcome FROM loan.document_extraction_jobs j
         LEFT JOIN loan.document_extraction_attempts a ON a.workspace_id=j.workspace_id AND a.job_id=j.job_id AND a.attempt=j.attempts AND a.processing_token=j.processing_token AND a.status IN ('EXTRACTED','NEEDS_REVIEW','FAILED','UNSUPPORTED')
-        WHERE j.workspace_id=${scope.workspaceId}::uuid AND j.extractor_version=${this.extractor.version}
+        WHERE j.workspace_id=${scope.workspaceId}::uuid AND (j.extractor_version=${this.extractor.version} OR (j.status='PROCESSING' AND a.result IS NOT NULL))
         AND ((j.status='QUEUED' AND j.available_at<=${now} AND j.attempts<3) OR (j.status='PROCESSING' AND (j.lease_until<=${now} OR a.result IS NOT NULL)))
+        AND NOT EXISTS(SELECT 1 FROM loan.document_extraction_jobs newer WHERE newer.workspace_id=j.workspace_id AND newer.attachment_id=j.attachment_id AND newer.source_sha256=j.source_sha256 AND newer.job_id<>j.job_id
+          AND ((newer.status IN ('EXTRACTED','NEEDS_REVIEW') AND newer.updated_at>j.updated_at) OR (newer.status='PROCESSING' AND newer.lease_until>${now})))
         AND NOT EXISTS(SELECT 1 FROM loan.response_contact_locks l WHERE l.workspace_id=j.workspace_id AND l.contact_id=j.contact_id AND l.lease_until>clock_timestamp())
         ORDER BY (a.result IS NOT NULL) DESC,j.available_at,j.created_at,j.job_id LIMIT 1 FOR UPDATE OF j`.execute(
         db,
@@ -350,6 +450,18 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
         );
         return null;
       }
+      // A previously used recipe may already have queued work, so discovery
+      // does not always create a replacement row. Fence expired siblings here
+      // too before allowing this job to run or publish a cached result.
+      await sql`UPDATE loan.document_extraction_attempts t SET status='ABANDONED',error_code='EXTRACTION_LEASE_EXPIRED',completed_at=${now}
+        FROM loan.document_extraction_jobs old WHERE t.workspace_id=old.workspace_id AND t.job_id=old.job_id AND t.attempt=old.attempts AND t.status='PROCESSING'
+        AND old.workspace_id=${scope.workspaceId}::uuid AND old.attachment_id=${job.attachment_id}::uuid AND old.job_id<>${job.job_id}::uuid AND old.status='PROCESSING' AND old.lease_until<=${now}`.execute(
+        db,
+      );
+      await sql`UPDATE loan.document_extraction_jobs SET status='FAILED',error_code='EXTRACTION_LEASE_EXPIRED',processing_token=NULL,lease_until=NULL,completed_at=${now},updated_at=clock_timestamp()
+        WHERE workspace_id=${scope.workspaceId}::uuid AND attachment_id=${job.attachment_id}::uuid AND job_id<>${job.job_id}::uuid AND status='PROCESSING' AND lease_until<=${now}`.execute(
+        db,
+      );
       if (job.cached_outcome && job.processing_token) {
         await sql`UPDATE loan.document_extraction_jobs SET lease_until=${new Date(now.getTime() + this.leaseMs)} WHERE workspace_id=${scope.workspaceId}::uuid AND job_id=${job.job_id}::uuid`.execute(
           db,
@@ -557,6 +669,11 @@ function validateResult(
       confidence: f.confidence,
     })),
     warnings: [...raw.warnings],
+    ...(raw.documentData === undefined
+      ? {}
+      : {
+          documentData: validateLoanDocumentData(raw.documentData, raw.pages),
+        }),
     ...(raw.needsReview === undefined ? {} : { needsReview: raw.needsReview }),
   };
   if (Buffer.byteLength(JSON.stringify(result), "utf8") > 240_000)

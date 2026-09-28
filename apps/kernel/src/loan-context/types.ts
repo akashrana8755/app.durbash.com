@@ -172,6 +172,10 @@ export interface LoanContextPackage {
     readonly estimatedInputTokens: number;
     readonly inputTokenLimit: number;
     readonly summaryCoverageComplete: boolean;
+    /** Validated, uncovered inbound/outbound messages including currentInput. */
+    readonly unsummarizedMessageCount?: number;
+    /** Tools-enabled turns must refresh the cumulative summary at this threshold. */
+    readonly summaryMaintenanceRequired?: boolean;
     readonly summaryEvidenceMessageIds?: readonly string[];
     readonly attachmentEvidenceIds?: readonly string[];
     readonly availableDocumentIds?: readonly string[];

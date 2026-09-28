@@ -1,3 +1,8 @@
+import {
+  assignedLeadSql,
+  lockStaffAccess,
+  staffAdvisorNameSql,
+} from "../loan-staff/access-policy.js";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
 import {
@@ -39,6 +44,7 @@ export class PostgresLoanHumanReplyQueueService implements HumanReplyQueueServic
       throw failure("FORBIDDEN", "AUTHORIZATION");
     const asOf = this.clock.now().toISOString();
     return this.unitOfWork.withActor(actor, async (scope) => {
+      await lockStaffAccess(scope, actor);
       const db = tenantDatabase(scope);
       const allowed = await sql<{
         allowed: boolean;
@@ -49,12 +55,12 @@ export class PostgresLoanHumanReplyQueueService implements HumanReplyQueueServic
         throw failure("FORBIDDEN", "AUTHORIZATION");
       const page = await sql<{ total: number; items: HumanReplyQueueItem[] }>`
         WITH active AS (
-          SELECT b.*,c.name AS contact_name,c.payload->>'owner' AS advisor,p.payload->>'name' AS campaign_name
+          SELECT b.*,c.name AS contact_name,${staffAdvisorNameSql(actor, sql`b.lead_id`, sql`c.payload->>'owner'`)} AS advisor,p.payload->>'name' AS campaign_name
           FROM loan.whatsapp_bindings b
           JOIN loan.contacts c ON c.workspace_id=b.workspace_id AND c.id=b.contact_id
           JOIN loan.campaigns p ON p.workspace_id=b.workspace_id AND p.id=b.campaign_id
           JOIN loan.applications l ON l.workspace_id=b.workspace_id AND l.id=b.lead_id AND l.contact_id=b.contact_id
-          WHERE b.workspace_id=${scope.workspaceId}::uuid AND b.active AND p.status IN ('Active','Paused')
+          WHERE b.workspace_id=${scope.workspaceId}::uuid AND ${assignedLeadSql(actor, sql`b.lead_id`)} AND b.active AND p.status IN ('Active','Paused')
             AND c.payload->>'consent'='Opted in' AND NOT(l.payload ? 'closure') AND l.stage NOT IN ('Closed','Disbursed')
             AND EXISTS(SELECT 1 FROM jsonb_array_elements(p.payload->'leads') member WHERE member->>'contactId'=b.contact_id AND member->>'applicationId'=b.lead_id)
         ), inbound AS (
@@ -104,16 +110,16 @@ export class PostgresLoanHumanReplyQueueService implements HumanReplyQueueServic
           -- Delivery ambiguity is contact-wide and must remain attributed to
           -- its original lead even after a campaign switch or closure.
           SELECT o.contact_id,o.campaign_id,o.lead_id,o.created_at AS waiting_since
-          FROM loan.outbound_commands o WHERE o.workspace_id=${scope.workspaceId}::uuid AND (o.status='UNKNOWN' OR (o.status='SENDING' AND o.created_at<=clock_timestamp()-interval '30 seconds'))
+          FROM loan.outbound_commands o WHERE o.workspace_id=${scope.workspaceId}::uuid AND ${assignedLeadSql(actor, sql`o.lead_id`)} AND (o.status='UNKNOWN' OR (o.status='SENDING' AND o.created_at<=clock_timestamp()-interval '30 seconds'))
           UNION ALL
           SELECT t.contact_id,a.campaign_id,a.lead_id,a.admitted_at
           FROM loan.response_turns t JOIN loan.whatsapp_admissions a ON a.workspace_id=t.workspace_id AND a.admission_id=t.admission_id
           LEFT JOIN loan.response_outbox o ON o.workspace_id=t.workspace_id AND o.turn_id=t.turn_id
-          WHERE t.workspace_id=${scope.workspaceId}::uuid AND (t.status='UNKNOWN' OR (o.status='SENDING' AND o.created_at<=clock_timestamp()-interval '4 minutes' AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp())))
+          WHERE t.workspace_id=${scope.workspaceId}::uuid AND ${assignedLeadSql(actor, sql`a.lead_id`)} AND (t.status='UNKNOWN' OR (o.status='SENDING' AND o.created_at<=clock_timestamp()-interval '4 minutes' AND (t.lease_until IS NULL OR t.lease_until<=clock_timestamp())))
         ), events AS (
           SELECT * FROM pending
           UNION ALL
-          SELECT u.contact_id,c.name,c.payload->>'owner',u.campaign_id,p.payload->>'name',u.lead_id,u.waiting_since,
+          SELECT u.contact_id,c.name,${staffAdvisorNameSql(actor, sql`u.lead_id`, sql`c.payload->>'owner'`)},u.campaign_id,p.payload->>'name',u.lead_id,u.waiting_since,
             'REPLY_FAILED','DELIVERY_REQUIRES_RECONCILIATION','A message has uncertain delivery. Reconcile it before sending another reply.',true,false
           FROM uncertain u JOIN loan.contacts c ON c.workspace_id=${scope.workspaceId}::uuid AND c.id=u.contact_id
           JOIN loan.campaigns p ON p.workspace_id=c.workspace_id AND p.id=u.campaign_id

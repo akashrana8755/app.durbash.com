@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LOAN_TOKEN_KEY } from "./WorkspaceConnection";
 import { useHistoryMode } from "./ConversationHistory";
 import { Badge, Icon } from "./ui";
+import { DocumentFactsReview } from "./DocumentFactsReview";
 import {
   canRetryExtraction,
   documentRequest,
@@ -82,8 +83,7 @@ export function ExtractionReview({
       <div className="la-review-content">
         <p className="la-review-note">
           Extraction is not verification. Check the original file before using
-          these values. Field labels are kept as written; gross and net income
-          are separate values.
+          these values. Gross and net income are separate values.
         </p>
         <dl className="la-provenance">
           <div>
@@ -147,7 +147,9 @@ export function ExtractionReview({
             </ul>
           </div>
         )}
-        {extraction.fields.length > 0 ? (
+        {extraction.documentData ? (
+          <DocumentFactsReview data={extraction.documentData} />
+        ) : extraction.fields.length > 0 ? (
           <div className="la-table-scroll">
             <table className="la-fields">
               <caption>Extracted fields · check against the original</caption>
@@ -180,7 +182,7 @@ export function ExtractionReview({
         ) : extraction.status === "EXTRACTED" ? (
           <p>No labelled fields were found. Review the extracted text below.</p>
         ) : null}
-        {!confidenceAvailable && (
+        {!extraction.documentData && !confidenceAvailable && (
           <p className="la-muted">
             The extractor does not report field confidence scores.
           </p>

@@ -388,34 +388,35 @@ test("loads bounded contact history on demand, keeps recorded order, and uses co
   });
 });
 
-test("appends replies through the message endpoint and keeps loaded history out of metadata saves", async ({
+test("appends internal notes through the message endpoint and keeps loaded history out of metadata saves", async ({
   page,
 }) => {
   const state = await mockWorkspace(page);
   await expect(chat(page).locator(".ln-message")).toHaveCount(50);
   await page
-    .getByLabel("Message", { exact: true })
-    .fill("The advisor will review your documents.");
-  await page
-    .getByRole("button", { name: "Save demo reply", exact: true })
+    .getByRole("button", { name: "Internal note", exact: true })
     .click();
+  await page
+    .getByLabel("Internal note", { exact: true })
+    .fill("The advisor will review your documents.");
+  await page.getByRole("button", { name: "Save note", exact: true }).click();
   await expect(chat(page)).toContainText(
     "The advisor will review your documents.",
   );
-  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Internal note", { exact: true })).toHaveValue(
+    "",
+  );
   expect(state.appendRequests).toHaveLength(1);
   expect(state.appendRequests[0]).toMatchObject({
     contactId: "contact-1",
-    direction: "outbound",
+    direction: "note",
     text: "The advisor will review your documents.",
   });
   expect(state.metadataWrites).toEqual([]);
   await page
     .getByRole("combobox", { name: "Lead stage", exact: true })
     .selectOption("Under review");
-  await expect(
-    page.getByText("Saved to PostgreSQL", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   expect(state.metadataWrites).toHaveLength(1);
   expect(state.metadataWrites[0]!.messages).toEqual([]);
   expect(
@@ -437,27 +438,31 @@ test("a failed append preserves its draft and retries the same message id withou
 }) => {
   const state = await mockWorkspace(page);
   await expect(chat(page).locator(".ln-message")).toHaveCount(50);
+  await page
+    .getByRole("button", { name: "Internal note", exact: true })
+    .click();
   state.appendFailures = 1;
   state.appendCommitsBeforeFailure = true;
-  const composer = page.getByLabel("Message", { exact: true });
+  const composer = page.getByLabel("Internal note", { exact: true });
   const text = "Please call me when you are available.";
   await composer.fill(text);
-  await page
-    .getByRole("button", { name: "Save demo reply", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Save note", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText(/retry/i);
   await expect(composer).toHaveValue(text);
-  await expect(chat(page).getByText(text, { exact: true })).toHaveCount(0);
+  await expect(
+    chat(page).locator(".ln-chat-note").filter({ hasText: text }),
+  ).toHaveCount(0);
   expect(state.appendRequests).toHaveLength(1);
   const failedMessage = state.appendRequests[0]!;
   await expect(
-    page.getByRole("button", { name: "Refresh latest", exact: true }),
+    page.getByRole("button", { name: "Refresh workspace", exact: true }),
   ).toBeDisabled();
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("draft and retry ID");
     await dialog.dismiss();
   });
-  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page.getByRole("button", { name: "Account menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
   await expect(composer).toHaveValue(text);
   await page
     .locator(".ln-inbox-contact")
@@ -472,15 +477,15 @@ test("a failed append preserves its draft and retries the same message id withou
     .click();
   await expect(composer).toHaveValue(text);
   await expect(page.getByRole("alert")).toContainText(/retry/i);
-  await page
-    .getByRole("button", { name: "Save demo reply", exact: true })
-    .click();
-  await expect(chat(page).getByText(text, { exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: "Save note", exact: true }).click();
+  await expect(
+    chat(page).locator(".ln-chat-note").filter({ hasText: text }),
+  ).toHaveCount(1);
   await expect(composer).toHaveValue("");
   expect(state.appendRequests).toHaveLength(2);
   expect(state.appendRequests[1]).toEqual(failedMessage);
   await expect(
-    page.getByRole("button", { name: "Refresh latest", exact: true }),
+    page.getByRole("button", { name: "Refresh workspace", exact: true }),
   ).toBeEnabled();
   expect(
     state.history
@@ -597,13 +602,14 @@ test("message authentication expiry retains the unconfirmed draft until reconnec
 }) => {
   const state = await mockWorkspace(page);
   await expect(chat(page).locator(".ln-message")).toHaveCount(50);
+  await page
+    .getByRole("button", { name: "Internal note", exact: true })
+    .click();
   state.appendFailures = 1;
   state.appendFailureStatus = 401;
   const text = "Draft retained after message authentication expiry.";
-  await page.getByLabel("Message", { exact: true }).fill(text);
-  await page
-    .getByRole("button", { name: "Save demo reply", exact: true })
-    .click();
+  await page.getByLabel("Internal note", { exact: true }).fill(text);
+  await page.getByRole("button", { name: "Save note", exact: true }).click();
   const connection = page.getByRole("dialog");
   await expect(connection.getByRole("alert")).toContainText(/expired/i);
   expect(
@@ -612,7 +618,7 @@ test("message authentication expiry retains the unconfirmed draft until reconnec
     ),
   ).toBeNull();
   const retainedComposer = page.locator(
-    '[inert] textarea[aria-label="Message"]',
+    '[inert] textarea[aria-label="Internal note"]',
   );
   await expect(retainedComposer).toHaveValue(text);
   expect(state.appendRequests).toHaveLength(1);
@@ -647,4 +653,17 @@ test("message authentication expiry retains the unconfirmed draft until reconnec
   ).toBeVisible();
   await expect(retainedComposer).toHaveCount(0);
   expect(state.appendRequests).toHaveLength(1);
+});
+
+// These compatibility tests exercise the existing access-token mode.
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v1/loan-workspace/outbound/capabilities", (route) =>
+    route.fulfill({
+      status: 404,
+      json: { error: { message: "Sender not configured" } },
+    }),
+  );
+  await page.route("**/api/v1/loan-auth/config", (route) =>
+    route.fulfill({ json: { enabled: false } }),
+  );
 });

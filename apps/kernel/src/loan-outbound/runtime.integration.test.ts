@@ -23,6 +23,8 @@ import { PostgresLoanOutboundService } from "../composition/postgres-loan-outbou
 import { PostgresLoanContextService } from "../composition/postgres-loan-context-service.js";
 import { loanFollowUpConfigHash, type SendLoanFollowUp } from "./contracts.js";
 import type { LibraryFile } from "../loan-library/contracts.js";
+import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
+import { cloudRoutingFailure } from "../loan-whatsapp-cloud/routing.js";
 
 const config = loadTestConfig();
 const admin = new pg.Client({
@@ -585,6 +587,147 @@ describe("operational local Whap sending", () => {
       code: "LOAN_OUTBOUND_HUMAN_TAKEOVER",
     });
     expect(sender.sendText).not.toHaveBeenCalled();
+  });
+});
+
+describe("cloud outbound routing and delivery fences", () => {
+  const cloudAccount = `meta:${randomUUID()}`;
+  function cloudRuntime(
+    send = async () => ({ providerMessageId: `wamid.cloud.${randomUUID()}` }),
+  ) {
+    const sender = { sendText: vi.fn(), sendTemplate: vi.fn(send) };
+    const routing = { accountForCampaign: vi.fn(async () => cloudAccount) };
+    const service = new PostgresLoanOutboundService(
+      uow,
+      whatsapp,
+      sender,
+      "whap-account",
+      clock,
+      undefined,
+      routing,
+    );
+    return { service, sender, routing };
+  }
+  it("sends the selected cloud template and variables, keeping launch delivery Pending until a provider receipt", async () => {
+    const actor = await fixture();
+    const { service, sender } = cloudRuntime();
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    const sent = await service.launch(actor, input);
+    expect(sent.results[0]).toMatchObject({ status: "SENT" });
+    expect(sender.sendText).not.toHaveBeenCalled();
+    expect(sender.sendTemplate).toHaveBeenCalledExactlyOnceWith({
+      accountId: cloudAccount,
+      recipient: "919999999999",
+      template: {
+        id: "template",
+        name: "simulator_test",
+        language: "English",
+        category: "Utility",
+        status: "Approved",
+        body: "Hello {{name}}, may I help with your {{loan_type}}?",
+      },
+      variables: { name: "Rahul Test", loan_type: "Home loan" },
+    });
+    expect(
+      (await workspace.load(actor)).data.campaigns[0]?.leads[0]?.delivery,
+    ).toBe("Pending");
+    const transcript = await admin.query<{
+      payload: LoanWorkspaceData["messages"][number];
+    }>("SELECT payload FROM loan.messages WHERE workspace_id=$1", [
+      actor.workspaceId,
+    ]);
+    expect(transcript.rows[0]!.payload).toMatchObject({
+      channel: "whatsapp-cloud",
+      deliveryStatus: "sent",
+    });
+    const inbox = new PostgresLoanCloudInbox(uow);
+    await inbox.receipts(actor, [
+      {
+        accountId: cloudAccount,
+        providerMessageId: sent.results[0]!.providerMessageId!,
+        status: "delivered",
+        occurredAt: now.toISOString(),
+      },
+    ]);
+    await inbox.applyReceipts(actor);
+    expect(
+      (await workspace.load(actor)).data.campaigns[0]?.leads[0]?.delivery,
+    ).toBe("Delivered");
+    await service.launch(actor, input);
+    expect(sender.sendTemplate).toHaveBeenCalledTimes(1);
+  });
+  it("cancels a prepared Whap command instead of rerouting it when the second guard resolves cloud", async () => {
+    const actor = await fixture();
+    await activate(actor);
+    const { service, sender, routing } = cloudRuntime();
+    routing.accountForCampaign.mockResolvedValueOnce("whap-account");
+    const input = followUp();
+    expect(await service.sendFollowUp(actor, input)).toMatchObject({
+      status: "CANCELLED",
+      reason: "LOAN_OUTBOUND_SOURCE_CHANGED",
+    });
+    expect(routing.accountForCampaign).toHaveBeenCalledTimes(2);
+    expect(sender.sendText).not.toHaveBeenCalled();
+    expect(sender.sendTemplate).not.toHaveBeenCalled();
+    const stored = await admin.query<{ account_id: string; status: string }>(
+      "SELECT account_id,status FROM loan.outbound_commands WHERE workspace_id=$1 AND command_id=$2",
+      [actor.workspaceId, input.commandId],
+    );
+    expect(stored.rows[0]).toEqual({
+      account_id: "whap-account",
+      status: "CANCELLED",
+    });
+    expect(
+      (
+        await admin.query("SELECT 1 FROM loan.messages WHERE workspace_id=$1", [
+          actor.workspaceId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+  });
+  it("records a definite transport preflight refusal as CANCELLED without a transcript or retry", async () => {
+    const actor = await fixture();
+    const { service, sender } = cloudRuntime(async () => {
+      throw cloudRoutingFailure("WHATSAPP_TEMPLATE_DEFINITION_MISMATCH");
+    });
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    const sent = await service.launch(actor, input);
+    expect(sent.results[0]).toMatchObject({
+      status: "CANCELLED",
+      reason: "WHATSAPP_TEMPLATE_DEFINITION_MISMATCH",
+    });
+    await service.launch(actor, input);
+    expect(sender.sendTemplate).toHaveBeenCalledTimes(1);
+    expect(sender.sendText).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query("SELECT 1 FROM loan.messages WHERE workspace_id=$1", [
+          actor.workspaceId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+  });
+  it("keeps ambiguous cloud network failures UNKNOWN and never automatically retries them", async () => {
+    const actor = await fixture();
+    const { service, sender } = cloudRuntime(async () => {
+      throw new Error("Connection lost after request");
+    });
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    const sent = await service.launch(actor, input);
+    expect(sent.results[0]).toMatchObject({
+      status: "UNKNOWN",
+      reason: "DELIVERY_UNKNOWN",
+    });
+    await service.launch(actor, input);
+    expect(sender.sendTemplate).toHaveBeenCalledTimes(1);
+    expect(sender.sendText).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query("SELECT 1 FROM loan.messages WHERE workspace_id=$1", [
+          actor.workspaceId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
   });
 });
 

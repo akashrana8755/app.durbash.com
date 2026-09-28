@@ -1,3 +1,11 @@
+import {
+  isStaffAdvisor,
+  assignedLeadSql,
+  lockStaffAccess,
+  assertStaffLead,
+  staffForbidden,
+  auditStaffAction,
+} from "../loan-staff/access-policy.js";
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
@@ -77,7 +85,7 @@ interface AttachmentRow {
 }
 const extractionSelection = sql`(SELECT to_jsonb(j) FROM loan.document_extraction_jobs j
   WHERE j.workspace_id=a.workspace_id AND j.attachment_id=a.attachment_id AND j.source_sha256=a.sha256
-  ORDER BY j.created_at DESC,j.job_id DESC LIMIT 1) AS extraction_job`;
+  ORDER BY j.updated_at DESC,j.created_at DESC,j.job_id DESC LIMIT 1) AS extraction_job`;
 function project(row: AttachmentRow): LoanAttachment {
   return {
     id: row.attachment_id,
@@ -136,16 +144,17 @@ export class PostgresLoanDocumentService implements LoanDocumentHttpService {
     if (!contactId || contactId.length > 256)
       throw failure("LOAN_DOCUMENT_INPUT_INVALID", "VALIDATION");
     return this.unitOfWork.withActor(actor, async (scope) => {
+      await lockStaffAccess(scope, actor);
       const db = tenantDatabase(scope);
       const attachments =
-        await sql<AttachmentRow>`SELECT a.*,${extractionSelection} FROM loan.lead_attachments a WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.contact_id=${contactId} ORDER BY a.created_at,a.attachment_id LIMIT 1000`.execute(
+        await sql<AttachmentRow>`SELECT a.*,${extractionSelection} FROM loan.lead_attachments a WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.contact_id=${contactId} AND ${assignedLeadSql(actor, sql`a.lead_id`)} ORDER BY a.created_at,a.attachment_id LIMIT 1000`.execute(
           db,
         );
       const bindings = await sql<{
         lead_id: string;
         campaign_id: string;
         binding_version: string;
-      }>`SELECT lead_id,campaign_id,binding_version::text FROM loan.whatsapp_bindings WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${contactId} AND active`.execute(
+      }>`SELECT lead_id,campaign_id,binding_version::text FROM loan.whatsapp_bindings WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${contactId} AND active AND ${assignedLeadSql(actor, sql`loan.whatsapp_bindings.lead_id`)}`.execute(
         db,
       );
       const binding = bindings.rows[0];
@@ -168,6 +177,7 @@ export class PostgresLoanDocumentService implements LoanDocumentHttpService {
     attachmentId: string,
     input: AssignPendingLoanAttachment,
   ): Promise<LoanAttachment> {
+    if (isStaffAdvisor(actor)) throw staffForbidden();
     permission(actor, "loan:write");
     validUuid(attachmentId);
     validUuid(input.commandId);
@@ -196,6 +206,9 @@ export class PostgresLoanDocumentService implements LoanDocumentHttpService {
       .digest("hex");
     return this.unitOfWork.withActor(actor, async (scope) => {
       const db = tenantDatabase(scope);
+      await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
+        db,
+      );
       const allowed = await sql<{
         allowed: boolean;
       }>`SELECT loan.assert_current_actor(${actor.permissionsVersion},'HUMAN',ARRAY['loan:write']::text[]) AS allowed`.execute(
@@ -269,6 +282,10 @@ export class PostgresLoanDocumentService implements LoanDocumentHttpService {
       await sql`UPDATE loan.workspaces SET revision=revision+1,updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
         db,
       );
+      await auditStaffAction(scope, actor, "DOCUMENT_ASSIGNED", {
+        attachmentId,
+        leadId: binding.lead_id,
+      });
       return project(changed.rows[0]!);
     });
   }
@@ -337,37 +354,38 @@ export class PostgresLoanDocumentService implements LoanDocumentHttpService {
     permission(actor, "loan:read");
     if (!leadId || leadId.length > 256)
       throw failure("LOAN_DOCUMENT_INPUT_INVALID", "VALIDATION");
-    return this.unitOfWork.withActor(actor, async (scope) =>
-      (
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await assertStaffLead(scope, actor, leadId);
+      const rows =
         await sql<AttachmentRow>`SELECT a.*,${extractionSelection} FROM loan.lead_attachments a
-      WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.lead_id=${leadId} ORDER BY a.created_at,a.attachment_id LIMIT 1000`.execute(
+        WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.lead_id=${leadId} ORDER BY a.created_at,a.attachment_id LIMIT 1000`.execute(
           tenantDatabase(scope),
-        )
-      ).rows.map(project),
-    );
+        );
+      return rows.rows.map(project);
+    });
   }
+
   async download(
     actor: ActorContext,
     attachmentId: string,
   ): Promise<{ attachment: LoanAttachment; bytes: Uint8Array }> {
     permission(actor, "loan:read");
     validUuid(attachmentId);
-    const record = await this.unitOfWork.withActor(
-      actor,
-      async (scope) =>
-        (
-          await sql<AttachmentRow>`SELECT a.*,${extractionSelection} FROM loan.lead_attachments a
-      WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.attachment_id=${attachmentId}::uuid`.execute(
-            tenantDatabase(scope),
-          )
-        ).rows[0],
-    );
-    if (!record?.storage_key)
-      throw failure("LOAN_DOCUMENT_NOT_FOUND", "NOT_FOUND");
-    return {
-      attachment: project(record),
-      bytes: await this.store.read(actor.workspaceId, record.storage_key),
-    };
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await lockStaffAccess(scope, actor);
+      const rows =
+        await sql<AttachmentRow>`SELECT a.*,${extractionSelection} FROM loan.lead_attachments a
+        WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.attachment_id=${attachmentId}::uuid AND ${assignedLeadSql(actor, sql`a.lead_id`)}`.execute(
+          tenantDatabase(scope),
+        );
+      const record = rows.rows[0];
+      if (!record?.storage_key)
+        throw failure("LOAN_DOCUMENT_NOT_FOUND", "NOT_FOUND");
+      return {
+        attachment: project(record),
+        bytes: await this.store.read(actor.workspaceId, record.storage_key),
+      };
+    });
   }
 }
 function permission(actor: ActorContext, value: string): void {

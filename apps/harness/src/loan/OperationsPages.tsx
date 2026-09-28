@@ -1,8 +1,8 @@
+import { useStaff, LeadAssignmentPicker } from "./Staff";
 import { useMemo, useState, type FormEvent } from "react";
 import { Avatar, Badge, EmptyState, Icon, PageHeader } from "./ui";
 import {
   applicationStages,
-  compactINR,
   formatINR,
   loanProducts,
   makeId,
@@ -14,7 +14,6 @@ import "./OperationsPages.css";
 import { ApplicationExtraFields, CustomerProfile } from "./CustomerProfile";
 import { parseApplicationDetails } from "./crm-details";
 import { createLead } from "./campaign-leads";
-import { NeedsHumanReply } from "./NeedsHumanReply";
 import {
   activeApplicationStages,
   applicationOutcome,
@@ -50,533 +49,14 @@ const dueLabel = (date: string) => {
       });
 };
 
-export function DashboardPage({
-  data,
-  onNavigate,
-  onOpenContact,
-}: WorkspacePageProps) {
-  const openTasks = data.tasks.filter((task) => !task.completed);
-  const activeApplications = data.applications.filter(
-    (application) => !["Disbursed", "Closed"].includes(application.stage),
-  );
-  const disbursed = data.applications.filter(
-    (application) => application.stage === "Disbursed",
-  );
-  const pipelineValue = activeApplications.reduce(
-    (sum, application) => sum + application.amount,
-    0,
-  );
-  const stageCounts = applicationStages.map((stage) => ({
-    stage,
-    count: data.applications.filter(
-      (application) => application.stage === stage,
-    ).length,
-  }));
-  const maxStageCount = Math.max(1, ...stageCounts.map((item) => item.count));
-  const productCounts = loanProducts
-    .map((product) => ({
-      product,
-      count: data.applications.filter(
-        (application) => application.product === product,
-      ).length,
-    }))
-    .filter((item) => item.count > 0);
-  return (
-    <div className="op-page">
-      <PageHeader
-        eyebrow="YOUR WORKSPACE AT A GLANCE"
-        title="Dashboard"
-        description="Every conversation. Every lead. One clear view."
-        action={
-          <button
-            className="ln-button ln-button-primary"
-            onClick={() => onNavigate("Daily work")}
-          >
-            <Icon name="check" size={16} /> Open daily work
-          </button>
-        }
-      />
-      <div className="op-summary-band">
-        <div className="op-summary-icon">
-          <Icon name="messages" size={23} />
-        </div>
-        <div>
-          <strong>Your next move, made clear.</strong>
-          <p>
-            {openTasks.length
-              ? `${openTasks.length} open tasks need your team’s attention across WhatsApp conversations and leads.`
-              : "Your work queue is clear. Keep conversations moving from your inbox."}
-          </p>
-        </div>
-        <button
-          className="ln-button-ghost op-arrow-action"
-          aria-label="View work queue"
-          onClick={() => onNavigate("Daily work")}
-        >
-          <Icon name="arrow-right" size={20} />
-        </button>
-      </div>
-      <div className="ln-metrics op-metrics">
-        <div className="ln-metric">
-          <span className="op-metric-label">
-            Active leads <Icon name="users" size={18} />
-          </span>
-          <strong>{activeApplications.length}</strong>
-          <span className="ln-muted">
-            Across{" "}
-            {
-              new Set(
-                activeApplications.map((application) => application.product),
-              ).size
-            }{" "}
-            loan products
-          </span>
-        </div>
-        <div className="ln-metric">
-          <span className="op-metric-label">
-            Requested loan value <Icon name="arrow-up-right" size={18} />
-          </span>
-          <strong>{compactINR(pipelineValue)}</strong>
-          <span className="ln-muted">Open lead amounts</span>
-        </div>
-        <div className="ln-metric">
-          <span className="op-metric-label">
-            Active campaigns <Icon name="megaphone" size={18} />
-          </span>
-          <strong>
-            {
-              data.campaigns.filter((campaign) => campaign.status === "Active")
-                .length
-            }
-          </strong>
-          <span className="ln-muted">
-            {
-              data.campaigns.filter(
-                (campaign) => campaign.status === "Scheduled",
-              ).length
-            }{" "}
-            scheduled to start
-          </span>
-        </div>
-        <div className="ln-metric">
-          <span className="op-metric-label">
-            Recorded disbursals <Icon name="check" size={18} />
-          </span>
-          <strong>
-            {compactINR(
-              disbursed.reduce(
-                (sum, application) => sum + application.amount,
-                0,
-              ),
-            )}
-          </strong>
-          <span className="ln-muted">
-            {disbursed.length} {disbursed.length === 1 ? "lead" : "leads"}{" "}
-            marked disbursed
-          </span>
-        </div>
-      </div>
-      <div className="op-dashboard-grid">
-        <section className="ln-panel op-funnel-panel">
-          <div className="op-panel-heading">
-            <div>
-              <h2>Lead pipeline</h2>
-              <p>Where your leads stand right now</p>
-            </div>
-            <Badge>{data.applications.length} leads</Badge>
-          </div>
-          <div className="op-stage-chart">
-            {stageCounts.map(({ stage, count }) => (
-              <div className="op-stage-row" key={stage}>
-                <span>{stage}</span>
-                <div className="op-stage-track">
-                  <div
-                    className={`op-stage-fill ${stage === "Disbursed" ? "op-stage-fill-green" : ""}`}
-                    style={{ width: `${(count / maxStageCount) * 100}%` }}
-                  />
-                </div>
-                <strong>{count}</strong>
-              </div>
-            ))}
-          </div>
-          <button
-            className="ln-button-ghost op-panel-link"
-            onClick={() => onNavigate("CRM")}
-          >
-            Explore CRM <Icon name="arrow-right" size={15} />
-          </button>
-        </section>
-        <section className="ln-panel op-attention-panel">
-          <div className="op-panel-heading">
-            <div>
-              <h2>Needs attention</h2>
-              <p>A small nudge moves things forward</p>
-            </div>
-            <span className="op-count-bubble">{openTasks.length}</span>
-          </div>
-          {openTasks.length ? (
-            <div className="op-attention-list">
-              {openTasks.slice(0, 4).map((task) => {
-                const contact = data.contacts.find(
-                  (item) => item.id === task.contactId,
-                );
-                return (
-                  <button
-                    className="op-attention-row"
-                    key={task.id}
-                    onClick={() =>
-                      onOpenContact(task.contactId, task.applicationId)
-                    }
-                  >
-                    <Avatar name={contact?.name ?? "Customer"} small />
-                    <span>
-                      <strong>{contact?.name ?? "Customer"}</strong>
-                      <span>{task.title}</span>
-                    </span>
-                    <Icon name="chevron-right" size={16} />
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <EmptyState
-              title="All caught up"
-              description="There are no open follow-ups in your queue."
-            />
-          )}
-          <button
-            className="ln-button-ghost op-panel-link"
-            onClick={() => onNavigate("Daily work")}
-          >
-            View all tasks <Icon name="arrow-right" size={15} />
-          </button>
-        </section>
-        <section className="ln-panel op-campaign-panel">
-          <div className="op-panel-heading">
-            <div>
-              <h2>Recent campaigns</h2>
-              <p>Your latest customer outreach</p>
-            </div>
-            <button
-              className="ln-button-ghost"
-              onClick={() => onNavigate("Campaigns")}
-            >
-              View all <Icon name="arrow-right" size={14} />
-            </button>
-          </div>
-          {data.campaigns.length ? (
-            <div className="op-campaign-list">
-              {[...data.campaigns]
-                .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-                .slice(0, 3)
-                .map((campaign) => (
-                  <button
-                    className="op-campaign-row"
-                    key={campaign.id}
-                    onClick={() => onNavigate("Campaigns")}
-                  >
-                    <span className="op-campaign-icon">
-                      <Icon name="megaphone" size={19} />
-                    </span>
-                    <span className="op-campaign-info">
-                      <strong>{campaign.name}</strong>
-                      <span>
-                        {campaign.product} <span aria-hidden="true">·</span>{" "}
-                        {campaign.leads.length} contacts
-                      </span>
-                    </span>
-                    <Badge
-                      tone={
-                        campaign.status === "Active"
-                          ? "green"
-                          : campaign.status === "Draft"
-                            ? "neutral"
-                            : "blue"
-                      }
-                    >
-                      {campaign.status}
-                    </Badge>
-                  </button>
-                ))}
-            </div>
-          ) : (
-            <EmptyState
-              title="Your first campaign starts here"
-              description="Bring an audience, an agent, and a loan product together."
-              action={
-                <button
-                  className="ln-button-secondary"
-                  onClick={() => onNavigate("Campaigns")}
-                >
-                  Go to campaigns
-                </button>
-              }
-            />
-          )}
-        </section>
-        <section className="ln-panel op-product-panel">
-          <div className="op-panel-heading">
-            <div>
-              <h2>Loan products</h2>
-              <p>Leads by product</p>
-            </div>
-          </div>
-          {productCounts.length ? (
-            <div className="op-product-list">
-              {productCounts.map(({ product, count }, index) => (
-                <div className="op-product-row" key={product}>
-                  <span
-                    className={`op-product-dot op-product-dot-${index % 6}`}
-                  />
-                  <span>{product}</span>
-                  <strong>{count}</strong>
-                  <span className="ln-muted">
-                    {Math.round((count / data.applications.length) * 100)}%
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              title="No leads yet"
-              description="Add a campaign lead in CRM to see your product mix."
-            />
-          )}
-        </section>
-      </div>
-    </div>
-  );
-}
-
-export function DailyWorkPage({
-  data,
-  onChange,
-  onOpenContact,
-}: WorkspacePageProps) {
-  const [owner, setOwner] = useState("All owners");
-  const [kind, setKind] = useState("All work");
-  const [completed, setCompleted] = useState(false);
-  const [search, setSearch] = useState("");
-  const pending = data.tasks.filter((task) => !task.completed);
-  const displayed = data.tasks
-    .filter((task) => {
-      const contact = data.contacts.find((item) => item.id === task.contactId);
-      return (
-        task.completed === completed &&
-        (owner === "All owners" || contact?.owner === owner) &&
-        (kind === "All work" || task.kind === kind) &&
-        `${contact?.name} ${contact?.phone} ${task.title}`
-          .toLowerCase()
-          .includes(search.toLowerCase())
-      );
-    })
-    .sort((a, b) => a.due.localeCompare(b.due));
-  const toggleTask = (id: string) =>
-    onChange((current) => ({
-      ...current,
-      tasks: current.tasks.map((task) =>
-        task.id === id ? { ...task, completed: !task.completed } : task,
-      ),
-    }));
-  return (
-    <div className="op-page">
-      <PageHeader
-        eyebrow="MAKE EVERY FOLLOW-UP COUNT"
-        title="Daily work"
-        description="Conversations that need your team, followed by your task list."
-      />
-      <NeedsHumanReply data={data} onOpen={onOpenContact} />
-      <div className="op-work-metrics">
-        {[
-          {
-            label: "Open tasks",
-            value: pending.length,
-            kind: "All work",
-            icon: "check",
-          },
-          {
-            label: "Reply tasks",
-            value: pending.filter((task) => task.kind === "Reply needed")
-              .length,
-            kind: "Reply needed",
-            icon: "messages",
-          },
-          {
-            label: "Follow-ups",
-            value: pending.filter((task) => task.kind === "Follow-up").length,
-            kind: "Follow-up",
-            icon: "clock",
-          },
-          {
-            label: "Document requests",
-            value: pending.filter((task) => task.kind === "Documents").length,
-            kind: "Documents",
-            icon: "file",
-          },
-        ].map((metric) => (
-          <button
-            className={`ln-panel op-work-metric ${kind === metric.kind && !completed ? "is-selected" : ""}`}
-            key={metric.label}
-            onClick={() => {
-              setKind(metric.kind);
-              setCompleted(false);
-            }}
-          >
-            <span className="op-work-metric-icon">
-              <Icon name={metric.icon} size={18} />
-            </span>
-            <span>
-              {metric.label}
-              <strong>{metric.value}</strong>
-            </span>
-          </button>
-        ))}
-      </div>
-      <section className="ln-panel op-work-panel">
-        <div className="op-work-header">
-          <div className="ln-tabs" role="tablist" aria-label="Task status">
-            <button
-              className={`ln-tab ${!completed ? "is-active" : ""}`}
-              role="tab"
-              aria-selected={!completed}
-              onClick={() => setCompleted(false)}
-            >
-              To do <span>{pending.length}</span>
-            </button>
-            <button
-              className={`ln-tab ${completed ? "is-active" : ""}`}
-              role="tab"
-              aria-selected={completed}
-              onClick={() => setCompleted(true)}
-            >
-              Completed <span>{data.tasks.length - pending.length}</span>
-            </button>
-          </div>
-        </div>
-        <div className="ln-toolbar op-toolbar">
-          <label className="op-search">
-            <Icon name="search" size={17} />
-            <input
-              aria-label="Search work queue"
-              placeholder="Search customer or task…"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
-          <select
-            aria-label="Filter tasks by owner"
-            value={owner}
-            onChange={(event) => setOwner(event.target.value)}
-          >
-            <option>All owners</option>
-            {ownerNames(data.contacts).map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter task type"
-            value={kind}
-            onChange={(event) => setKind(event.target.value)}
-          >
-            <option>All work</option>
-            <option>Reply needed</option>
-            <option>Follow-up</option>
-            <option>Documents</option>
-          </select>
-        </div>
-        {displayed.length ? (
-          <div className="op-task-list">
-            {displayed.map((task) => {
-              const contact = data.contacts.find(
-                (item) => item.id === task.contactId,
-              );
-              const application = data.applications.find(
-                (item) => item.id === task.applicationId,
-              );
-              return (
-                <article
-                  className={`op-task-row ${task.completed ? "is-completed" : ""}`}
-                  key={task.id}
-                >
-                  <button
-                    className={`op-complete-toggle ${task.completed ? "is-checked" : ""}`}
-                    aria-label={`${task.completed ? "Reopen" : "Complete"} ${task.title} for ${contact?.name ?? "customer"}`}
-                    title={task.completed ? "Reopen task" : "Mark complete"}
-                    onClick={() => toggleTask(task.id)}
-                  >
-                    {task.completed && <Icon name="check" size={14} />}
-                  </button>
-                  <Avatar name={contact?.name ?? "Customer"} small />
-                  <div className="op-task-main">
-                    <button
-                      className="op-text-button"
-                      onClick={() =>
-                        onOpenContact(task.contactId, task.applicationId)
-                      }
-                    >
-                      {contact?.name ?? "Customer"}
-                    </button>
-                    <p>{task.title}</p>
-                    <div className="op-task-meta">
-                      <span>{application?.product ?? "General enquiry"}</span>
-                      <span>{contact?.owner ?? "Unassigned"}</span>
-                    </div>
-                  </div>
-                  <div className="op-task-context">
-                    <Badge
-                      tone={
-                        task.kind === "Reply needed"
-                          ? "orange"
-                          : task.kind === "Documents"
-                            ? "blue"
-                            : "neutral"
-                      }
-                    >
-                      {task.kind}
-                    </Badge>
-                    <span className="ln-muted">Due {dueLabel(task.due)}</span>
-                  </div>
-                  <button
-                    className="ln-button-secondary op-task-open"
-                    onClick={() =>
-                      onOpenContact(task.contactId, task.applicationId)
-                    }
-                  >
-                    <Icon name="messages" size={15} /> Open chat
-                  </button>
-                </article>
-              );
-            })}
-          </div>
-        ) : (
-          <EmptyState
-            title={
-              completed ? "No completed tasks here" : "Your queue is clear"
-            }
-            description={
-              owner !== "All owners" || kind !== "All work" || search
-                ? "Try changing the filters to see more tasks."
-                : completed
-                  ? "Tasks you complete will appear here. You can reopen them anytime."
-                  : "There are no open tasks to work on right now."
-            }
-          />
-        )}
-        <div className="op-list-footer">
-          {displayed.length} {displayed.length === 1 ? "task" : "tasks"} shown{" "}
-          <span>Completion is saved to this workspace</span>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 export function CRMPage({
   data,
   onChange,
   onOpenContact,
   onNavigate,
 }: WorkspacePageProps) {
+  const staff = useStaff();
+  const advisor = staff?.session.user.role === "ADVISOR";
   const [tab, setTab] = useState<"Contacts" | "Applications" | "Groups">(
     "Contacts",
   );
@@ -619,12 +99,30 @@ export function CRMPage({
       .toLowerCase()
       .includes(search.toLowerCase()) &&
     (group === "All groups" || (contact.group || "Ungrouped") === group) &&
-    (owner === "All advisors" || contact.owner === owner);
+    (owner === "All advisors" ||
+      (staff
+        ? staff.assignments.some(
+            (assignment) =>
+              assignment.principalId === owner &&
+              data.applications.some(
+                (lead) =>
+                  lead.id === assignment.leadId &&
+                  lead.contactId === contact.id,
+              ),
+          )
+        : contact.owner === owner));
   const applicationMatches = (
     application: (typeof data.applications)[number],
   ) =>
     (product === "All products" || application.product === product) &&
-    (stage === "All stages" || application.stage === stage);
+    (stage === "All stages" || application.stage === stage) &&
+    (!staff ||
+      owner === "All advisors" ||
+      staff.assignments.some(
+        (assignment) =>
+          assignment.leadId === application.id &&
+          assignment.principalId === owner,
+      ));
   const contacts = data.contacts.filter(
     (contact) =>
       contactMatches(contact) &&
@@ -700,6 +198,7 @@ export function CRMPage({
       ),
     }));
   const openForm = (next: "contact" | "application") => {
+    if (advisor) return;
     setForm(next);
     setError("");
     setNotice("");
@@ -839,21 +338,23 @@ export function CRMPage({
         title="CRM"
         description="One customer record. Each lead connected to a campaign."
         action={
-          <div className="op-header-actions">
-            <button
-              className="ln-button-secondary"
-              onClick={() => openForm("contact")}
-            >
-              <Icon name="plus" size={16} /> Add contact
-            </button>
-            <button
-              className="ln-button ln-button-primary"
-              disabled={!data.contacts.length}
-              onClick={() => openForm("application")}
-            >
-              <Icon name="plus" size={16} /> New lead
-            </button>
-          </div>
+          !advisor && (
+            <div className="op-header-actions">
+              <button
+                className="ln-button-secondary"
+                onClick={() => openForm("contact")}
+              >
+                <Icon name="plus" size={16} /> Add contact
+              </button>
+              <button
+                className="ln-button ln-button-primary"
+                disabled={!data.contacts.length}
+                onClick={() => openForm("application")}
+              >
+                <Icon name="plus" size={16} /> New lead
+              </button>
+            </div>
+          )
         }
       />
       {notice && (
@@ -952,7 +453,11 @@ export function CRMPage({
                   </label>
                   <label className="ln-field">
                     Assigned owner
-                    <select name="owner" defaultValue="Unassigned">
+                    <select
+                      name="owner"
+                      defaultValue="Unassigned"
+                      disabled={Boolean(staff)}
+                    >
                       {owners.map((name) => (
                         <option key={name}>{name}</option>
                       ))}
@@ -1250,9 +755,13 @@ export function CRMPage({
               onChange={(event) => setOwner(event.target.value)}
             >
               <option>All advisors</option>
-              {owners.map((name) => (
-                <option key={name}>{name}</option>
-              ))}
+              {staff
+                ? staff.members.map((member) => (
+                    <option key={member.principalId} value={member.principalId}>
+                      {member.displayName}
+                    </option>
+                  ))
+                : owners.map((name) => <option key={name}>{name}</option>)}
             </select>
           </div>
         )}
@@ -1400,18 +909,30 @@ export function CRMPage({
                           </Badge>
                         </td>
                         <td>
-                          <select
-                            className="op-inline-select"
-                            aria-label={`Owner for ${contact.name}`}
-                            value={contact.owner}
-                            onChange={(event) =>
-                              setContactOwner(contact.id, event.target.value)
-                            }
-                          >
-                            {owners.map((name) => (
-                              <option key={name}>{name}</option>
-                            ))}
-                          </select>
+                          {staff ? (
+                            contactApplications.length === 1 ? (
+                              <LeadAssignmentPicker
+                                leadId={contactApplications[0]?.id}
+                              />
+                            ) : (
+                              <span className="ln-muted">
+                                Assign each lead separately
+                              </span>
+                            )
+                          ) : (
+                            <select
+                              className="op-inline-select"
+                              aria-label={`Owner for ${contact.name}`}
+                              value={contact.owner}
+                              onChange={(event) =>
+                                setContactOwner(contact.id, event.target.value)
+                              }
+                            >
+                              {owners.map((name) => (
+                                <option key={name}>{name}</option>
+                              ))}
+                            </select>
+                          )}
                         </td>
                         <td>
                           <button
@@ -1433,12 +954,14 @@ export function CRMPage({
               title="No customers found"
               description="Adjust your filters or add your first customer to get started."
               action={
-                <button
-                  className="ln-button-secondary"
-                  onClick={() => openForm("contact")}
-                >
-                  Add contact
-                </button>
+                !advisor && (
+                  <button
+                    className="ln-button-secondary"
+                    onClick={() => openForm("contact")}
+                  >
+                    Add contact
+                  </button>
+                )
               }
             />
           ))}
@@ -1575,18 +1098,22 @@ export function CRMPage({
                           )}
                         </td>
                         <td>
-                          <select
-                            className="op-inline-select"
-                            aria-label={`Owner for ${contact.name} ${application.product}`}
-                            value={contact.owner}
-                            onChange={(event) =>
-                              setContactOwner(contact.id, event.target.value)
-                            }
-                          >
-                            {owners.map((name) => (
-                              <option key={name}>{name}</option>
-                            ))}
-                          </select>
+                          {staff ? (
+                            <LeadAssignmentPicker leadId={application.id} />
+                          ) : (
+                            <select
+                              className="op-inline-select"
+                              aria-label={`Owner for ${contact.name} ${application.product}`}
+                              value={contact.owner}
+                              onChange={(event) =>
+                                setContactOwner(contact.id, event.target.value)
+                              }
+                            >
+                              {owners.map((name) => (
+                                <option key={name}>{name}</option>
+                              ))}
+                            </select>
+                          )}
                         </td>
                         <td>
                           <span className="op-document-count">
@@ -1639,7 +1166,7 @@ export function CRMPage({
               title="No leads found"
               description="Try different filters or create a campaign lead for an existing customer."
               action={
-                data.contacts.length ? (
+                advisor ? undefined : data.contacts.length ? (
                   <button
                     className="ln-button-secondary"
                     onClick={() => openForm("application")}

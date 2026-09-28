@@ -188,28 +188,50 @@ async function server(page: Page, role: "OWNER" | "ADVISOR", signedIn = true) {
   };
 }
 
-test("staff login has no token fallback and carries an invitation only to the login request", async ({
-  page,
-}) => {
-  const setup = await server(page, "OWNER", false);
-  await page.goto("/#invite=private-invite");
-  await expect(
-    page.getByRole("button", { name: "Account menu", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByLabel("Workspace access token", { exact: true }),
-  ).toHaveCount(0);
-  expect(page.url()).not.toContain("private-invite");
-  await page.getByRole("button", { name: "Account menu", exact: true }).click();
-  await expect(
-    page.getByRole("menuitem", { name: "Profile", exact: true }),
-  ).toHaveCount(0);
-  await page.getByRole("menuitem", { name: "Sign in", exact: true }).click();
-  await expect(page).toHaveURL(/mock-provider/);
-  expect(
-    setup.requests.find((req) => req.path.endsWith("/login"))?.body,
-  ).toEqual({ invitationToken: "private-invite" });
-});
+for (const invited of [true, false]) {
+  test(`staff ${invited ? "invitation acceptance" : "sign-in"} is directly accessible and sends only the expected login data`, async ({
+    page,
+  }) => {
+    const setup = await server(page, "OWNER", false);
+    await page.goto(invited ? "/#invite=private-invite" : "/");
+    const signIn = page.getByRole("button", {
+      name: invited ? "Accept invitation" : "Sign in",
+      exact: true,
+    });
+    await expect(signIn).toBeVisible();
+    await expect(
+      page.getByLabel("Workspace access token", { exact: true }),
+    ).toHaveCount(0);
+    expect(page.url()).not.toContain("private-invite");
+    expect(setup.requests.some((req) => req.body?.invitationToken)).toBe(false);
+
+    await page
+      .getByRole("button", { name: "Account menu", exact: true })
+      .click();
+    await expect(
+      page.getByRole("menuitem", { name: "Profile", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("menuitem", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await signIn.click();
+    await expect(page).toHaveURL(/mock-provider/);
+    expect(setup.requests.filter((req) => req.path.endsWith("/login"))).toEqual(
+      [
+        {
+          path: "/api/v1/loan-auth/login",
+          method: "POST",
+          body: invited ? { invitationToken: "private-invite" } : {},
+        },
+      ],
+    );
+    expect(
+      setup.requests.filter((req) => req.body?.invitationToken).length,
+    ).toBe(invited ? 1 : 0);
+  });
+}
 
 test("owner creates a private staff invitation and assigns leads by principal ID", async ({
   page,

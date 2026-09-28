@@ -40,6 +40,15 @@
 .ln-connection-card p {
   color: #666976;
 }
+.ln-connection-signin {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+}
+.ln-connection-signin-help {
+  font-size: 12px;
+  line-height: 1.65;
+}
 .ln-connection-eyebrow {
   color: var(--ln-brand);
   letter-spacing: 1.6px;

@@ -24,6 +24,17 @@ settings page alone does not enable a disabled worker or deploy WhatsApp.
 Without an encryption key the page can display environment configuration but
 cannot save or test settings.
 
+Production document extraction can run before WhatsApp activation. With staff
+authentication, the independent automation identity and private storage already
+configured, set `ALLOW_LIVE_LLM=true`,
+`LOAN_DOCUMENT_EXTRACTION_ENABLED=true` and
+`LOAN_DOCUMENT_OCR_PROVIDER=openai`, then recreate the API container. Existing
+lead-document extraction jobs use the saved workspace key. The Cloud transport,
+live Cloud permission and response flags may remain false. This does not create
+new customer attachments or enable extraction for Library/reference documents.
+AI replies to WhatsApp customers still require the messaging setup and response
+activation described in the production launch runbook.
+
 Until an Owner saves a replacement, the backend may use the existing
 `OPENAI_API_KEY` as a fallback. Default models come from `LOAN_RESPONSE_MODEL`
 and `LOAN_DOCUMENT_OCR_MODEL`. Both selectors are restricted to the application's

@@ -310,7 +310,7 @@ export async function createLoanApplication(
           "API_KEY",
         ),
       );
-    if (config.automationPrincipalId && whatsapp)
+    if (config.automationPrincipalId && (whatsapp || options.extraction))
       await resolveLoanAutomationActor(
         config,
         resolveActor,

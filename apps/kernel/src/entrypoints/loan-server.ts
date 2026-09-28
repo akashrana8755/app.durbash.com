@@ -1,41 +1,14 @@
 import { createLoanApplication } from "../loan-server/application.js";
 import { loadLoanServerConfig } from "../loan-server/config.js";
-import { loadLoanStaffConfig } from "../loan-staff/config.js";
-import { loadLoanAiProviderConfig } from "../loan-ai-provider/config.js";
-import { loadLoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
-import { loadLoanResponseModelConfig } from "../loan-response/model.js";
-import { loadLoanDocumentExtractionConfig } from "../loan-documents/extraction-config.js";
+import { loadLoanRuntimeOptions } from "../loan-server/runtime-options.js";
 
 try {
   const config = loadLoanServerConfig();
-  const staff = loadLoanStaffConfig();
-  const cloudRuntime = process.env["LOAN_WHATSAPP_CLOUD_ENABLED"] === "true";
-  const response = cloudRuntime ? loadLoanResponseModelConfig() : undefined;
-  const extraction = cloudRuntime
-    ? loadLoanDocumentExtractionConfig()
-    : undefined;
-  // Staff can manage Library files before customer messaging is activated.
-  const directory =
-    staff || cloudRuntime ? config.documentStorageDirectory : undefined;
-  if (
-    cloudRuntime &&
-    (!staff || !config.automationPrincipalId || !response || !directory)
-  )
-    throw new Error(
-      "Cloud messaging requires staff, automation identity, response model and private files",
-    );
-  const application = await createLoanApplication(config, undefined, {
-    ...(staff
-      ? {
-          staff,
-          aiProvider: loadLoanAiProviderConfig(),
-          whatsappCloud: loadLoanWhatsappCloudConfig(),
-        }
-      : {}),
-    ...(response ? { response } : {}),
-    ...(extraction ? { extraction } : {}),
-    ...(directory ? { documents: { storageDirectory: directory } } : {}),
-  });
+  const application = await createLoanApplication(
+    config,
+    undefined,
+    loadLoanRuntimeOptions(config),
+  );
   let stopping = false;
   const shutdown = (): void => {
     if (stopping) return;

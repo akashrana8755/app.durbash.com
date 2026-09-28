@@ -346,7 +346,10 @@ class SMTPAlertTests(unittest.TestCase):
                 .map(Service => ({Service, State: 'running', Health: 'healthy'}))),
               statfs: () => ({bavail: 1000000, bsize: 4096, blocks: 2000000}),
               completedBackup: () => ({ageHours: 1, offsiteConfigured: true, offsiteConfirmed: true}),
-              databaseJson: () => new Proxy({}, {get: () => 0}),
+              databaseJson: () => new Proxy({}, {get: (_target, key) => ({
+                simulatorPending: 2, simulatorOldestSeconds: 301,
+                simulatorRetrying: 1, simulatorFailed: 1,
+              }[key] ?? 0)}),
             }
           ).report);
           process.stdout.write(JSON.stringify(reports));
@@ -362,6 +365,9 @@ class SMTPAlertTests(unittest.TestCase):
                 self.smtp.ehlo_responses = [250, 250]
                 self.assertEqual(self.invoke(report=report)[0], 0)
                 self.assertIn("Backup mode: " + report["backupMode"], self.smtp.message.get_content())
+                self.assertIn("simulatorOldestSeconds", self.smtp.message.get_content())
+                self.assertIn("simulatorRetrying", self.smtp.message.get_content())
+                self.assertIn("simulatorFailed", self.smtp.message.get_content())
         self.assertIn("backup_provider_managed", self.smtp.message.get_content())
 
     def test_invalid_cli_never_echoes_arguments(self):

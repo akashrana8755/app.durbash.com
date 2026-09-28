@@ -13,6 +13,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   safeRun,
+  REQUIRED_SCHEMA,
   parseLiteralEnv,
   readEnvironment,
   databaseJson,
@@ -74,6 +75,10 @@ const env = {
 const zeroMetrics = () =>
   Object.fromEntries(
     [
+      "simulatorPending",
+      "simulatorOldestSeconds",
+      "simulatorRetrying",
+      "simulatorFailed",
       "inboxRetrying",
       "launchPending",
       "launchOldestSeconds",
@@ -163,6 +168,120 @@ test("valid production flags pass structural checks while external evidence rema
   });
   assert.ok(errors(bad).length >= 4);
   assert.equal(JSON.stringify(bad).includes("private-value-with-@"), false);
+});
+
+test("hosted Whap permits managed responses while Meta stays disabled", () => {
+  const simulator = {
+    ...env,
+    LOAN_SIMULATOR_ENABLED: "true",
+    LOAN_WHATSAPP_CLOUD_ENABLED: "false",
+    LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: "false",
+  };
+  assert.deepEqual(errors(checkConfiguration(simulator)), []);
+  // The separate real-customer launch gate must not be satisfied by simulation.
+  for (const key of [
+    "LOAN_WHATSAPP_CLOUD_ENABLED",
+    "LOAN_WHATSAPP_CLOUD_ALLOW_LIVE",
+  ])
+    assert.ok(
+      errors(checkConfiguration(simulator, true)).some(
+        (entry) => entry.code === `launch_${key}`,
+      ),
+    );
+  assert.ok(
+    errors(
+      checkConfiguration({ ...simulator, LOAN_SIMULATOR_ENABLED: "false" }),
+    ).some((entry) => entry.code === "response_configuration"),
+  );
+  // Explicitly routed Cloud and simulator campaigns can coexist later.
+  assert.deepEqual(
+    errors(checkConfiguration({ ...env, LOAN_SIMULATOR_ENABLED: "true" })),
+    [],
+  );
+});
+
+test("hosted Whap fails closed without staff, managed responses, identity or private storage", () => {
+  const simulator = {
+    ...env,
+    LOAN_SIMULATOR_ENABLED: "true",
+    LOAN_WHATSAPP_CLOUD_ENABLED: "false",
+    LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: "false",
+  };
+  for (const overrides of [
+    { LOAN_STAFF_ENABLED: "false" },
+    { LOAN_AUTOMATION_PRINCIPAL_ID: "" },
+    { LOAN_RESPONSE_ENABLED: "false" },
+    { ALLOW_LIVE_LLM: "false" },
+    { LOAN_RESPONSE_PROVIDER: "local" },
+    { LOAN_AI_PROVIDER_ENCRYPTION_KEY: "" },
+    { LOAN_DOCUMENT_STORAGE_DIR: "" },
+    { LOAN_DOCUMENT_STORAGE_DIR: "/tmp/public-files" },
+  ])
+    assert.ok(
+      errors(checkConfiguration({ ...simulator, ...overrides })).some(
+        (entry) => entry.code === "simulator_configuration",
+      ),
+      JSON.stringify(Object.keys(overrides)),
+    );
+  assert.ok(
+    errors(
+      checkConfiguration({ ...simulator, LOAN_SIMULATOR_ENABLED: "yes" }),
+    ).some((entry) => entry.code === "LOAN_SIMULATOR_ENABLED"),
+  );
+  assert.ok(
+    errors(
+      checkConfiguration({ ...simulator, LOAN_WHATSAPP_ENABLED: "true" }),
+    ).some((entry) => entry.code === "legacy_whap_configuration"),
+  );
+});
+
+test("both production proxies admit bounded hosted Whap uploads without exposing dev mock endpoints", () => {
+  for (const name of ["mailcow-app.conf", "web.conf"]) {
+    const configuration = readFileSync(
+      fileURLToPath(new URL(`./${name}`, import.meta.url)),
+      "utf8",
+    );
+    const simulator = configuration.match(
+      /location ~ \^\/api\/v1\/loan-whap\(\/\|\$\) \{([\s\S]*?)\n {2}\}/u,
+    )?.[1];
+    assert.ok(simulator, name);
+    assert.match(simulator, /access_log off;/u);
+    assert.match(simulator, /limit_except GET POST \{ deny all; \}/u);
+    assert.match(simulator, /client_max_body_size 15m;/u);
+    assert.match(simulator, /proxy_read_timeout 150s;/u);
+    assert.match(simulator, /proxy_pass /u);
+    assert.doesNotMatch(
+      configuration,
+      /location[^\n]*(?:\/mock|\/internal\/business-documents)/u,
+    );
+  }
+  const compose = readFileSync(
+    fileURLToPath(new URL("./compose.yaml", import.meta.url)),
+    "utf8",
+  );
+  assert.match(
+    compose,
+    /LOAN_SIMULATOR_ENABLED: \$\{LOAN_SIMULATOR_ENABLED:-false\}/u,
+  );
+  assert.match(
+    compose,
+    /LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: \$\{LOAN_WHATSAPP_CLOUD_ALLOW_LIVE:-false\}/u,
+  );
+  assert.doesNotMatch(compose, /LOAN_WHATSAPP_ENABLED:/u);
+});
+
+test("hosted Whap modules have explicit JavaScript MIME types and missing modules cannot receive HTML", () => {
+  const configuration = readFileSync(
+    fileURLToPath(new URL("./web.conf", import.meta.url)),
+    "utf8",
+  );
+  const modules = configuration.match(
+    /location ~ \^\/whap\/\(chat-state\|hosted-client\)\\\.mjs\$ \{([\s\S]*?)\n {2}\}/u,
+  )?.[1];
+  assert.ok(modules);
+  assert.match(modules, /types \{ text\/javascript mjs; \}/u);
+  assert.match(modules, /default_type text\/javascript;/u);
+  assert.match(modules, /try_files \$uri =404;/u);
 });
 
 test("disabled optional integrations permit setup but explicit launch gate requires flags and hooks", (t) => {
@@ -401,10 +520,10 @@ test("release check detects missing migration chain even if final schema file ex
   mkdirSync(resolve(directory, "database/migrations"), { recursive: true });
   writeFileSync(
     resolve(directory, "apps/kernel/src/composition/schema-version.ts"),
-    "export const KERNEL_MIGRATION_VERSION = 62;",
+    `export const KERNEL_MIGRATION_VERSION = ${REQUIRED_SCHEMA};`,
   );
   writeFileSync(
-    resolve(directory, "database/migrations/0062_example.sql"),
+    resolve(directory, `database/migrations/00${REQUIRED_SCHEMA}_example.sql`),
     "SELECT 1;",
   );
   assert.ok(
@@ -442,6 +561,7 @@ test("monitoring queries are scoped aggregates with no customer columns or mutat
   assert.match(query, /clock_timestamp\(\)-min\(received_at\)/u);
   assert.match(query, /loan.followup_sequences/u);
   assert.match(query, /loan.outbound_launch_jobs/u);
+  assert.match(query, /loan.simulator_inbox/u);
   assert.throws(() => monitoringSql("injection", 24));
   assert.throws(() => monitoringSql(env.DURBASH_WORKSPACE_ID, "24; SELECT"));
   assert.throws(() =>
@@ -470,6 +590,27 @@ test("monitor detects old due work, unknown delivery and recent failures while e
   assert.ok(issues.some((entry) => entry.code === "unknown_delivery"));
   assert.throws(() =>
     monitorSettings({ DURBASH_MONITOR_MIN_FREE_PERCENT: "0" }),
+  );
+});
+
+test("monitor detects stalled and failed hosted simulator work independently of Cloud", () => {
+  const issues = evaluateMetrics(
+    {
+      ...zeroMetrics(),
+      simulatorPending: 1,
+      simulatorOldestSeconds: 301,
+      simulatorRetrying: 1,
+      simulatorFailed: 1,
+    },
+    monitorSettings({}),
+  );
+  assert.deepEqual(
+    issues.map((entry) => entry.code),
+    ["simulatorOldestSeconds", "simulatorRetrying", "simulatorFailed"],
+  );
+  assert.equal(
+    issues.every((entry) => entry.level === "error"),
+    true,
   );
 });
 

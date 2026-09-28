@@ -7,7 +7,7 @@ release; do not run production changes until the owner approves deployment.
 ## Release gates
 
 1. Capture the complete source in Git and record the release commit/image tags.
-   Build and test that commit with schema 62. Keep old images and configuration.
+   Build and test that commit with schema 63. Keep old images and configuration.
 2. Pass the deployment offline preflight and `docker compose config --quiet`.
    Configure production staff identity, distinct service principals, stable
    provider encryption keys, and writable private storage with mode 0700.
@@ -26,15 +26,19 @@ release; do not run production changes until the owner approves deployment.
    together. Run the current deployment preflight against the running stack.
 6. Complete production Auth0 and provider acceptance below. Meta verification is
    deferred and may follow application deployment; keep Cloud transport, live
-   Cloud sending and responses disabled while it is pending. Run launch-mode
+   Cloud sending disabled while it is pending. Authenticated hosted Whap can
+   enable responses for explicitly enrolled fictional campaigns; follow
+   [the simulator runbook](loan-hosted-whap.md). Run launch-mode
    preflight (`--require-live`) before admitting real customer campaigns.
 
 ## Production configuration still needs operator input
 
 Auth0 integration already exists. Register production callback/logout/origin URLs
 for the chosen Auth0 application, including the exact
-`https://app.durbash.com/api/v1/loan-auth/callback`; these production URL additions
-remain pending approval. A separate production application is recommended for
+`https://app.durbash.com/api/v1/loan-auth/callback`. These production URLs and
+Owner sign-in were accepted in the
+[initial deployment](../../deploy/contabo/releases/20260928-production-deployed.md);
+preserve the existing local URLs and production settings. A separate production application is recommended for
 isolation, but a new tenant or account is not required for functionality.
 Verify MFA, email verification,
 recovery and invitation policy. Enter real Meta/OpenAI credentials in the Owner
@@ -51,12 +55,13 @@ The selected backup policy uses the hosting provider's existing daily backups,
 as reported by the owner; provider coverage and restoration have not yet been
 verified. No new backup destination is requested. The selected SMTP sender and
 alert recipient are both `alert@durbash.com`; protected hook installation and a
-production-host delivery test remain pending. A local SMTP authentication and
+production-host delivery test were completed during the initial deployment. A local SMTP authentication and
 single TEST delivery succeeded on 2026-09-28; the exact message was verified in
 the recipient inbox using read-only IMAP. Both protocols verified TLS certificates.
-This does not enable the production monitor. Keep Meta live sending
-disabled until the launch gates and real messaging rehearsal pass. Production
-deployment itself remains unapproved.
+The production monitor is installed and enabled; the deployment record contains
+the host verification. Keep Meta live sending disabled until the launch gates
+and real messaging rehearsal pass. Application deployment and hosted simulator
+testing do not authorize real customer campaigns.
 
 ## Acceptance evidence
 
@@ -65,7 +70,7 @@ Use fictional records and consenting recipients under a new live-test campaign.
 
 | Area          | Required evidence                                                                                                                                                                           |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment    | API JSON readiness, schema 62, correct release tags, new public routes; no HTML 404; main website/mail login unchanged                                                                      |
+| Deployment    | API JSON readiness, schema 63, correct release tags, new public routes; no HTML 404; main website/mail login unchanged                                                                      |
 | Staff         | Owner signs in; invites Manager/two Advisors; assignment isolation, direct document/API denial, MFA, logout and suspension work; shared token rejected                                      |
 | AI            | Saved production model settings pass a synthetic test; one bounded response and OCR extraction succeed; provider quota/usage controls checked                                               |
 | Meta          | Credentials validated, HTTPS webhook verified/subscribed, approved templates imported; real inbound, reply and delivered/read receipts                                                      |

@@ -6,7 +6,7 @@ The owner reports that the hosting provider performs daily backups and has chose
 
 This mode does not require local encrypted backup artifacts, an age recovery recipient or an offsite upload hook. Monitoring still checks the application filesystem's free space, service health, queues and alert delivery setup. The mode affects preflight and monitoring only: it does not change provider settings or enable/disable an existing backup timer. Do not install the application backup timer for a provider-only deployment. Directly invoking `backup.sh` still runs the application backup procedure below and requires its prerequisites.
 
-Before relying on recovery for real customer data, record the existing provider service's actual coverage of PostgreSQL data, private applicant/Library files and protected configuration/wrapping keys, retention, latest successful backup, and restore procedure. Rehearse recovery into isolated targets and verify database integrity, matching document bytes, staff access and saved credential decryption without live sending. Provider account access and recovery evidence remain pending; the reported daily schedule alone does not prove recoverability. This acceptance uses the selected provider service and does not require a new backup destination.
+Before relying on recovery for real customer data, record the existing provider service's actual coverage of PostgreSQL data, private applicant/Library files (including pending simulator uploads) and protected configuration/wrapping keys, retention, latest successful backup, and restore procedure. Rehearse recovery into isolated targets and verify database integrity, matching document bytes, staff access and saved credential decryption without live sending. Provider account access and recovery evidence remain pending; the reported daily schedule alone does not prove recoverability. This acceptance uses the selected provider service and does not require a new backup destination.
 
 ## Retained application-managed backup option
 
@@ -46,7 +46,7 @@ Run from the deployment directory:
 # An alternative protected .env path can be passed as the sole argument.
 ```
 
-The script takes a nonblocking filesystem lock, exports a read-only inventory of committed applicant/Library file references, completes and reads the entire custom-format PostgreSQL dump, validates the staged files against that inventory, encrypts the data and configuration, writes SHA-256 checksums, and atomically publishes a directory:
+The script takes a nonblocking filesystem lock, exports a read-only inventory of committed applicant/Library and staged simulator-upload file references, completes and reads the entire custom-format PostgreSQL dump, validates the staged files against that inventory, encrypts the data and configuration, writes SHA-256 checksums, and atomically publishes a directory:
 
 ```text
 <database>_v2_<UTCtimestamp>_<random-id>/

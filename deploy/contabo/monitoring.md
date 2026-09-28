@@ -27,7 +27,7 @@ Preflight checks the release file set, complete migration chain and current
 runtime schema requirement, production origin, OIDC URLs, separate SERVICE UUIDs,
 feature flag combinations, pinned models, canonical 32-byte wrapping keys,
 database URL-safe passwords, and private storage. The current schema requirement
-is 62. `private-files` must already exist, owned by container UID 1000 with mode
+is 63. `private-files` must already exist, owned by container UID 1000 with mode
 0700; the helper never creates or changes it. Online mode additionally runs a
 bounded read-only database query for schema and least-privilege active SERVICE
 memberships, and tests access to the mounted directory as UID 1000 without writing
@@ -36,7 +36,12 @@ expected to fail against an older running release.
 
 Ordinary setup allows optional live features to remain disabled and reports
 warnings. Application deployment may precede Meta verification: keep Cloud
-transport, live Cloud permission and responses disabled until Meta acceptance.
+transport and live Cloud permission disabled until Meta acceptance. The
+authenticated hosted Whap runtime may enable responses separately with
+`LOAN_SIMULATOR_ENABLED=true`; preflight requires staff authentication, the
+automation identity, managed OpenAI, live LLM permission and private storage.
+The legacy `LOAN_WHATSAPP_ENABLED` loopback adapter remains forbidden in
+production.
 `--require-live` remains the later customer-launch gate and requires staff
 authentication, Cloud transport and live permission, responses, document
 extraction and OpenAI OCR, plus an installed alert hook. In `application` backup
@@ -55,7 +60,8 @@ previously exposed key, recovery through the selected backup policy, and an actu
 alert/recovery notification to the selected destination. The selected SMTP sender
 and recipient are both `alert@durbash.com`. A local authentication/test send and
 read-only inbox verification passed on 2026-09-28 using verified TLS. Installation
-and a delivery test from the production host remain pending. A launch needs the
+and a production-host delivery test were completed in the
+[initial deployment](releases/20260928-production-deployed.md). A launch needs the
 operator acceptance steps even when preflight passes.
 
 ## Selected backup policy
@@ -97,8 +103,8 @@ configured workspace.
 Checks cover all four required Compose healthchecks, free capacity on the stack
 filesystem, and, in application backup mode, backup filesystem capacity, complete
 encrypted backup age and confirmed offsite-copy status;
-inbox/publication/receipt/response/outgoing and campaign-launch queues, due follow-ups, recent failed work,
-unresolved UNKNOWN delivery, and extraction backlog. Inbox, extraction, and launch age uses original receipt/creation time so retry backoff cannot hide stuck work. Publication and follow-up counts exclude future scheduled availability; follow-up age starts at its due time. Paused follow-up counts are informational. Recent failures default to a 24-hour lookback; UNKNOWN
+Cloud and simulator inboxes, publication/receipt/response/outgoing and campaign-launch queues, due follow-ups, recent failed work,
+unresolved UNKNOWN delivery, and extraction backlog. Cloud/simulator inbox, extraction, and launch age uses original receipt/creation time so retry backoff cannot hide stuck work. Hosted simulator monitoring separately reports pending, retrying and recently received terminal-failed commands. Install the schema-63 monitor only after the database migration; its queries require the new simulator tables. Publication and follow-up counts exclude future scheduled availability; follow-up age starts at its due time. Paused follow-up counts are informational. Recent failures default to a 24-hour lookback; UNKNOWN
 outgoing delivery remains actionable until explicitly reconciled. Never resend
 UNKNOWN work automatically. The monitor only reports it.
 

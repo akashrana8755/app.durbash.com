@@ -1,3 +1,4 @@
+import { registerLoanSimulatorRoutes } from "../loan-simulator/routes.js";
 import { TypeBoxValidatorCompiler } from "@fastify/type-provider-typebox";
 import Fastify, {
   LogController,
@@ -74,6 +75,9 @@ import type { LoanWhatsappCloudService } from "../loan-whatsapp-cloud/contracts.
 import { registerCloudWebhookRoutes } from "../loan-whatsapp-cloud/webhook.js";
 
 interface Dependencies {
+  readonly simulatorService?: Parameters<
+    typeof registerLoanSimulatorRoutes
+  >[1]["service"];
   readonly authenticator?: IdentityAuthenticator;
   readonly staffService?: LoanStaffAuthService;
   readonly staffRepository?: LoanStaffRepository;
@@ -402,10 +406,18 @@ export async function createLoanHttpServer(
       requireRead: requirePermission("loan:read"),
       requireWrite: requirePermission("loan:write"),
     });
+  if (dependencies.simulatorService !== undefined)
+    registerLoanSimulatorRoutes(app, {
+      service: dependencies.simulatorService,
+      authenticate,
+      requireRead: requirePermission("loan:read"),
+      requireWrite: requirePermission("loan:write"),
+    });
   if (dependencies.outboundService !== undefined)
     registerLoanOutboundRoutes(app, {
       service: dependencies.outboundService,
       followUps: dependencies.followUpsEnabled === true,
+      hostedSimulator: dependencies.simulatorService !== undefined,
       channel: dependencies.outboundChannel ?? "whap",
       authenticate,
       requireRead: requirePermission("loan:read"),

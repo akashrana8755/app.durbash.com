@@ -237,7 +237,9 @@ export function ServerWorkspace({
         typeof result.campaignLaunch !== "boolean" ||
         typeof result.advisorSend !== "boolean" ||
         (result.followUps !== undefined &&
-          typeof result.followUps !== "boolean")
+          typeof result.followUps !== "boolean") ||
+        (result.hostedSimulator !== undefined &&
+          typeof result.hostedSimulator !== "boolean")
       )
         throw new Error("The server returned invalid connection settings.");
       if (isCurrent()) {

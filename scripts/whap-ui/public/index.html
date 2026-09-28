@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-whap-mode="local">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f4f6f3" />
     <title>Whap · Local chat</title>
-    <link rel="stylesheet" href="/styles.css" />
-    <script type="module" src="/app.js"></script>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.js"></script>
   </head>
   <body>
     <div class="page-shell">
@@ -33,6 +33,13 @@
           ><span aria-hidden="true"></span>Local simulator</span
         >
       </header>
+      <section id="access-notice" class="access-notice" role="alert" hidden>
+        <h1>Sign in to use Whap</h1>
+        <p id="access-message">
+          An Owner session is required for the hosted simulator.
+        </p>
+        <a class="button button-primary" href="/">Open Durbash</a>
+      </section>
       <main class="workspace" aria-label="Whap chat simulator">
         <aside class="sidebar" aria-labelledby="setup-title">
           <div class="sidebar-heading">
@@ -123,6 +130,38 @@
                 hidden
               ></p>
             </form>
+          </div>
+          <div id="hosted-controls" class="hosted-controls" hidden>
+            <p>Fictional leads from campaigns enabled for simulation.</p>
+            <button id="refresh-customers" class="button" type="button">
+              Refresh test leads
+            </button>
+            <details>
+              <summary>Enable a test campaign</summary>
+              <form id="hosted-campaign-form">
+                <label for="hosted-campaign">Campaign</label>
+                <select id="hosted-campaign" required></select>
+                <label class="test-declaration"
+                  ><input
+                    id="fictional-confirmation"
+                    type="checkbox"
+                    required
+                  />This campaign contains only fictional contacts and sample
+                  documents.</label
+                >
+                <p>
+                  Only its current leads are registered. Activate the campaign
+                  in Durbash before chatting.
+                </p>
+                <button class="button button-primary" type="submit">
+                  Enable simulation
+                </button>
+                <p id="hosted-campaign-feedback" role="status" hidden></p>
+              </form>
+            </details>
+            <a href="/#campaigns" target="_blank" rel="noopener noreferrer"
+              >Manage campaigns in Durbash ↗</a
+            >
           </div>
           <ul
             id="customer-list"
@@ -231,6 +270,14 @@
                 </button>
               </div>
             </div>
+            <button
+              id="load-older"
+              class="button load-older"
+              type="button"
+              hidden
+            >
+              Load older messages
+            </button>
             <ol
               id="message-list"
               class="message-list"

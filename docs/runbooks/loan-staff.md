@@ -74,14 +74,14 @@ See [Auth0 regular web application configuration](https://auth0.com/docs/get-sta
 
 ### Release steps
 
-1. Back up the existing database. Build and test the release against schema **62**.
-2. Apply all outstanding migrations through 0062 using the normal migration runner. Staff identity and lead assignments are introduced in 0056–0057; 0058–0061 add encrypted provider settings, profile names and the durable WhatsApp Cloud inbox. Migration 0062 adds resumable campaign launches without replaying historical launches. Existing messages and CRM records remain in place.
+1. Back up the existing database. Build and test the release against schema **63**.
+2. Apply all outstanding migrations through 0063 using the normal migration runner. Staff identity and lead assignments are introduced in 0056–0057; 0058–0061 add encrypted provider settings, profile names and the durable WhatsApp Cloud inbox. Migration 0062 adds resumable campaign launches without replaying historical launches; 0063 adds explicit hosted simulator enrollment and a durable inbox. Existing messages and CRM records remain in place.
 3. Deploy the updated API and web proxy together. The proxy now forwards `/api/v1/loan-auth`, `/api/v1/loan-team` and `/api/v1/loan-staff`. The API needs outbound HTTPS for OIDC token exchange and signing keys.
 4. Provision the independent service identity using `bootstrap-automation.sql` when enabling a messaging runtime. `database-init.sh` runs it when `LOAN_AUTOMATION_PRINCIPAL_ID` is set. This is separate from the knowledge-publication worker.
 5. Configure the real provider and bootstrap owner, then enable staff mode. Incomplete configuration fails startup. Legacy access-key authentication is disabled while staff mode is enabled.
 6. Sign in as the owner, invite a manager and two advisors, assign different leads and test each role. Confirm that the old workspace token is rejected and that direct API/document requests cannot cross advisor assignments.
 
-Staff login does not by itself enable the production WhatsApp, response-worker or OCR features. The production entrypoint now supports them through explicit Cloud and worker configuration; follow the WhatsApp Cloud and production launch runbooks. Keep `LOAN_STAFF_ENABLED=false` until the provider setup and acceptance checks are ready. Do not distribute the legacy single-operator token to staff.
+Staff login does not by itself enable the production WhatsApp, response-worker or OCR features. The production entrypoint supports them through explicit Cloud, hosted simulator and worker configuration; follow the [hosted Whap](loan-hosted-whap.md), WhatsApp Cloud and production launch runbooks. Keep `LOAN_STAFF_ENABLED=false` until the provider setup and acceptance checks are ready. Do not distribute the legacy single-operator token to staff.
 
 ## Acceptance checks
 

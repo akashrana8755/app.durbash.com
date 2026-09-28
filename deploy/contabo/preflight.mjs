@@ -19,6 +19,7 @@ const booleanKeys = [
   "LOAN_STAFF_ENABLED",
   "ALLOW_LIVE_LLM",
   "LOAN_RESPONSE_ENABLED",
+  "LOAN_SIMULATOR_ENABLED",
   "LOAN_DOCUMENT_EXTRACTION_ENABLED",
   "LOAN_WHATSAPP_CLOUD_ENABLED",
   "LOAN_WHATSAPP_CLOUD_ALLOW_LIVE",
@@ -203,12 +204,37 @@ export function checkConfiguration(env, requireLive = false) {
     env.LOAN_RESPONSE_ENABLED === "true" &&
     (env.ALLOW_LIVE_LLM !== "true" ||
       (env.LOAN_RESPONSE_PROVIDER ?? "openai") !== "openai" ||
-      env.LOAN_WHATSAPP_CLOUD_ENABLED !== "true")
+      (env.LOAN_WHATSAPP_CLOUD_ENABLED !== "true" &&
+        env.LOAN_SIMULATOR_ENABLED !== "true"))
   )
     issues.push(
       issue(
         "response_configuration",
-        "Enabled responses require live OpenAI permission and the production Cloud transport.",
+        "Enabled responses require live OpenAI permission and either the Cloud runtime or authenticated hosted simulator.",
+      ),
+    );
+  if (
+    env.LOAN_SIMULATOR_ENABLED === "true" &&
+    (env.LOAN_STAFF_ENABLED !== "true" ||
+      !env.LOAN_AUTOMATION_PRINCIPAL_ID ||
+      env.LOAN_RESPONSE_ENABLED !== "true" ||
+      env.ALLOW_LIVE_LLM !== "true" ||
+      (env.LOAN_RESPONSE_PROVIDER ?? "openai") !== "openai" ||
+      !validWrappingKey(env.LOAN_AI_PROVIDER_ENCRYPTION_KEY) ||
+      (env.LOAN_DOCUMENT_STORAGE_DIR ?? "/data/loan-private") !==
+        "/data/loan-private")
+  )
+    issues.push(
+      issue(
+        "simulator_configuration",
+        "Hosted Whap requires staff sign-in, a dedicated automation identity, enabled managed OpenAI responses, live LLM permission and the private-file mount.",
+      ),
+    );
+  if (env.LOAN_WHATSAPP_ENABLED === "true")
+    issues.push(
+      issue(
+        "legacy_whap_configuration",
+        "The loopback Whap adapter is development-only; use LOAN_SIMULATOR_ENABLED for authenticated hosted testing.",
       ),
     );
   if (env.LOAN_WHATSAPP_CLOUD_ENABLED === "true") {

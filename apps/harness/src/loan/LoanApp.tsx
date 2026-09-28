@@ -131,16 +131,21 @@ function LoanWorkspace({
     ? navigationGroup.label[0] + navigationGroup.label.slice(1).toLowerCase()
     : "Account";
   const workspace = useWorkspaceActions();
-  // The simulator runs on this computer and has no per-advisor data scope.
+  // Hosted simulation is Owner-only; keep the existing local development shortcut.
   const whapTestUrl =
     !demo &&
-    (!staff || staff.session.user.role === "OWNER") &&
+    staff?.session.user.role === "OWNER" &&
     workspace?.capabilityStatus === "configured" &&
-    workspace?.capabilities?.channel === "whap" &&
-    window.location.protocol === "http:" &&
-    ["127.0.0.1", "localhost"].includes(window.location.hostname)
-      ? `http://${window.location.hostname}:3311/`
-      : undefined;
+    workspace?.capabilities?.hostedSimulator === true
+      ? "/whap/"
+      : !demo &&
+          (!staff || staff.session.user.role === "OWNER") &&
+          workspace?.capabilityStatus === "configured" &&
+          workspace?.capabilities?.channel === "whap" &&
+          window.location.protocol === "http:" &&
+          ["127.0.0.1", "localhost"].includes(window.location.hostname)
+        ? `http://${window.location.hostname}:3311/`
+        : undefined;
   const [contactId, setContactId] = useState("");
   const [applicationId, setApplicationId] = useState<string>();
   const [mobileNav, setMobileNav] = useState(false);

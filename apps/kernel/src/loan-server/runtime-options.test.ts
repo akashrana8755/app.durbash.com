@@ -142,3 +142,52 @@ describe("production loan runtime configuration", () => {
     );
   });
 });
+
+describe("hosted simulation configuration", () => {
+  const enabled = {
+    ...managedOcr,
+    LOAN_SIMULATOR_ENABLED: "true",
+    LOAN_RESPONSE_ENABLED: "true",
+    LOAN_RESPONSE_PROVIDER: "openai",
+  };
+  it("enables managed replies for signed-in simulation without enabling Meta", () => {
+    const result = options(enabled);
+    expect(result.simulator).toBe(true);
+    expect(result.response).toEqual({
+      enabled: true,
+      provider: "managed-openai",
+      timeoutMs: 45000,
+    });
+    expect(result.whatsappCloud?.allowLive).toBe(false);
+  });
+  it("fails closed on an invalid simulator flag", () => {
+    expect(() =>
+      options({ ...enabled, LOAN_SIMULATOR_ENABLED: "yes" }),
+    ).toThrow("LOAN_SIMULATOR_ENABLED");
+  });
+  it.each([
+    { LOAN_AUTOMATION_PRINCIPAL_ID: undefined },
+    { LOAN_DOCUMENT_STORAGE_DIR: undefined },
+    { LOAN_RESPONSE_ENABLED: "false" },
+  ])("requires the complete protected runtime %j", (patch) => {
+    expect(() =>
+      options({
+        ...enabled,
+        LOAN_DOCUMENT_EXTRACTION_ENABLED: "false",
+        LOAN_DOCUMENT_OCR_PROVIDER: "disabled",
+        ...patch,
+      }),
+    ).toThrow("Hosted simulation requires staff");
+  });
+  it("does not allow unauthenticated or fake production responses", () => {
+    expect(() =>
+      options({ ...enabled, LOAN_STAFF_ENABLED: "false" }),
+    ).toThrow();
+    expect(() =>
+      options({ ...enabled, LOAN_RESPONSE_PROVIDER: "local" }),
+    ).toThrow("explicit response provider");
+    expect(() => options({ ...enabled, ALLOW_LIVE_LLM: "false" })).toThrow(
+      "ALLOW_LIVE_LLM",
+    );
+  });
+});

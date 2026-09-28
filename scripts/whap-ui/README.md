@@ -41,3 +41,11 @@ Run the proxy boundary checks without sending any messages to a real simulator:
 ```sh
 node --test scripts/whap-ui/*.test.mjs
 ```
+
+## Authenticated hosted mode
+
+The production portal can publish the same UI at `/whap/`, without a separate Whap server or container. The harness build emits these shared assets with hosted mode enabled. Owners open **Account menu → Test with Whap**, choose an existing fictional campaign under **Enable a test campaign**, and explicitly declare its contacts and documents to be test data. Current lead membership is registered; new leads require registration again. Campaign activation remains in Durbash.
+
+Hosted mode uses same-origin staff cookies and CSRF-protected `/api/v1/loan-whap` APIs. The server resolves the selected lead’s campaign, contact and account. Only registered leads appear; inactive leads cannot send. Text and PDF/PNG/JPEG files use durable inbound commands with stable IDs on retry. History reads are paginated from Durbash’s database and private downloads retain the existing staff authorization. There is no browser-local persisted customer or draft list in hosted mode. Session expiry, role changes or switching signed-in owners clears visible conversation state.
+
+The original loopback UI, local API and its storage behavior remain available through `pnpm dev:whap-ui`.

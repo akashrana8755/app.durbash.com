@@ -57,6 +57,15 @@ DECLARE
         'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
     ]::text[];
 BEGIN
+    FOREACH v_name IN ARRAY ARRAY['loan.simulator_campaigns','loan.simulator_leads','loan.simulator_inbox'] LOOP
+        IF NOT pg_catalog.has_table_privilege('durbash_app',v_name,'SELECT')
+           OR NOT pg_catalog.has_table_privilege('durbash_app',v_name,'INSERT')
+           OR NOT pg_catalog.has_table_privilege('durbash_app',v_name,'UPDATE')
+           OR pg_catalog.has_table_privilege('durbash_app',v_name,'DELETE')
+           OR pg_catalog.has_table_privilege('durbash_worker',v_name,'SELECT,INSERT,UPDATE,DELETE') THEN
+            RAISE EXCEPTION 'Hosted simulator table % must be tenant-scoped application work without delete access',v_name;
+        END IF;
+    END LOOP;
     IF NOT pg_catalog.has_table_privilege('durbash_app','loan.outbound_launch_jobs','SELECT')
        OR NOT pg_catalog.has_table_privilege('durbash_app','loan.outbound_launch_jobs','INSERT')
        OR NOT pg_catalog.has_table_privilege('durbash_app','loan.outbound_launch_jobs','UPDATE')

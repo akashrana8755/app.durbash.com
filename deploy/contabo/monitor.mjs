@@ -23,6 +23,10 @@ import {
 } from "./operations.mjs";
 
 const metricKeys = [
+  "simulatorPending",
+  "simulatorOldestSeconds",
+  "simulatorRetrying",
+  "simulatorFailed",
   "inboxRetrying",
   "launchPending",
   "launchOldestSeconds",
@@ -103,11 +107,15 @@ export function monitoringSql(workspaceId, lookbackHours) {
   const oldest = (column) =>
     `COALESCE(GREATEST(0,extract(epoch FROM clock_timestamp()-min(${column}))),0)::bigint`;
   return `WITH incoming AS (SELECT count(*) n, ${oldest("received_at")} age FROM loan.whatsapp_cloud_inbox WHERE ${scope} AND state IN ('PENDING','PROCESSING')),
+  simulator AS (SELECT count(*) n, ${oldest("received_at")} age FROM loan.simulator_inbox WHERE ${scope} AND state IN ('PENDING','PROCESSING')),
   outgoing AS (SELECT status,created_at FROM loan.outbound_commands WHERE ${scope} UNION ALL SELECT status,created_at FROM loan.response_outbox WHERE ${scope}),
   extraction AS (SELECT count(*) n, ${oldest("created_at")} age FROM loan.document_extraction_jobs WHERE ${scope} AND status IN ('QUEUED','PROCESSING')),
   publication AS (SELECT count(*) n, ${oldest("created_at")} age FROM infra.jobs WHERE ${scope} AND status IN ('QUEUED','RUNNING','FAILED') AND available_at <= clock_timestamp()),
   receipts AS (SELECT count(*) n, ${oldest("received_at")} age FROM loan.whatsapp_cloud_receipts WHERE ${scope} AND NOT applied)
   SELECT json_build_object(
+    'simulatorPending',(SELECT n FROM simulator),'simulatorOldestSeconds',(SELECT age FROM simulator),
+    'simulatorRetrying',(SELECT count(*) FROM loan.simulator_inbox WHERE ${scope} AND state IN ('PENDING','PROCESSING') AND error_code IS NOT NULL),
+    'simulatorFailed',(SELECT count(*) FROM loan.simulator_inbox WHERE ${scope} AND state='FAILED' AND received_at>=${recent}),
     'launchPending',(SELECT count(*) FROM loan.outbound_launch_jobs WHERE ${scope} AND state IN ('QUEUED','PROCESSING')),
     'launchOldestSeconds',(SELECT ${oldest("l.created_at")} FROM loan.outbound_launch_jobs j JOIN loan.outbound_launches l USING(workspace_id,command_id) WHERE j.${scope} AND j.state IN ('QUEUED','PROCESSING')),
     'launchPartial',(SELECT count(*) FROM loan.outbound_launch_jobs WHERE ${scope} AND state='PARTIAL' AND updated_at>=${recent}),
@@ -146,6 +154,7 @@ export function safeMetrics(value) {
 export function evaluateMetrics(metrics, settings) {
   const issues = [];
   for (const key of [
+    "simulatorOldestSeconds",
     "inboxOldestSeconds",
     "launchOldestSeconds",
     "followupOldestSeconds",
@@ -172,6 +181,8 @@ export function evaluateMetrics(metrics, settings) {
       ),
     );
   for (const key of [
+    "simulatorRetrying",
+    "simulatorFailed",
     "launchPartial",
     "launchRetrying",
     "inboxRetrying",

@@ -22,6 +22,7 @@ export function registerLoanOutboundRoutes(
     requireRead: preHandlerHookHandler;
     requireWrite: preHandlerHookHandler;
     followUps?: boolean;
+    hostedSimulator?: boolean;
     channel?: "whap" | "whatsapp-cloud";
   },
 ): void {
@@ -40,6 +41,7 @@ export function registerLoanOutboundRoutes(
         campaignLaunch: true,
         advisorSend: true,
         followUps: dependencies.followUps === true,
+        ...(dependencies.hostedSimulator ? { hostedSimulator: true } : {}),
       };
     },
   );

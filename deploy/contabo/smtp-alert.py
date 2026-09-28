@@ -36,6 +36,7 @@ USAGE = (
 )
 
 QUEUE_METRICS = frozenset(
+    "simulatorPending simulatorOldestSeconds simulatorRetrying simulatorFailed "
     "inboxRetrying launchPending launchOldestSeconds launchPartial launchRetrying "
     "followupDue followupOldestSeconds followupPaused followupUnknown "
     "inboxPending inboxOldestSeconds admissionFailed outgoingPending "
@@ -71,11 +72,13 @@ ISSUE_TEXT = {
 for _service in ("postgres", "api", "knowledge-worker", "web"):
     ISSUE_TEXT["service_" + _service] = "Required service is missing, stopped or unhealthy."
 for _metric in (
+    "simulatorOldestSeconds",
     "inboxOldestSeconds", "launchOldestSeconds", "followupOldestSeconds",
     "outgoingOldestSeconds", "publicationOldestSeconds", "receiptsOldestSeconds",
 ):
     ISSUE_TEXT[_metric] = "A due queue item exceeded its age threshold."
 for _metric in (
+    "simulatorRetrying", "simulatorFailed",
     "launchPartial", "launchRetrying", "inboxRetrying", "admissionFailed",
     "deliveryFailed", "extractionFailed", "publicationFailed",
 ):

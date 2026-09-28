@@ -6,6 +6,7 @@ export interface OutboundCapabilities {
   campaignLaunch: boolean;
   advisorSend: boolean;
   followUps?: boolean;
+  hostedSimulator?: boolean;
 }
 export interface OutboundResult {
   commandId: string;

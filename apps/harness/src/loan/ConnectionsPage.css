@@ -369,3 +369,48 @@
     width: 100%;
   }
 }
+
+.ln-cloud-replacement-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.ln-cloud-replacement-option p {
+  flex: 1 1 280px;
+  margin: 0;
+}
+.ln-cloud-replacement-review {
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid var(--ln-border);
+  border-radius: 9px;
+  background: #f8f9fb;
+}
+.ln-cloud-replacement-review h4 {
+  margin: 0 0 16px;
+  font-size: 14px;
+}
+.ln-cloud-replacement-identities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 18px;
+}
+.ln-cloud-replacement-identities h5 {
+  margin: 0;
+  font-size: 12px;
+}
+.ln-cloud-replacement-identities dl {
+  margin: 10px 0;
+  font-size: 12px;
+}
+.ln-cloud-replacement-identities dt {
+  color: var(--ln-muted);
+  margin-top: 8px;
+}
+.ln-cloud-replacement-identities dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}

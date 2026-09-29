@@ -114,7 +114,7 @@ async function currentOwner(
 }
 async function noMeta(scope: TenantScope, campaignId: string): Promise<void> {
   const rows =
-    await sql`SELECT 1 FROM loan.whatsapp_cloud_settings WHERE workspace_id=${scope.workspaceId}::uuid AND ${campaignId}=ANY(campaign_ids)`.execute(
+    await sql`SELECT 1 FROM loan.whatsapp_cloud_settings WHERE workspace_id=${scope.workspaceId}::uuid AND ${campaignId}=ANY(campaign_ids) UNION ALL SELECT 1 FROM loan.whatsapp_cloud_retired_connections WHERE workspace_id=${scope.workspaceId}::uuid AND ${campaignId}=ANY(campaign_ids)`.execute(
       tenantDatabase(scope),
     );
   if (rows.rows.length) throw failure("LOAN_SIMULATOR_META_CONFLICT");
@@ -138,7 +138,7 @@ export class PostgresLoanSimulatorService implements LoanSimulatorHttpService {
         status: string;
         enabled: boolean;
         registered_lead_count: number;
-      }>`SELECT c.id,c.payload->>'name' AS name,c.status,r.campaign_id IS NOT NULL AS enabled,(SELECT count(*)::integer FROM loan.simulator_leads l WHERE l.workspace_id=c.workspace_id AND l.campaign_id=c.id) AS registered_lead_count FROM loan.campaigns c LEFT JOIN loan.simulator_campaigns r ON r.workspace_id=c.workspace_id AND r.campaign_id=c.id WHERE c.workspace_id=${scope.workspaceId}::uuid AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_settings s WHERE s.workspace_id=c.workspace_id AND c.id=ANY(s.campaign_ids)) ORDER BY c.position LIMIT 1000`.execute(
+      }>`SELECT c.id,c.payload->>'name' AS name,c.status,r.campaign_id IS NOT NULL AS enabled,(SELECT count(*)::integer FROM loan.simulator_leads l WHERE l.workspace_id=c.workspace_id AND l.campaign_id=c.id) AS registered_lead_count FROM loan.campaigns c LEFT JOIN loan.simulator_campaigns r ON r.workspace_id=c.workspace_id AND r.campaign_id=c.id WHERE c.workspace_id=${scope.workspaceId}::uuid AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_settings s WHERE s.workspace_id=c.workspace_id AND c.id=ANY(s.campaign_ids)) AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_retired_connections s WHERE s.workspace_id=c.workspace_id AND c.id=ANY(s.campaign_ids)) ORDER BY c.position LIMIT 1000`.execute(
         db,
       );
       const leads = await sql<{
@@ -149,7 +149,7 @@ export class PostgresLoanSimulatorService implements LoanSimulatorHttpService {
         campaign_id: string;
         campaign_name: string;
         active: boolean;
-      }>`SELECT a.id,c.id AS contact_id,c.payload->>'name' AS name,c.phone,r.campaign_id,p.payload->>'name' AS campaign_name,COALESCE(b.active AND b.lead_id=a.id AND b.campaign_id=r.campaign_id AND p.status='Active',false) AS active FROM loan.simulator_leads r JOIN loan.applications a ON a.workspace_id=r.workspace_id AND a.id=r.lead_id AND a.contact_id=r.contact_id JOIN loan.contacts c ON c.workspace_id=r.workspace_id AND c.id=r.contact_id JOIN loan.campaigns p ON p.workspace_id=r.workspace_id AND p.id=r.campaign_id JOIN loan.campaign_leads l ON l.workspace_id=r.workspace_id AND l.campaign_id=r.campaign_id AND l.application_id=r.lead_id AND l.contact_id=r.contact_id LEFT JOIN loan.whatsapp_bindings b ON b.workspace_id=r.workspace_id AND b.contact_id=r.contact_id WHERE r.workspace_id=${scope.workspaceId}::uuid AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_settings s WHERE s.workspace_id=r.workspace_id AND r.campaign_id=ANY(s.campaign_ids)) AND (regexp_replace(c.phone,'[^0-9]','','g')=r.registered_phone OR ('91'||regexp_replace(c.phone,'[^0-9]','','g')=r.registered_phone AND length(regexp_replace(c.phone,'[^0-9]','','g'))=10)) ORDER BY p.position,c.position LIMIT 2000`.execute(
+      }>`SELECT a.id,c.id AS contact_id,c.payload->>'name' AS name,c.phone,r.campaign_id,p.payload->>'name' AS campaign_name,COALESCE(b.active AND b.lead_id=a.id AND b.campaign_id=r.campaign_id AND p.status='Active',false) AS active FROM loan.simulator_leads r JOIN loan.applications a ON a.workspace_id=r.workspace_id AND a.id=r.lead_id AND a.contact_id=r.contact_id JOIN loan.contacts c ON c.workspace_id=r.workspace_id AND c.id=r.contact_id JOIN loan.campaigns p ON p.workspace_id=r.workspace_id AND p.id=r.campaign_id JOIN loan.campaign_leads l ON l.workspace_id=r.workspace_id AND l.campaign_id=r.campaign_id AND l.application_id=r.lead_id AND l.contact_id=r.contact_id LEFT JOIN loan.whatsapp_bindings b ON b.workspace_id=r.workspace_id AND b.contact_id=r.contact_id WHERE r.workspace_id=${scope.workspaceId}::uuid AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_settings s WHERE s.workspace_id=r.workspace_id AND r.campaign_id=ANY(s.campaign_ids)) AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_retired_connections s WHERE s.workspace_id=r.workspace_id AND r.campaign_id=ANY(s.campaign_ids)) AND (regexp_replace(c.phone,'[^0-9]','','g')=r.registered_phone OR ('91'||regexp_replace(c.phone,'[^0-9]','','g')=r.registered_phone AND length(regexp_replace(c.phone,'[^0-9]','','g'))=10)) ORDER BY p.position,c.position LIMIT 2000`.execute(
         db,
       );
       return {

@@ -41,6 +41,48 @@ Pause individual campaigns through their existing campaign controls. Deactivate
 the Cloud connection to stop subsequent live sends. Already begun provider
 requests finish under the existing workspace send fence.
 
+## Replace a test connection with a production connection
+
+Use **Replace connection** when changing the Phone Number ID, WABA ID or Meta App
+ID. This is an explicit Owner action with a review step. The request includes the
+current connection ID and revision; another settings change causes a conflict.
+Enter a fresh access token. The saved app secret may be reused only when the Meta
+App ID is unchanged; a different app requires its own secret.
+
+Replacement retires the original connection permanently and creates a new,
+disabled connection. The new connection has its own callback URL and verification
+token, no campaign assignments, and no inherited validation or webhook status.
+Validate its credentials, verify its displayed callback, subscribe the production
+WABA and the `messages` field, import the appropriate approved templates, then
+explicitly assign new eligible draft campaigns. Activation and campaign launch
+remain separate actions. A replacement never sends a message by itself.
+
+The retired account, encrypted credentials, campaign assignments and message
+history remain intact. Its assigned campaigns cannot move to the successor or
+fall back to Whap, even if the campaigns had no messages. Create a new draft
+campaign for production. The old callback can still authenticate historical
+signed delivery receipts; incoming messages to that account remain ignored. If
+the test and production WABAs share an app, configure Meta's production WABA
+callback override when retaining the old app callback is necessary. Never point
+an old account's events at a different connection's callback.
+
+Replacement refuses unresolved sends, response work, incoming events, scheduled
+follow-ups, launches, extraction jobs and relevant queued infrastructure jobs.
+UNKNOWN delivery must be reconciled through the existing delivery reconciliation
+flow. Unfinished validation/test requests also block replacement, credential
+saving and another provider probe, including after the normal provider deadline.
+Investigate an interrupted request before retrying; a timeout alone is not proof
+of completion. Completed probes from older releases are recognized from their
+durable validation timestamp or audited test completion.
+
+Deployment requires schema **64** before starting the API and worker artifacts.
+Migration 0064 adds the immutable, tenant-scoped retirement archive without
+changing any existing connection or campaign. Back up the database and wrapping
+key before migration. An application rollback must also support schema 64; do
+not delete archived rows or restore old settings as a rollback shortcut after a
+replacement. Production callback/payment/token setup is performed separately
+from deployment and does not authorize campaign outreach.
+
 ## Server configuration
 
 The local staff-enabled entrypoint includes connection settings automatically.
@@ -72,6 +114,9 @@ paths with access logging disabled; these changes do not deploy automatically.
 - Migration 0060: `loan.whatsapp_cloud_settings`, workspace RLS, encrypted secrets,
   optimistic revision checks, audited Owner mutations and permanent campaign
   assignments. Account identity is `meta:<connection UUID>`, distinct from Whap.
+- Migration 0064: `loan.whatsapp_cloud_retired_connections`, append-only archived
+  credentials and assignments, exact-identity webhook resolution, and permanent
+  runtime/Whap dispatch refusal for retired accounts.
 - Migration 0061: durable `loan.whatsapp_cloud_inbox` and sanitized
   `loan.whatsapp_cloud_receipts`. Webhooks verify the exact raw-body HMAC, WABA
   and phone ID before committing events and returning success.
@@ -112,7 +157,9 @@ exercise Owner/RLS controls, revision races, assignment guards, template import,
 durable queue recovery, duplicate events, receipt ordering and immutable message
 history. Existing Whap admission, response, outbound and follow-up suites pass.
 Regression coverage exercises queued replies across live campaign additions and
-true reactivation, aggregate provider timeouts, and a real keep-alive socket that
+true reactivation, atomic replacement and revision races, archived signature
+verification, retired simulator/Whap exclusion, pending and UNKNOWN work refusal,
+legacy probe completion and unfinished probe fencing, aggregate provider timeouts, and a real keep-alive socket that
 allows a slow authenticated test send then restores the ordinary route timeout.
 The Owner settings page was checked in the local browser at desktop and mobile
 widths. A real Meta round trip still requires credentials and public webhook setup.

@@ -14,6 +14,7 @@ import type {
   LoanWhatsappCloudProvider,
   LoanWhatsappCloudProbeResult,
   LoanWhatsappCloudRevision,
+  LoanWhatsappCloudReplacement,
   LoanWhatsappCloudRuntime,
   LoanWhatsappCloudService,
   LoanWhatsappCloudSettings,
@@ -78,6 +79,7 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
       await fence(scope, actor, true);
       const row = await read(scope);
       checkRevision(row, candidate.revision);
+      await assertNoPendingProbe(scope);
       if (
         row?.campaign_ids.length &&
         (row.phone_number_id !== candidate.phoneNumberId ||
@@ -119,6 +121,94 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
       await audit(scope, actor, "WHATSAPP_CLOUD_UPDATED", {
         revision: candidate.revision + 1,
         tokenReplaced: !!candidate.accessToken,
+        appSecretReplaced: !!candidate.appSecret,
+      });
+      return this.sanitize(scope, await read(scope));
+    });
+  }
+  async replace(
+    actor: ActorContext,
+    candidate: LoanWhatsappCloudReplacement,
+  ): Promise<LoanWhatsappCloudSettings> {
+    requireOwner(actor);
+    validateCandidate(candidate);
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+        candidate.connectionId,
+      ) ||
+      !validCloudSecret(candidate.accessToken)
+    )
+      throw failure(
+        "WHATSAPP_CLOUD_INVALID",
+        "VALIDATION",
+        "Use the current connection and enter a fresh access token.",
+      );
+    const key = this.requireStorage();
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await lock(scope);
+      await fence(scope, actor, true);
+      const row = await read(scope);
+      checkRevision(row, candidate.revision);
+      if (!row || row.connection_id !== candidate.connectionId)
+        throw failure(
+          "REVISION_CONFLICT",
+          "CONFLICT",
+          "WhatsApp settings changed. Reload and try again.",
+        );
+      if (
+        row.phone_number_id === candidate.phoneNumberId &&
+        row.waba_id === candidate.wabaId &&
+        row.app_id === candidate.appId
+      )
+        throw failure(
+          "CONNECTION_IDENTITY_UNCHANGED",
+          "CONFLICT",
+          "Use Save credentials to update the same connection.",
+        );
+      if (row.app_id !== candidate.appId && !candidate.appSecret)
+        throw failure(
+          "WHATSAPP_CLOUD_INVALID",
+          "VALIDATION",
+          "Enter the app secret when changing the Meta app.",
+        );
+      await assertNoPendingWork(scope, row);
+      const appSecret =
+        candidate.appSecret ?? this.requireCredentials(scope, row).appSecret;
+      const connectionId = randomUUID();
+      const encrypted = encryptCloudSecrets(
+        key,
+        scope.workspaceId,
+        connectionId,
+        {
+          accessToken: candidate.accessToken,
+          appSecret,
+          verifyToken: randomBytes(32).toString("base64url"),
+        },
+      );
+      // Retain the old AAD-bound envelope and assignment identity for historical signed receipts.
+      await sql`INSERT INTO loan.whatsapp_cloud_retired_connections(
+        workspace_id,connection_id,revision,phone_number_id,waba_id,app_id,encrypted_credentials,token_last4,enabled,enabled_at,campaign_ids,
+        updated_at,updated_by_principal_id,validation_id,validation_started_at,tested_at,tested_fingerprint,validation_success,validation_error_code,
+        webhook_verified_at,test_message_id,test_message_started_at,retired_by_principal_id)
+        SELECT workspace_id,connection_id,revision,phone_number_id,waba_id,app_id,encrypted_credentials,token_last4,false,NULL,campaign_ids,
+        updated_at,updated_by_principal_id,validation_id,validation_started_at,tested_at,tested_fingerprint,validation_success,validation_error_code,
+        webhook_verified_at,test_message_id,test_message_started_at,${actor.principalId}::uuid
+        FROM loan.whatsapp_cloud_settings WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${row.connection_id}::uuid AND revision=${candidate.revision}`.execute(
+        tenantDatabase(scope),
+      );
+      await sql`UPDATE loan.whatsapp_cloud_settings SET connection_id=${connectionId}::uuid,revision=revision+1,
+        phone_number_id=${candidate.phoneNumberId},waba_id=${candidate.wabaId},app_id=${candidate.appId},encrypted_credentials=${encrypted},token_last4=${candidate.accessToken.slice(-4)},
+        enabled=false,enabled_at=NULL,campaign_ids=ARRAY[]::text[],validation_id=NULL,validation_started_at=NULL,tested_at=NULL,tested_fingerprint=NULL,
+        validation_success=NULL,validation_error_code=NULL,webhook_verified_at=NULL,test_message_id=NULL,test_message_started_at=NULL,
+        updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${row.connection_id}::uuid AND revision=${candidate.revision}`.execute(
+        tenantDatabase(scope),
+      );
+      await advanceWorkspaceRevision(scope, actor);
+      await audit(scope, actor, "WHATSAPP_CLOUD_REPLACED", {
+        retiredConnectionId: row.connection_id,
+        connectionId,
+        revision: candidate.revision + 1,
+        retiredCampaignIds: row.campaign_ids,
         appSecretReplaced: !!candidate.appSecret,
       });
       return this.sanitize(scope, await read(scope));
@@ -166,6 +256,7 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
         const row = await read(scope);
         checkRevision(row, input.revision);
         const value = this.requireCredentials(scope, row);
+        await assertNoPendingProbe(scope);
         const started =
           kind === "validate"
             ? await sql`UPDATE loan.whatsapp_cloud_settings SET validation_id=${probeId}::uuid,validation_started_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND (validation_started_at IS NULL OR validation_started_at<=clock_timestamp()-interval '30 seconds') RETURNING workspace_id`.execute(
@@ -215,9 +306,21 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
           credentials.connectionId,
           credentials,
         );
-        await sql`UPDATE loan.whatsapp_cloud_settings SET tested_at=${checkedAt}::timestamptz,tested_fingerprint=${fingerprint},validation_success=${result.success},validation_error_code=${result.errorCode},enabled=enabled AND ${result.success},enabled_at=CASE WHEN ${result.success} THEN enabled_at ELSE NULL END WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
+        await sql`UPDATE loan.whatsapp_cloud_settings SET validation_id=NULL,tested_at=${checkedAt}::timestamptz,tested_fingerprint=${fingerprint},validation_success=${result.success},validation_error_code=${result.errorCode},enabled=enabled AND ${result.success},enabled_at=CASE WHEN ${result.success} THEN enabled_at ELSE NULL END WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
           tenantDatabase(scope),
         );
+      }
+      // A revision change can invalidate a result without making this completed
+      // provider call pending forever. Clear only the exact call's marker.
+      if (row?.connection_id === credentials.connectionId) {
+        if (kind === "send")
+          await sql`UPDATE loan.whatsapp_cloud_settings SET test_message_id=NULL WHERE workspace_id=${scope.workspaceId}::uuid AND test_message_id=${probeId}::uuid`.execute(
+            tenantDatabase(scope),
+          );
+        else if (!persisted)
+          await sql`UPDATE loan.whatsapp_cloud_settings SET validation_id=NULL WHERE workspace_id=${scope.workspaceId}::uuid AND validation_id=${probeId}::uuid`.execute(
+            tenantDatabase(scope),
+          );
       }
       await audit(
         scope,
@@ -230,6 +333,7 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
           success: result.success,
           errorCode: result.errorCode,
           persisted,
+          probeId,
         },
       );
       return {
@@ -489,6 +593,23 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
       return this.credentials(scope, await read(scope));
     });
   }
+  async resolveForWebhook(
+    actor: ActorContext,
+    connectionId: string,
+  ): Promise<LoanWhatsappCloudRuntime | undefined> {
+    if (!actor.grantedPermissions.includes("loan:read")) throw denied();
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await fence(scope, actor, false);
+      const current = await read(scope);
+      if (current?.connection_id === connectionId)
+        return this.credentials(scope, current);
+      const archived =
+        await sql<SettingsRow>`SELECT s.*,NULL::text AS display_name,s.enabled_at::text FROM loan.whatsapp_cloud_retired_connections s WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id::text=${connectionId}`.execute(
+          tenantDatabase(scope),
+        );
+      return this.credentials(scope, archived.rows[0] ?? null);
+    });
+  }
   async markWebhookVerified(
     actor: ActorContext,
     input: { connectionId: string; revision: number },
@@ -501,7 +622,14 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
         await sql`UPDATE loan.whatsapp_cloud_settings SET webhook_verified_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id::text=${input.connectionId} AND revision=${input.revision} RETURNING connection_id`.execute(
           tenantDatabase(scope),
         );
-      return result.rows.length > 0;
+      if (result.rows.length > 0) return true;
+      // A retired callback may still be verified to preserve its historical delivery receipts.
+      // The archive is immutable and can never become enabled again.
+      const retired =
+        await sql`SELECT 1 FROM loan.whatsapp_cloud_retired_connections WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id::text=${input.connectionId} AND revision=${input.revision}`.execute(
+          tenantDatabase(scope),
+        );
+      return retired.rows.length > 0;
     });
   }
   private requireStorage(): Buffer {
@@ -803,7 +931,7 @@ async function eligibleCampaigns(
     id: string;
     name: string;
   }>`SELECT c.id,COALESCE(c.payload->>'name',c.id) AS name FROM loan.campaigns c
-    WHERE c.workspace_id=${scope.workspaceId}::uuid AND (c.id=ANY(${assigned}::text[]) OR (
+    WHERE c.workspace_id=${scope.workspaceId}::uuid AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_retired_connections r WHERE r.workspace_id=c.workspace_id AND c.id=ANY(r.campaign_ids)) AND (c.id=ANY(${assigned}::text[]) OR (
       NOT EXISTS(SELECT 1 FROM loan.outbound_launches x WHERE x.workspace_id=c.workspace_id AND x.campaign_id=c.id)
       AND NOT EXISTS(SELECT 1 FROM loan.outbound_commands x WHERE x.workspace_id=c.workspace_id AND (x.campaign_id=c.id OR x.contact_id IN (SELECT contact_id FROM loan.campaign_leads WHERE workspace_id=c.workspace_id AND campaign_id=c.id)))
       AND NOT EXISTS(SELECT 1 FROM loan.whatsapp_admissions x WHERE x.workspace_id=c.workspace_id AND (x.campaign_id=c.id OR x.contact_id IN (SELECT contact_id FROM loan.campaign_leads WHERE workspace_id=c.workspace_id AND campaign_id=c.id)))
@@ -824,4 +952,47 @@ async function advanceWorkspaceRevision(
   await sql`INSERT INTO loan.workspaces(workspace_id,revision,updated_by_principal_id) VALUES(${scope.workspaceId}::uuid,1,${actor.principalId}::uuid) ON CONFLICT(workspace_id) DO UPDATE SET revision=loan.workspaces.revision+1,updated_at=clock_timestamp(),updated_by_principal_id=excluded.updated_by_principal_id`.execute(
     tenantDatabase(scope),
   );
+}
+
+/** Checked while holding the same workspace fence as admission and provider send preparation. */
+async function assertNoPendingWork(
+  scope: TenantScope,
+  row: SettingsRow,
+): Promise<void> {
+  await assertNoPendingProbe(scope);
+  const account = `meta:${row.connection_id}`;
+  const result = await sql<{ pending: boolean }>`SELECT (
+    EXISTS(SELECT 1 FROM loan.outbound_commands WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${account} AND status IN ('SENDING','UNKNOWN'))
+    OR EXISTS(SELECT 1 FROM loan.response_outbox WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${account} AND status IN ('SENDING','UNKNOWN'))
+    OR EXISTS(SELECT 1 FROM loan.whatsapp_cloud_inbox WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${account} AND state IN ('PENDING','PROCESSING'))
+    OR EXISTS(SELECT 1 FROM loan.whatsapp_admissions WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${account} AND status IN ('ADMITTED','PROCESSING'))
+    OR EXISTS(SELECT 1 FROM loan.response_turns t JOIN loan.whatsapp_admissions a USING(workspace_id,admission_id) WHERE t.workspace_id=${scope.workspaceId}::uuid AND a.account_id=${account} AND t.status IN ('NEW','MODEL_READY','ACTIONS_DONE','UNKNOWN'))
+    OR EXISTS(SELECT 1 FROM loan.followup_sequences WHERE workspace_id=${scope.workspaceId}::uuid AND campaign_id=ANY(${row.campaign_ids}::text[]) AND status IN ('ACTIVE','PAUSED','UNKNOWN'))
+    OR EXISTS(SELECT 1 FROM loan.outbound_launch_jobs j JOIN loan.outbound_launches l USING(workspace_id,command_id) WHERE j.workspace_id=${scope.workspaceId}::uuid AND l.campaign_id=ANY(${row.campaign_ids}::text[]) AND j.state IN ('QUEUED','PROCESSING'))
+    OR EXISTS(SELECT 1 FROM loan.document_extraction_jobs WHERE workspace_id=${scope.workspaceId}::uuid AND campaign_id=ANY(${row.campaign_ids}::text[]) AND status IN ('QUEUED','PROCESSING'))
+    OR EXISTS(SELECT 1 FROM infra.jobs WHERE workspace_id=${scope.workspaceId}::uuid AND status IN ('QUEUED','RUNNING','FAILED') AND (payload->>'campaignId'=ANY(${row.campaign_ids}::text[]) OR payload->>'contactId' IN (SELECT contact_id FROM loan.campaign_leads WHERE workspace_id=${scope.workspaceId}::uuid AND campaign_id=ANY(${row.campaign_ids}::text[]))))
+  ) AS pending`.execute(tenantDatabase(scope));
+  if (result.rows[0]?.pending)
+    throw failure(
+      "CONNECTION_HAS_PENDING_WORK",
+      "CONFLICT",
+      "Finish or reconcile pending work on the current connection before replacing it.",
+    );
+}
+
+/** Old releases retained completed probe IDs; durable completion evidence distinguishes them from unfinished calls. */
+async function assertNoPendingProbe(scope: TenantScope): Promise<void> {
+  const result = await sql<{
+    pending: boolean;
+  }>`SELECT EXISTS(SELECT 1 FROM loan.whatsapp_cloud_settings s WHERE s.workspace_id=${scope.workspaceId}::uuid AND (
+      (s.validation_id IS NOT NULL AND (s.tested_at IS NULL OR s.validation_started_at IS NULL OR s.tested_at<s.validation_started_at))
+      OR (s.test_message_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM loan.staff_audit a WHERE a.workspace_id=s.workspace_id AND a.action='WHATSAPP_CLOUD_TEST_SENT' AND a.created_at>=s.test_message_started_at AND a.details->>'persisted'='true')))) AS pending`.execute(
+    tenantDatabase(scope),
+  );
+  if (result.rows[0]?.pending)
+    throw failure(
+      "CONNECTION_HAS_PENDING_WORK",
+      "CONFLICT",
+      "Wait for the current validation or test request to complete before changing the connection.",
+    );
 }

@@ -50,6 +50,10 @@ export interface LoanWhatsappCloudCandidate {
   readonly accessToken?: string;
   readonly appSecret?: string;
 }
+export interface LoanWhatsappCloudReplacement extends LoanWhatsappCloudCandidate {
+  readonly connectionId: string;
+  readonly accessToken: string;
+}
 export interface LoanWhatsappCloudRevision {
   readonly revision: number;
 }
@@ -126,6 +130,10 @@ export interface LoanWhatsappCloudService {
     actor: ActorContext,
     candidate: LoanWhatsappCloudCandidate,
   ): Promise<LoanWhatsappCloudSettings>;
+  replace(
+    actor: ActorContext,
+    candidate: LoanWhatsappCloudReplacement,
+  ): Promise<LoanWhatsappCloudSettings>;
   validate(
     actor: ActorContext,
     input: LoanWhatsappCloudRevision,
@@ -147,6 +155,11 @@ export interface LoanWhatsappCloudService {
   ): Promise<{ readonly verifyToken: string; readonly revision: number }>;
   resolveForRuntime(
     actor: ActorContext,
+  ): Promise<LoanWhatsappCloudRuntime | undefined>;
+  /** Exact identity lookup; retired connections can authenticate receipts but never dispatch. */
+  resolveForWebhook(
+    actor: ActorContext,
+    connectionId: string,
   ): Promise<LoanWhatsappCloudRuntime | undefined>;
   /** Called only after the server verifies Meta's challenge for this exact runtime revision. */
   markWebhookVerified(

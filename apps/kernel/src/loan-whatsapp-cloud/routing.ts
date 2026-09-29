@@ -47,6 +47,11 @@ export async function campaignMessagingAccount(
     if (!row.enabled) throw cloudRoutingFailure("WHATSAPP_CLOUD_DISABLED");
     return `meta:${row.connection_id}`;
   }
+  const retired =
+    await sql`SELECT 1 FROM loan.whatsapp_cloud_retired_connections WHERE workspace_id=${scope.workspaceId}::uuid AND ${campaignId}=ANY(campaign_ids)`.execute(
+      tenantDatabase(scope),
+    );
+  if (retired.rows.length) throw cloudRoutingFailure("WHATSAPP_CLOUD_RETIRED");
   if (!whapAccount)
     throw cloudRoutingFailure("WHATSAPP_CAMPAIGN_NOT_CONNECTED");
   return whapAccount;

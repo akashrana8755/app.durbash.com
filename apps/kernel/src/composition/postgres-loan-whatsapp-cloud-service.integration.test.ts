@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHmac, createHash, randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { sql } from "kysely";
 import {
@@ -29,6 +29,8 @@ import {
 import { loadTestConfig } from "../testing/test-environment.js";
 import { PostgresLoanWhatsappCloudService } from "./postgres-loan-whatsapp-cloud-service.js";
 import { PostgresLoanWhatsappService } from "./postgres-loan-whatsapp-service.js";
+import { PostgresLoanSimulatorService } from "./postgres-loan-simulator-service.js";
+import { verifyCloudWhatsappWebhook } from "../loan-whatsapp-cloud/webhook.js";
 import { PostgresLoanCloudInbox } from "./postgres-loan-cloud-inbox.js";
 import { LoanWhatsappIncomingHandler } from "../loan-whatsapp/incoming-handler.js";
 import {
@@ -441,6 +443,321 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
       }),
     ).toBe(false);
   });
+  it("replaces identity atomically while preserving archived credentials, assignments and receipts", async () => {
+    await createCampaign();
+    await createCampaign("campaign-b");
+    const original = await ready();
+    await service.activate(owner, { revision: 1, campaignIds: ["campaign-a"] });
+    const old = (await service.resolveForRuntime(automation))!;
+    const inbox = new PostgresLoanCloudInbox(uow);
+    await inbox.receipts(automation, [
+      {
+        accountId: old.accountId,
+        providerMessageId: "wamid.old-test",
+        status: "read",
+        occurredAt: new Date().toISOString(),
+      },
+    ]);
+    const replacement = {
+      revision: 2,
+      connectionId: old.connectionId,
+      phoneNumberId: "987654321",
+      wabaId: "876543210",
+      appId: candidate.appId,
+      accessToken: "new-production-fixture-token-1234",
+    };
+    const settings = await service.replace(owner, replacement);
+    expect(settings).toMatchObject({
+      revision: 3,
+      enabled: false,
+      campaignIds: [],
+      validationStatus: "UNTESTED",
+      webhookVerifiedAt: null,
+      testedAt: null,
+    });
+    expect(settings.connectionId).not.toBe(old.connectionId);
+    expect(settings.webhookUrl).toContain(settings.connectionId!);
+    expect(settings.eligibleCampaigns.map((c) => c.id)).toEqual(["campaign-b"]);
+    expect(JSON.stringify(settings)).not.toContain(replacement.accessToken);
+    const simulator = new PostgresLoanSimulatorService(uow, {
+      put: vi.fn(),
+      read: vi.fn(),
+    });
+    expect((await simulator.state(owner)).campaigns.map((c) => c.id)).toEqual([
+      "campaign-b",
+    ]);
+    await expect(
+      simulator.enableCampaign(owner, "campaign-a"),
+    ).rejects.toMatchObject({ code: "LOAN_SIMULATOR_META_CONFLICT" });
+    const fresh = (await service.resolveForRuntime(automation))!;
+    expect(fresh.appSecret).toBe(original.appSecret);
+    expect(fresh.verifyToken).not.toBe(original.verifyToken);
+    expect(fresh.accessToken).toBe(replacement.accessToken);
+    const archived = (await service.resolveForWebhook(
+      automation,
+      old.connectionId,
+    ))!;
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: old.wabaId,
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: old.phoneNumberId },
+                  statuses: [
+                    {
+                      id: "wamid.historical",
+                      recipient_id: "919900000000",
+                      timestamp: String(Math.floor(Date.now() / 1000)),
+                      status: "delivered",
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const signed = {
+      rawBody,
+      signature: `sha256=${createHmac("sha256", old.appSecret).update(rawBody).digest("hex")}`,
+    };
+    const historical = verifyCloudWhatsappWebhook({
+      ...signed,
+      connection: archived,
+    });
+    expect(historical.statuses[0]).toMatchObject({
+      accountId: old.accountId,
+      status: "delivered",
+    });
+    expect(() =>
+      verifyCloudWhatsappWebhook({ ...signed, connection: fresh }),
+    ).toThrow();
+    expect(archived).toMatchObject({ ...old, enabled: false, enabledAt: null });
+    expect(
+      await service.markWebhookVerified(automation, {
+        connectionId: old.connectionId,
+        revision: 2,
+      }),
+    ).toBe(true);
+    expect(
+      await service.markWebhookVerified(automation, {
+        connectionId: old.connectionId,
+        revision: 3,
+      }),
+    ).toBe(false);
+    expect(
+      await service.resolveForWebhook(automation, randomUUID()),
+    ).toBeUndefined();
+    await expect(
+      uow.withActor(automation, (scope) =>
+        campaignMessagingAccount(scope, "campaign-a", "whap-fallback"),
+      ),
+    ).rejects.toMatchObject({
+      code: "WHATSAPP_CLOUD_RETIRED",
+      providerAttempted: false,
+    });
+    // A callback that resolved before retirement is still ignored atomically at enqueue.
+    const message = {
+      accountId: old.accountId,
+      providerMessageId: "wamid.after-retirement",
+      sender: "919900000000",
+      text: "fixture",
+      occurredAt: new Date().toISOString(),
+      payloadHash: "a".repeat(64),
+    };
+    await inbox.enqueue(automation, [message], true);
+    const recorded = await admin.query(
+      "SELECT state FROM loan.whatsapp_cloud_inbox WHERE workspace_id=$1 AND account_id=$2",
+      [tenant, old.accountId],
+    );
+    expect(recorded.rows).toEqual([{ state: "IGNORED" }]);
+    const receipts = await admin.query(
+      "SELECT account_id,status FROM loan.whatsapp_cloud_receipts WHERE workspace_id=$1",
+      [tenant],
+    );
+    expect(receipts.rows).toEqual([
+      { account_id: old.accountId, status: "read" },
+    ]);
+    await service.validate(owner, { revision: 3 });
+    await service.markWebhookVerified(automation, {
+      connectionId: fresh.connectionId,
+      revision: 3,
+    });
+    await expect(
+      service.activate(owner, { revision: 3, campaignIds: ["campaign-a"] }),
+    ).rejects.toMatchObject({ code: "CAMPAIGN_NOT_ELIGIBLE" });
+    expect(
+      await service.activate(owner, {
+        revision: 3,
+        campaignIds: ["campaign-b"],
+      }),
+    ).toMatchObject({ enabled: true, campaignIds: ["campaign-b"] });
+    expect(
+      await service.resolveForWebhook(automation, old.connectionId),
+    ).toMatchObject({ enabled: false, accountId: old.accountId });
+    const audits = await admin.query(
+      "SELECT details FROM loan.staff_audit WHERE workspace_id=$1 AND action='WHATSAPP_CLOUD_REPLACED'",
+      [tenant],
+    );
+    expect(audits.rows).toHaveLength(1);
+    expect(JSON.stringify(audits.rows)).not.toContain(replacement.accessToken);
+  });
+  it("fences replacement by Owner, predecessor identity, revision and explicit credentials", async () => {
+    const old = await ready();
+    const replacement = {
+      ...candidate,
+      revision: 1,
+      connectionId: old.connectionId,
+      phoneNumberId: "987654321",
+    };
+    await expect(service.replace(manager, replacement)).rejects.toMatchObject({
+      code: "WHATSAPP_CLOUD_FORBIDDEN",
+    });
+    await expect(
+      service.replace(owner, { ...replacement, connectionId: randomUUID() }),
+    ).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    await expect(
+      service.replace(owner, { ...replacement, revision: 0 }),
+    ).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+    await expect(
+      service.replace(owner, {
+        ...replacement,
+        phoneNumberId: candidate.phoneNumberId,
+      }),
+    ).rejects.toMatchObject({ code: "CONNECTION_IDENTITY_UNCHANGED" });
+    await expect(
+      service.replace(owner, { ...replacement, accessToken: "" }),
+    ).rejects.toMatchObject({ code: "WHATSAPP_CLOUD_INVALID" });
+    await expect(
+      service.replace(owner, {
+        revision: replacement.revision,
+        connectionId: replacement.connectionId,
+        phoneNumberId: replacement.phoneNumberId,
+        wabaId: replacement.wabaId,
+        accessToken: replacement.accessToken,
+        appId: "999999999",
+      }),
+    ).rejects.toMatchObject({ code: "WHATSAPP_CLOUD_INVALID" });
+    const outcomes = await Promise.allSettled([
+      service.replace(owner, replacement),
+      service.replace(owner, replacement),
+    ]);
+    expect(outcomes.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    const archives = await admin.query<{ count: number }>(
+      "SELECT count(*)::integer AS count FROM loan.whatsapp_cloud_retired_connections WHERE workspace_id=$1",
+      [tenant],
+    );
+    expect(archives.rows[0]!.count).toBe(1);
+  });
+  it("recognizes completed legacy probe markers after activation increments the revision", async () => {
+    await createCampaign();
+    const old = await ready();
+    await service.sendTest(owner, {
+      revision: 1,
+      recipient: "919900000000",
+      templateName: "hello_world",
+      language: "en_US",
+    });
+    await service.activate(owner, { revision: 1, campaignIds: ["campaign-a"] });
+    await admin.query(
+      "UPDATE loan.whatsapp_cloud_settings SET validation_id=$2, test_message_id=$3, validation_started_at=tested_at-interval '1 second', test_message_started_at=test_message_started_at-interval '1 second' WHERE workspace_id=$1",
+      [tenant, randomUUID(), randomUUID()],
+    );
+    expect(
+      await service.replace(owner, {
+        ...candidate,
+        revision: 2,
+        connectionId: old.connectionId,
+        phoneNumberId: "987654321",
+      }),
+    ).toMatchObject({ revision: 3, enabled: false });
+  });
+  it("refuses replacement while inbound work, ambiguous sending or a provider probe is pending", async () => {
+    await createCampaign();
+    const old = await ready();
+    const replacement = {
+      ...candidate,
+      revision: 1,
+      connectionId: old.connectionId,
+      phoneNumberId: "987654321",
+    };
+    const inbox = new PostgresLoanCloudInbox(uow);
+    await inbox.enqueue(automation, [
+      {
+        accountId: old.accountId,
+        providerMessageId: "wamid.pending",
+        sender: "919900000000",
+        text: "fixture",
+        occurredAt: new Date().toISOString(),
+        payloadHash: "a".repeat(64),
+      },
+    ]);
+    await expect(service.replace(owner, replacement)).rejects.toMatchObject({
+      code: "CONNECTION_HAS_PENDING_WORK",
+    });
+    expect((await service.get(owner)).connectionId).toBe(old.connectionId);
+    await admin.query(
+      "UPDATE loan.whatsapp_cloud_inbox SET state='DONE' WHERE workspace_id=$1",
+      [tenant],
+    );
+    await admin.query(
+      "INSERT INTO loan.outbound_commands(workspace_id,command_id,kind,contact_id,campaign_id,lead_id,binding_version,request_json,account_id,recipient,reply_text,outbound_message_id,status,processing_token,principal_id) VALUES($1,$2,'ADVISOR','campaign-a-contact','campaign-a','fixture-lead',1,'{}',$3,'919900000000','fixture','fixture-outbound','UNKNOWN',$4,$5)",
+      [tenant, randomUUID(), old.accountId, randomUUID(), owner.principalId],
+    );
+    await expect(service.replace(owner, replacement)).rejects.toMatchObject({
+      code: "CONNECTION_HAS_PENDING_WORK",
+    });
+    await admin.query(
+      "UPDATE loan.outbound_commands SET status='CANCELLED' WHERE workspace_id=$1",
+      [tenant],
+    );
+    let finish!: (value: LoanWhatsappCloudProbeResult) => void;
+    provider.sendTest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const probe = service.sendTest(owner, {
+      revision: 1,
+      recipient: "919900000000",
+      templateName: "hello_world",
+      language: "en_US",
+    });
+    await vi.waitFor(() => expect(provider.sendTest).toHaveBeenCalled());
+    await admin.query(
+      "UPDATE loan.whatsapp_cloud_settings SET test_message_started_at=clock_timestamp()-interval '2 minutes' WHERE workspace_id=$1",
+      [tenant],
+    );
+    await expect(service.replace(owner, replacement)).rejects.toMatchObject({
+      code: "CONNECTION_HAS_PENDING_WORK",
+    });
+    await expect(
+      service.sendTest(owner, {
+        revision: 1,
+        recipient: "919900000000",
+        templateName: "hello_world",
+        language: "en_US",
+      }),
+    ).rejects.toMatchObject({ code: "CONNECTION_HAS_PENDING_WORK" });
+    await expect(
+      service.save(owner, { ...candidate, revision: 1 }),
+    ).rejects.toMatchObject({ code: "CONNECTION_HAS_PENDING_WORK" });
+    expect(provider.sendTest).toHaveBeenCalledTimes(1);
+    finish({ success: true, errorCode: null });
+    await probe;
+    expect(await service.replace(owner, replacement)).toMatchObject({
+      revision: 2,
+      enabled: false,
+    });
+  });
   it("admits queued campaign messages after extending a live connection but fences them after reactivation", async () => {
     const campaign = await createCampaign();
     await createCampaign("campaign-b");
@@ -623,7 +940,7 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
         service.activate(owner, { revision: 1, campaignIds: [campaign] }),
       ).rejects.toMatchObject({ code: "CAMPAIGN_NOT_ELIGIBLE" });
   });
-  it("does not let a concurrent old validation mark replacement credentials ready", async () => {
+  it("blocks credential changes during validation and discards results invalidated by deactivation", async () => {
     await service.save(owner, candidate);
     let release!: (result: LoanWhatsappCloudProbeResult) => void,
       started!: () => void;
@@ -638,11 +955,14 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
     });
     const old = service.validate(owner, { revision: 1 });
     await waiting;
-    await service.save(owner, {
-      ...candidate,
-      revision: 1,
-      accessToken: "replacement-private-secret-9999",
-    });
+    await expect(
+      service.save(owner, {
+        ...candidate,
+        revision: 1,
+        accessToken: "replacement-private-secret-9999",
+      }),
+    ).rejects.toMatchObject({ code: "CONNECTION_HAS_PENDING_WORK" });
+    await service.deactivate(owner, { revision: 1 });
     release({ success: true, errorCode: null });
     expect(await old).toMatchObject({
       success: true,
@@ -650,7 +970,7 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
       settings: {
         revision: 2,
         validationStatus: "UNTESTED",
-        tokenLast4: "9999",
+        tokenLast4: "1234",
       },
     });
   });

@@ -539,10 +539,12 @@ export async function createLoanApplication(
         ? {
             cloudWebhook: {
               resolveConnection: async (connectionId: string) => {
-                const connection = await cloudConnection();
-                return connection?.connectionId === connectionId
-                  ? connection
-                  : null;
+                return (
+                  (await cloudService.resolveForWebhook(
+                    await automationActor(),
+                    connectionId,
+                  )) ?? null
+                );
               },
               onVerified: async (connection: CloudWebhookConnection) => {
                 const confirmed = await cloudService.markWebhookVerified(

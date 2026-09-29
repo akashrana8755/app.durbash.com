@@ -26,10 +26,20 @@ export class PostgresLoanCloudInbox {
   ) {
     await this.unitOfWork.withActor(actor, async (scope) => {
       const db = tenantDatabase(scope);
+      // Serialize callback snapshots against replacement: a callback resolved just
+      // before retirement must not leave newly queued work for the retired account.
+      await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
+        db,
+      );
       for (const message of messages) {
+        const retired =
+          await sql`SELECT 1 FROM loan.whatsapp_cloud_retired_connections WHERE workspace_id=${scope.workspaceId}::uuid AND ('meta:' || connection_id::text)=${message.accountId}`.execute(
+            db,
+          );
+        const dispatch = accepted && retired.rows.length === 0;
         const result = await sql<{
           payload_hash: string;
-        }>`INSERT INTO loan.whatsapp_cloud_inbox(workspace_id,account_id,provider_message_id,payload_hash,message,state,last_error_code) VALUES(${scope.workspaceId}::uuid,${message.accountId},${message.providerMessageId},${message.payloadHash},${JSON.stringify(message)}::jsonb,${accepted ? "PENDING" : "IGNORED"},${accepted ? null : "WHATSAPP_CLOUD_DISABLED"}) ON CONFLICT(workspace_id,account_id,provider_message_id) DO UPDATE SET provider_message_id=excluded.provider_message_id RETURNING payload_hash`.execute(
+        }>`INSERT INTO loan.whatsapp_cloud_inbox(workspace_id,account_id,provider_message_id,payload_hash,message,state,last_error_code) VALUES(${scope.workspaceId}::uuid,${message.accountId},${message.providerMessageId},${message.payloadHash},${JSON.stringify(message)}::jsonb,${dispatch ? "PENDING" : "IGNORED"},${dispatch ? null : "WHATSAPP_CLOUD_DISABLED"}) ON CONFLICT(workspace_id,account_id,provider_message_id) DO UPDATE SET provider_message_id=excluded.provider_message_id RETURNING payload_hash`.execute(
           db,
         );
         if (result.rows[0]?.payload_hash !== message.payloadHash)
@@ -78,6 +88,7 @@ export class PostgresLoanCloudInbox {
         "WHATSAPP_CONNECTION_MISMATCH",
         "WHATSAPP_CAMPAIGN_NOT_CONNECTED",
         "WHATSAPP_CLOUD_DISABLED",
+        "WHATSAPP_CLOUD_RETIRED",
       ].includes(errorCode)
         ? "IGNORED"
         : "PENDING";

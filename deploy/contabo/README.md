@@ -4,7 +4,7 @@ The production artifact supports staff sign-in, the loan workspace, RAG,
 WhatsApp Cloud messages, authenticated hosted Whap testing, AI responses/tools, document extraction, scheduled
 follow-ups and advisor queues. Features require explicit configuration; building
 or pushing the code does not enable messaging or deploy the application.
-The current artifact requires database schema **63**.
+The current artifact requires database schema **64**.
 
 ## Existing server layout
 
@@ -90,7 +90,7 @@ bash database-init.sh
 docker compose up -d --wait api knowledge-worker web
 ```
 
-The initializer applies all migrations through **63** and provisions existing
+The initializer applies all migrations through **64** and provisions existing
 workspace/service identities idempotently. It refuses conflicting identities
 and never creates demonstration customers. Do not run development seeds on the
 production database. Staff migrations are 0056–0057, AI settings 0058, profile
@@ -151,7 +151,7 @@ Systemd logs are local evidence, not external alerts. See
 ## Rollback
 
 Never rewrite applied migrations or remove the live PostgreSQL volume. Current
-API/worker artifacts require exact schema **63**. An application-only rollback
+API/worker artifacts require exact schema **64**. An application-only rollback
 is safe only if the previous release supports the installed schema. Otherwise,
 restore the pre-upgrade database **and matching files/configuration** into a
 separate recovery target, validate security grants and application access, then

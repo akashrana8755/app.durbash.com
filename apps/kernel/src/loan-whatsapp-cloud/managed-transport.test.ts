@@ -90,21 +90,26 @@ function setup(
     rows?: number;
     current?: LoanWhatsappCloudRuntime;
     allowLive?: boolean;
+    retired?: boolean;
   } = {},
 ) {
   database.query.mockImplementation(async (query) => ({
-    rows: query.includes("FROM loan.contacts")
-      ? Array.from({ length: options.rows ?? 1 }, () => ({
-          campaign_id: "campaign-1",
-          recent: options.recent ?? true,
-        }))
-      : [
-          {
-            connection_id: cloud.connectionId,
-            enabled: options.active ?? true,
-            campaign_ids: options.campaignIds ?? ["campaign-1"],
-          },
-        ],
+    rows: query.includes("FROM loan.whatsapp_cloud_retired_connections")
+      ? options.retired
+        ? [{}]
+        : []
+      : query.includes("FROM loan.contacts")
+        ? Array.from({ length: options.rows ?? 1 }, () => ({
+            campaign_id: "campaign-1",
+            recent: options.recent ?? true,
+          }))
+        : [
+            {
+              connection_id: cloud.connectionId,
+              enabled: options.active ?? true,
+              campaign_ids: options.campaignIds ?? ["campaign-1"],
+            },
+          ],
   }));
   const whap = {
     accountId: "whap-local",
@@ -130,6 +135,20 @@ beforeEach(() => {
 });
 
 describe("managed WhatsApp runtime policy", () => {
+  it("never falls back to Whap for a retired campaign", async () => {
+    const { transport, fetcher, whap } = setup({
+      campaignIds: [],
+      retired: true,
+    });
+    await expect(
+      transport.sendText({ ...send, accountId: "whap-local" }),
+    ).rejects.toMatchObject({
+      code: "WHATSAPP_CLOUD_RETIRED",
+      providerAttempted: false,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(whap.sender.sendText).not.toHaveBeenCalled();
+  });
   it("sends only through the exact Cloud account assigned to the active campaign", async () => {
     const { transport, fetcher, whap } = setup();
     fetcher.mockResolvedValueOnce(response());

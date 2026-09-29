@@ -107,12 +107,11 @@ docker exec mailcowdockerized-nginx-mailcow-1 nginx -s reload
 ```
 
 Reload nginx without restarting the Mailcow stack. Both proxy layers must allow
-the current staff, Cloud, hosted Whap, advisor/human queue, outbound and file routes. Library
+the current staff, Cloud, advisor/human queue, outbound and file routes. Library
 uploads allow 15 MiB requests for 10 MiB base64 files. AI connection testing and
 Cloud management have longer route timeouts; ordinary requests remain bounded.
-Hosted Whap allows authenticated GET/POST routes under `/api/v1/loan-whap` at
-both proxies, with a 15 MiB upload limit and no access logging. The original
-development mock endpoints remain unavailable.
+Whap is retired from production. Both proxies return 404 for `/whap`,
+`/whap/*` and `/api/v1/loan-whap/*`; deployment builds omit simulator assets.
 
 ## Connect and accept the runtime
 
@@ -121,12 +120,9 @@ Owners configure OpenAI through **Settings → AI Provider** and Meta through
 [AI settings](../../docs/runbooks/loan-ai-provider.md) and
 [WhatsApp Cloud setup](../../docs/runbooks/loan-whatsapp-cloud.md).
 
-For testing before Meta approval, follow [hosted Whap](../../docs/runbooks/loan-hosted-whap.md).
-Enable `LOAN_SIMULATOR_ENABLED=true`, `LOAN_RESPONSE_ENABLED=true` and
-`ALLOW_LIVE_LLM=true` with staff authentication, the automation identity, saved
-OpenAI settings and private storage. Keep both Cloud flags false for this rollout.
-Only explicitly enrolled fictional campaigns receive simulator messages;
-ordinary preflight accepts this mode and `--require-live` still requires Meta.
+Keep `LOAN_SIMULATOR_ENABLED=false`; production Compose forces it off and
+preflight rejects attempts to re-enable it. Local development tooling remains
+separate from the deployed application.
 
 After configuration and deployment approval for real WhatsApp, enable the Cloud runtime, response
 worker and live LLM flags; enable extraction with the OpenAI OCR provider for

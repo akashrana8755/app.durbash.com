@@ -1,5 +1,10 @@
 # Hosted Whap simulator
 
+> Retired from the production deployment on 2026-09-29. Production builds omit
+> Whap assets, both proxies block its URLs, and Compose disables its runtime.
+> The instructions below describe the previous simulator and local test support.
+> Use the [WhatsApp Cloud setup](loan-whatsapp-cloud.md) for the deployed channel.
+
 Hosted Whap reuses the familiar WhatsApp-style test interface at `/whap/` with
 the deployed Durbash application. It is an authenticated, Owner-only simulator
 for fictional contacts and sample documents. It exercises the real response

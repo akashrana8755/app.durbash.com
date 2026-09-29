@@ -170,86 +170,52 @@ test("valid production flags pass structural checks while external evidence rema
   assert.equal(JSON.stringify(bad).includes("private-value-with-@"), false);
 });
 
-test("hosted Whap permits managed responses while Meta stays disabled", () => {
-  const simulator = {
-    ...env,
-    LOAN_SIMULATOR_ENABLED: "true",
-    LOAN_WHATSAPP_CLOUD_ENABLED: "false",
-    LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: "false",
-  };
-  assert.deepEqual(errors(checkConfiguration(simulator)), []);
-  // The separate real-customer launch gate must not be satisfied by simulation.
-  for (const key of [
-    "LOAN_WHATSAPP_CLOUD_ENABLED",
-    "LOAN_WHATSAPP_CLOUD_ALLOW_LIVE",
-  ])
-    assert.ok(
-      errors(checkConfiguration(simulator, true)).some(
-        (entry) => entry.code === `launch_${key}`,
-      ),
-    );
-  assert.ok(
-    errors(
-      checkConfiguration({ ...simulator, LOAN_SIMULATOR_ENABLED: "false" }),
-    ).some((entry) => entry.code === "response_configuration"),
-  );
-  // Explicitly routed Cloud and simulator campaigns can coexist later.
+test("production rejects retired Whap and requires Cloud for responses", () => {
   assert.deepEqual(
-    errors(checkConfiguration({ ...env, LOAN_SIMULATOR_ENABLED: "true" })),
+    errors(checkConfiguration({ ...env, LOAN_SIMULATOR_ENABLED: "false" })),
     [],
   );
-});
-
-test("hosted Whap fails closed without staff, managed responses, identity or private storage", () => {
-  const simulator = {
-    ...env,
-    LOAN_SIMULATOR_ENABLED: "true",
-    LOAN_WHATSAPP_CLOUD_ENABLED: "false",
-    LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: "false",
-  };
-  for (const overrides of [
-    { LOAN_STAFF_ENABLED: "false" },
-    { LOAN_AUTOMATION_PRINCIPAL_ID: "" },
-    { LOAN_RESPONSE_ENABLED: "false" },
-    { ALLOW_LIVE_LLM: "false" },
-    { LOAN_RESPONSE_PROVIDER: "local" },
-    { LOAN_AI_PROVIDER_ENCRYPTION_KEY: "" },
-    { LOAN_DOCUMENT_STORAGE_DIR: "" },
-    { LOAN_DOCUMENT_STORAGE_DIR: "/tmp/public-files" },
-  ])
-    assert.ok(
-      errors(checkConfiguration({ ...simulator, ...overrides })).some(
-        (entry) => entry.code === "simulator_configuration",
-      ),
-      JSON.stringify(Object.keys(overrides)),
-    );
   assert.ok(
-    errors(
-      checkConfiguration({ ...simulator, LOAN_SIMULATOR_ENABLED: "yes" }),
-    ).some((entry) => entry.code === "LOAN_SIMULATOR_ENABLED"),
+    errors(checkConfiguration({ ...env, LOAN_SIMULATOR_ENABLED: "true" })).some(
+      (entry) => entry.code === "simulator_retired",
+    ),
   );
   assert.ok(
     errors(
-      checkConfiguration({ ...simulator, LOAN_WHATSAPP_ENABLED: "true" }),
-    ).some((entry) => entry.code === "legacy_whap_configuration"),
+      checkConfiguration({
+        ...env,
+        LOAN_SIMULATOR_ENABLED: "false",
+        LOAN_WHATSAPP_CLOUD_ENABLED: "false",
+      }),
+    ).some((entry) => entry.code === "response_configuration"),
+  );
+  assert.ok(
+    errors(checkConfiguration({ ...env, LOAN_WHATSAPP_ENABLED: "true" })).some(
+      (entry) => entry.code === "legacy_whap_configuration",
+    ),
   );
 });
 
-test("both production proxies admit bounded hosted Whap uploads without exposing dev mock endpoints", () => {
+test("both production proxies block retired Whap without exposing development endpoints", () => {
   for (const name of ["mailcow-app.conf", "web.conf"]) {
     const configuration = readFileSync(
       fileURLToPath(new URL(`./${name}`, import.meta.url)),
       "utf8",
     );
-    const simulator = configuration.match(
-      /location ~ \^\/api\/v1\/loan-whap\(\/\|\$\) \{([\s\S]*?)\n {2}\}/u,
-    )?.[1];
-    assert.ok(simulator, name);
-    assert.match(simulator, /access_log off;/u);
-    assert.match(simulator, /limit_except GET POST \{ deny all; \}/u);
-    assert.match(simulator, /client_max_body_size 15m;/u);
-    assert.match(simulator, /proxy_read_timeout 150s;/u);
-    assert.match(simulator, /proxy_pass /u);
+    for (const route of [
+      "= /whap",
+      "^~ /whap/",
+      "= /api/v1/loan-whap",
+      "^~ /api/v1/loan-whap/",
+    ]) {
+      assert.ok(
+        configuration.includes(`location ${route} {`),
+        `${name}: ${route}`,
+      );
+      const body = configuration.split(`location ${route} {`)[1].split("}")[0];
+      assert.match(body, /return 404;/u);
+      assert.doesNotMatch(body, /proxy_pass/u);
+    }
     assert.doesNotMatch(
       configuration,
       /location[^\n]*(?:\/mock|\/internal\/business-documents)/u,
@@ -259,29 +225,8 @@ test("both production proxies admit bounded hosted Whap uploads without exposing
     fileURLToPath(new URL("./compose.yaml", import.meta.url)),
     "utf8",
   );
-  assert.match(
-    compose,
-    /LOAN_SIMULATOR_ENABLED: \$\{LOAN_SIMULATOR_ENABLED:-false\}/u,
-  );
-  assert.match(
-    compose,
-    /LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: \$\{LOAN_WHATSAPP_CLOUD_ALLOW_LIVE:-false\}/u,
-  );
+  assert.ok(compose.includes('LOAN_SIMULATOR_ENABLED: "false"'));
   assert.doesNotMatch(compose, /LOAN_WHATSAPP_ENABLED:/u);
-});
-
-test("hosted Whap modules have explicit JavaScript MIME types and missing modules cannot receive HTML", () => {
-  const configuration = readFileSync(
-    fileURLToPath(new URL("./web.conf", import.meta.url)),
-    "utf8",
-  );
-  const modules = configuration.match(
-    /location ~ \^\/whap\/\(chat-state\|hosted-client\)\\\.mjs\$ \{([\s\S]*?)\n {2}\}/u,
-  )?.[1];
-  assert.ok(modules);
-  assert.match(modules, /types \{ text\/javascript mjs; \}/u);
-  assert.match(modules, /default_type text\/javascript;/u);
-  assert.match(modules, /try_files \$uri =404;/u);
 });
 
 test("disabled optional integrations permit setup but explicit launch gate requires flags and hooks", (t) => {

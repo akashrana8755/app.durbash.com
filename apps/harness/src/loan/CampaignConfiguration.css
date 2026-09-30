@@ -129,7 +129,7 @@
 }
 .cp-info-link:focus-visible,
 .cp-info-browse:focus-visible,
-.cp-document-link:focus-visible,
+.cp-info-document-link:focus-visible,
 .cp-info-error button:focus-visible {
   outline: 2px solid var(--ln-brand);
   outline-offset: 3px;
@@ -194,7 +194,7 @@
   font-size: 14px;
   font-weight: 500;
 }
-.cp-document-list {
+.cp-info-document-list {
   list-style: none;
   padding: 0;
   margin: 0;
@@ -202,10 +202,10 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px 40px;
 }
-.cp-document-list li {
+.cp-info-document-list li {
   min-width: 0;
 }
-.cp-document-link {
+.cp-info-document-link {
   display: flex;
   align-items: flex-start;
   gap: 11px;
@@ -214,38 +214,38 @@
   color: var(--ln-ink);
   text-decoration: none;
 }
-.cp-document-link > svg:first-child {
+.cp-info-document-link > svg:first-child {
   margin-top: 3px;
   color: #9397a0;
 }
-.cp-document-link > svg:last-child {
+.cp-info-document-link > svg:last-child {
   margin-top: 4px;
   margin-left: auto;
   color: #b0b3bb;
 }
-.cp-document-copy {
+.cp-info-document-copy {
   flex: 1;
   min-width: 0;
 }
-.cp-document-name {
+.cp-info-document-name {
   display: block;
   font-size: 14px;
   font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.cp-document-purpose {
+.cp-info-document-purpose {
   display: block;
   margin-top: 4px;
   color: #757882;
   font-size: 12px;
   line-height: 1.5;
 }
-.cp-document-link:hover .cp-document-name,
-.cp-document-link:hover > svg {
+.cp-info-document-link:hover .cp-info-document-name,
+.cp-info-document-link:hover > svg {
   color: var(--ln-brand-deep);
 }
-.cp-document-link:hover .cp-document-name {
+.cp-info-document-link:hover .cp-info-document-name {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -345,7 +345,7 @@
   .cp-info-row-documents {
     gap: 14px;
   }
-  .cp-document-list {
+  .cp-info-document-list {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }

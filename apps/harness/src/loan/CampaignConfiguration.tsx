@@ -236,21 +236,21 @@ export function CampaignConfiguration({
           </dt>
           <dd>
             {documents.length ? (
-              <ul className="cp-document-list">
+              <ul className="cp-info-document-list">
                 {documents.map(({ id, document }) => (
                   <li key={id}>
                     {document ? (
                       <a
-                        className="cp-document-link"
+                        className="cp-info-document-link"
                         href={loanPageHref("Library", { document: id })}
                         aria-label={`Open shared document ${document.name}`}
                       >
                         <Icon name="file" size={18} />
-                        <span className="cp-document-copy">
-                          <span className="cp-document-name">
+                        <span className="cp-info-document-copy">
+                          <span className="cp-info-document-name">
                             {document.name}
                           </span>
-                          <small className="cp-document-purpose">
+                          <small className="cp-info-document-purpose">
                             {document.purpose}
                           </small>
                         </span>

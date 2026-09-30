@@ -31,7 +31,7 @@ function InformationRow({
             aria-label={`${action}: ${title}`}
           >
             <span>{title}</span>
-            <Icon name="arrow-up-right" size={13} />
+            <Icon name="arrow-up-right" size={15} />
           </a>
           <span className="cp-info-meta">{children}</span>
         </div>
@@ -111,8 +111,9 @@ export function CampaignDatabaseCard({
                   href={loanPageHref("Database", { collection: collection.id })}
                   aria-label={`Open database ${collection.name}`}
                 >
+                  <Icon name="folder" size={17} />
                   <span>{collection.name}</span>
-                  <Icon name="arrow-up-right" size={13} />
+                  <Icon name="arrow-up-right" size={14} />
                 </a>
                 <small className="cp-info-meta">
                   {collection.readyDocumentCount} of {collection.documentCount}{" "}
@@ -228,30 +229,33 @@ export function CampaignConfiguration({
           {schedule.scheduled ? "Saved launch preference" : schedule.time}
         </InformationRow>
         <LinkedDatabases key={campaign.id} campaign={campaign} />
-        <div className="cp-info-row">
+        <div className="cp-info-row cp-info-row-documents">
           <dt>
             Shared documents{" "}
             <span className="cp-info-count">{documents.length}</span>
           </dt>
           <dd>
             {documents.length ? (
-              <ul className="cp-info-resources">
+              <ul className="cp-document-list">
                 {documents.map(({ id, document }) => (
                   <li key={id}>
                     {document ? (
-                      <>
-                        <a
-                          className="cp-info-link"
-                          href={loanPageHref("Library", { document: id })}
-                          aria-label={`Open shared document ${document.name}`}
-                        >
-                          <span>{document.name}</span>
-                          <Icon name="arrow-up-right" size={13} />
-                        </a>
-                        <small className="cp-info-meta">
-                          {document.purpose}
-                        </small>
-                      </>
+                      <a
+                        className="cp-document-link"
+                        href={loanPageHref("Library", { document: id })}
+                        aria-label={`Open shared document ${document.name}`}
+                      >
+                        <Icon name="file" size={18} />
+                        <span className="cp-document-copy">
+                          <span className="cp-document-name">
+                            {document.name}
+                          </span>
+                          <small className="cp-document-purpose">
+                            {document.purpose}
+                          </small>
+                        </span>
+                        <Icon name="arrow-up-right" size={14} />
+                      </a>
                     ) : (
                       <span className="cp-info-description">
                         Document unavailable

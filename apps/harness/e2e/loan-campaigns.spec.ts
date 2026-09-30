@@ -196,9 +196,11 @@ test("creates a complete group campaign draft and restores it after reload", asy
     .click();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
   await expect(page.getByRole("table").getByRole("row")).toHaveCount(5);
-  await expect(page.getByLabel("Campaign configuration")).toContainText(
-    "1 assigned document",
-  );
+  await expect(
+    page
+      .getByLabel("Campaign configuration")
+      .getByRole("link", { name: /^Open shared document / }),
+  ).toHaveCount(1);
   await expect(
     page.getByRole("link", {
       name: "Open shared document Home loan advisor guide.pdf",

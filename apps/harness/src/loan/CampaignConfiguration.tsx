@@ -309,12 +309,6 @@ export function CampaignConfiguration({
           </span>
         </SetupCard>
       </div>
-      {campaign.objective && (
-        <p className="cp-setup-objective">
-          <span>Objective</span>
-          {campaign.objective}
-        </p>
-      )}
     </section>
   );
 }

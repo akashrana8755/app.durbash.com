@@ -1,12 +1,16 @@
 .cp-configuration {
   margin-bottom: 24px;
+  background: var(--ln-surface);
+  border: 1px solid var(--ln-border);
+  border-radius: 12px;
 }
 .cp-configuration-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 14px;
+  padding: 20px;
+  border-bottom: 1px solid var(--ln-border);
 }
 .cp-configuration-heading h2 {
   margin: 0;
@@ -29,7 +33,7 @@
 .cp-setup-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 0;
   align-items: stretch;
 }
 .cp-setup-card {
@@ -37,23 +41,24 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 18px;
-  background: var(--ln-surface);
-  border: 1px solid var(--ln-border);
-  border-radius: 12px;
+  padding: 20px;
   color: var(--ln-ink);
   text-decoration: none;
 }
+.cp-setup-card:nth-child(n + 4) {
+  border-top: 1px solid var(--ln-border);
+}
+.cp-setup-card:not(:nth-child(3n + 1)) {
+  border-left: 1px solid var(--ln-border);
+}
 .cp-setup-link {
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s,
-    background 0.15s;
+  transition: background 0.15s;
 }
 .cp-setup-link:hover {
-  border-color: #ffc2ae;
-  box-shadow: 0 3px 12px #ff4b1f0a;
   background: #fffaf8;
+}
+.cp-setup-card:last-child {
+  border-bottom-right-radius: 12px;
 }
 .cp-setup-card a {
   text-decoration: none;
@@ -188,20 +193,6 @@
   font-size: 11px;
   padding-left: 0;
 }
-.cp-setup-objective {
-  display: flex;
-  gap: 10px;
-  margin: 12px 0 0;
-  padding: 0 2px;
-  color: var(--ln-muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
-.cp-setup-objective > span {
-  color: #53554f;
-  font-weight: 600;
-  flex-shrink: 0;
-}
 .cp-schedule-dialog {
   width: min(560px, calc(100vw - 32px));
   border-radius: 16px;
@@ -268,6 +259,16 @@
   .cp-setup-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .cp-setup-card:nth-child(n) {
+    border-left: 0;
+    border-top: 0;
+  }
+  .cp-setup-card:nth-child(even) {
+    border-left: 1px solid var(--ln-border);
+  }
+  .cp-setup-card:nth-child(n + 3) {
+    border-top: 1px solid var(--ln-border);
+  }
 }
 @media (max-width: 600px) {
   .cp-setup-grid {
@@ -278,6 +279,18 @@
   }
   .cp-setup-card {
     padding: 16px;
+  }
+  .cp-configuration-heading {
+    padding: 16px;
+  }
+  .cp-setup-card:nth-child(n) {
+    border-left: 0;
+  }
+  .cp-setup-card:nth-child(n + 2) {
+    border-top: 1px solid var(--ln-border);
+  }
+  .cp-setup-card:last-child {
+    border-bottom-left-radius: 12px;
   }
   .cp-schedule-dialog {
     padding: 20px;

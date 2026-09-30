@@ -1,6 +1,30 @@
 # Campaign setup tile — 2026-09-29
 
-## Current refinement: clearer campaign information
+## Current refinement: joined tiles — 2026-09-30
+
+The user preferred the tile presentation. `323e67c` restores six resource
+tiles joined edge-to-edge in one Campaign information panel, with Durbash
+orange icons, subtle dividers, and aligned actions. There are three columns
+on desktop, two on tablet and one on mobile. The Objective line stays removed.
+Document links use compact names, with up to two visible lines and complete
+names and purposes in hover text, so the five-document example needs no nested
+scrollbar. All existing resource and schedule destinations are retained.
+
+Web image: `durbash-loan-web:20260930-campaign-joined-323e67c`.
+Release directory: `/opt/durbash-loan/releases/20260930-campaign-joined-323e67c`.
+The image uses the previous live web source plus the two-file UI patch.
+Production API/source base remains `67391b4`. The guarded web-only cutover
+preserved the API, worker, database, protected environment and source symlink.
+Future full releases must include the cumulative component changes through
+`323e67c`.
+
+Validation: harness build, four existing campaign configuration tests, scoped
+ESLint, formatting and diff checks passed. Browser checks covered the full
+app, long document names, desktop presentation, 1000px tablet and 390px mobile
+layouts. The full browser suite was not rerun for this presentation change.
+Production screenshot: `artifacts/ui/campaign-joined-tiles-production.png`.
+
+## Previous refinement: clearer campaign information
 
 The earlier compact rows are superseded by `4b85c3a` and `3912c0d`. The panel
 now uses larger values with labels above them, four campaign fields in two

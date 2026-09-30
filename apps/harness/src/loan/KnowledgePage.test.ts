@@ -2,6 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KnowledgePage } from "./KnowledgePage";
+import { WorkspaceActionsContext } from "./WorkspaceActions";
+import { STAFF_SESSION } from "./staff-http";
 
 afterEach(() => vi.unstubAllGlobals());
 describe("knowledge page deep-link entry", () => {
@@ -32,13 +34,27 @@ describe("knowledge page deep-link entry", () => {
     vi.stubGlobal("window", {
       location: { hash: "#database?collection=home-loans" },
     });
-    vi.stubGlobal("sessionStorage", {
-      getItem: vi.fn().mockReturnValue("test-token"),
-    });
+    const getItem = vi.fn().mockReturnValue("stale-browser-token");
+    vi.stubGlobal("sessionStorage", { getItem });
     const html = renderToStaticMarkup(
-      createElement(KnowledgePage, { onOpenLibrary: vi.fn(), mode: "server" }),
+      createElement(
+        WorkspaceActionsContext.Provider,
+        {
+          value: {
+            token: STAFF_SESSION,
+            ready: true,
+            capabilities: null,
+            refreshMetadata: vi.fn(),
+          },
+        },
+        createElement(KnowledgePage, {
+          onOpenLibrary: vi.fn(),
+          mode: "server",
+        }),
+      ),
     );
     expect(html).toContain("Loading your knowledge");
+    expect(getItem).not.toHaveBeenCalled();
     expect(html).not.toContain("Linked database unavailable");
     expect(html).not.toContain("Start with a collection");
   });

@@ -1,4 +1,5 @@
 import react from "@vitejs/plugin-react";
+import { whapAssets } from "./whap-assets";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
@@ -12,7 +13,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     envDir: workspaceRoot,
-    plugins: [react()],
+    plugins: [react(), whapAssets()],
     server: {
       port: harnessPort,
       proxy: {

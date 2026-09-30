@@ -719,11 +719,13 @@ export function loadLoanResponseModelConfig(
     !["development", "test"].includes(env["NODE_ENV"] ?? "") &&
     !(
       env["NODE_ENV"] === "production" &&
-      env["LOAN_WHATSAPP_CLOUD_ENABLED"] === "true"
+      (env["LOAN_WHATSAPP_CLOUD_ENABLED"] === "true" ||
+        (env["LOAN_SIMULATOR_ENABLED"] === "true" &&
+          env["LOAN_STAFF_ENABLED"] === "true"))
     )
   )
     throw new Error(
-      "Loan responses currently require the local Whap environment",
+      "Loan responses require the local Whap environment or an explicitly enabled staff messaging runtime",
     );
   if (
     env["LOAN_RESPONSE_PROVIDER"] === "local" &&

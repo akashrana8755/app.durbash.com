@@ -16,6 +16,10 @@ const assets = new Map([
   ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/chat-state.mjs", ["chat-state.mjs", "text/javascript; charset=utf-8"]],
+  [
+    "/hosted-client.mjs",
+    ["hosted-client.mjs", "text/javascript; charset=utf-8"],
+  ],
 ]);
 
 class HttpError extends Error {

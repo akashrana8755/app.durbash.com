@@ -76,6 +76,97 @@ function response(value: unknown = wire()): Response {
   });
 }
 
+describe("reviewable document classification", () => {
+  const pageText =
+    "SAMPLE income statement\nApplicant\nRahul Simulator\nMonthly income\nINR 120,000";
+  const rejected = {
+    sections: [
+      {
+        documentType: "other",
+        status: "NEEDS_REVIEW",
+        pageNumbers: [1],
+        classificationEvidence: [
+          { pageNumber: 1, excerpt: "SAMPLE income statement" },
+        ],
+        fields: [
+          {
+            name: "fullName",
+            rawValue: "Rahul Simulator",
+            currency: null,
+            period: null,
+            ambiguous: false,
+            evidence: [
+              { pageNumber: 1, excerpt: "Applicant\nRahul Simulator" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  it("retains grounded OCR text and raw fields when an unknown document type contains unsupported structured fields", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        response({
+          pages: [{ pageNumber: 1, text: pageText }],
+          fields: [
+            { label: "Monthly income", value: "INR 120,000", pageNumber: 1 },
+          ],
+          warnings: [],
+          documentData: rejected,
+        }),
+      );
+    const result = await new OpenAiLoanDocumentExtractor(config, {
+      fetch: request,
+    }).extract(input());
+    expect(result.pages[0]?.text).toBe(pageText);
+    expect(result.fields[0]).toMatchObject({
+      label: "Monthly income",
+      value: "INR 120,000",
+    });
+    expect(result.needsReview).toBe(true);
+    expect(result.warnings).toContain("STRUCTURED_DATA_REJECTED");
+    expect(result.documentData?.sections[0]).toMatchObject({
+      documentType: "other",
+      status: "NEEDS_REVIEW",
+      fields: [],
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it("preserves native text while discarding ungrounded salary classification", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(response(rejected));
+    const result = await createLoanDocumentExtractor(
+      { openai: config },
+      { fetch: request },
+    ).extract(input(pdf([pageText]), "application/pdf"));
+    expect(result.pages[0]?.text).toBe(pageText);
+    expect(result.needsReview).toBe(true);
+    expect(result.warnings).toContain("STRUCTURED_DATA_REJECTED");
+    expect(
+      result.documentData?.sections.every((s) => s.fields.length === 0),
+    ).toBe(true);
+  });
+  it("still rejects OCR literal fields that are not present in the transcription", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        response({
+          pages: [{ pageNumber: 1, text: pageText }],
+          fields: [
+            { label: "Monthly income", value: "INR 999,999", pageNumber: 1 },
+          ],
+          warnings: [],
+          documentData: rejected,
+        }),
+      );
+    await expect(
+      new OpenAiLoanDocumentExtractor(config, { fetch: request }).extract(
+        input(),
+      ),
+    ).rejects.toMatchObject({ code: "EXTRACTION_INVALID_RESPONSE" });
+  });
+});
+
 describe("loan document native extraction", () => {
   it("keeps native page provenance without cloud configuration", async () => {
     const request = vi.fn<typeof fetch>();

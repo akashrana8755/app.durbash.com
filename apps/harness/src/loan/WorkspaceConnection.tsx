@@ -237,7 +237,9 @@ export function ServerWorkspace({
         typeof result.campaignLaunch !== "boolean" ||
         typeof result.advisorSend !== "boolean" ||
         (result.followUps !== undefined &&
-          typeof result.followUps !== "boolean")
+          typeof result.followUps !== "boolean") ||
+        (result.hostedSimulator !== undefined &&
+          typeof result.hostedSimulator !== "boolean")
       )
         throw new Error("The server returned invalid connection settings.");
       if (isCurrent()) {
@@ -679,7 +681,9 @@ export function ServerWorkspace({
                     : state.dirty
                       ? "Your changes need attention"
                       : staffEnabled
-                        ? "Sign in to Durbash"
+                        ? invitationToken
+                          ? "You're invited to Durbash"
+                          : "Sign in to Durbash"
                         : staffEnabled === null
                           ? "Connecting to your workspace"
                           : "Connect your workspace"}
@@ -719,13 +723,29 @@ export function ServerWorkspace({
                     <>
                       <p>
                         {invitationToken
-                          ? "Accept your invitation by signing in with the invited email address."
+                          ? "Accept your invitation using the same email address your team invited."
                           : "Use your invited staff account to open your workspace."}
                       </p>
-                      <p>
-                        Open the account menu in the top-right corner and choose
-                        Sign in.
-                      </p>
+                      <button
+                        type="button"
+                        className="ln-button-primary ln-connection-signin"
+                        disabled={authBusy}
+                        onClick={() => void signIn()}
+                      >
+                        <Icon name="log-in" size={18} />
+                        {authBusy
+                          ? "Opening sign-in…"
+                          : invitationToken
+                            ? "Accept invitation"
+                            : "Sign in"}
+                      </button>
+                      {invitationToken && (
+                        <p className="ln-connection-signin-help">
+                          First time here? Create an account with the invited
+                          email address and verify it. Then reopen your original
+                          invitation link to finish signing in.
+                        </p>
+                      )}
                     </>
                   )}
                 {staffEnabled === false &&

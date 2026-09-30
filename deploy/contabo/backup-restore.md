@@ -1,8 +1,20 @@
-# Encrypted database, file and configuration recovery
+# Backup policy and recovery
 
-`backup.sh` now creates a complete version-2 recovery bundle. It never stops or restarts the application, changes the database, or sends anything off-server unless an operator has configured an offsite hook. The daily systemd timer invokes this same script.
+## Selected hosting-provider backups
 
-**Pending before production activation:** install the prerequisites, configure a recovery public key, provision private storage, run and restore a complete backup, and configure an independently verified offsite destination. No offsite account or alert destination is supplied or created by this repository. Local backups alone do not survive VPS loss.
+The owner reports that the hosting provider performs daily backups and has chosen to keep that arrangement without adding another backup service or destination. During the approved deployment, select `DURBASH_BACKUP_MODE=provider_managed`. Both preflight and monitoring will identify backups as externally managed and unverified; they do not query or verify the provider's backup service.
+
+This mode does not require local encrypted backup artifacts, an age recovery recipient or an offsite upload hook. Monitoring still checks the application filesystem's free space, service health, queues and alert delivery setup. The mode affects preflight and monitoring only: it does not change provider settings or enable/disable an existing backup timer. Do not install the application backup timer for a provider-only deployment. Directly invoking `backup.sh` still runs the application backup procedure below and requires its prerequisites.
+
+Before relying on recovery for real customer data, record the existing provider service's actual coverage of PostgreSQL data, private applicant/Library files (including pending simulator uploads) and protected configuration/wrapping keys, retention, latest successful backup, and restore procedure. Rehearse recovery into isolated targets and verify database integrity, matching document bytes, staff access and saved credential decryption without live sending. Provider account access and recovery evidence remain pending; the reported daily schedule alone does not prove recoverability. This acceptance uses the selected provider service and does not require a new backup destination.
+
+## Retained application-managed backup option
+
+Omitting `DURBASH_BACKUP_MODE` preserves `application` mode; setting it explicitly to `application` selects the same policy. Any other value fails validation. The rest of this document describes this optional application-managed procedure.
+
+`backup.sh` creates a complete version-2 recovery bundle. It never stops or restarts the application, changes the database, or sends anything off-server unless an operator has configured an offsite hook. The application backup systemd timer invokes this same script.
+
+**Prerequisites when selecting application-managed backups:** install the prerequisites, configure a recovery public key, provision private storage, run and restore a complete backup, and configure an independently verified offsite destination. Local application backups alone do not survive VPS loss. These prerequisites do not apply to the selected provider-managed mode.
 
 ## Installation and protected settings
 
@@ -13,6 +25,7 @@ On a **separate trusted recovery machine**, use `age-keygen` to create a recover
 The trusted, shell-compatible `/opt/durbash-loan/.env` must be a regular mode-0600 file without symlink components. It contains the actual database passwords, staff/OIDC configuration, and stable AI/WhatsApp wrapping keys; the helper encrypts an exact separate copy as `config.env.age`. The database contains the corresponding encrypted provider credentials. Preserve both encrypted artifacts and the independent recovery identity. Any future configuration moved into external secret files needs its own recovery coverage before using this procedure.
 
 ```sh
+DURBASH_BACKUP_MODE=application
 DURBASH_BACKUP_DIR=/var/backups/durbash-loan
 DURBASH_BACKUP_RETENTION_DAYS=14
 DURBASH_BACKUP_AGE_RECIPIENT=age1REPLACE_WITH_RECOVERY_PUBLIC_RECIPIENT
@@ -33,7 +46,7 @@ Run from the deployment directory:
 # An alternative protected .env path can be passed as the sole argument.
 ```
 
-The script takes a nonblocking filesystem lock, exports a read-only inventory of committed applicant/Library file references, completes and reads the entire custom-format PostgreSQL dump, validates the staged files against that inventory, encrypts the data and configuration, writes SHA-256 checksums, and atomically publishes a directory:
+The script takes a nonblocking filesystem lock, exports a read-only inventory of committed applicant/Library and staged simulator-upload file references, completes and reads the entire custom-format PostgreSQL dump, validates the staged files against that inventory, encrypts the data and configuration, writes SHA-256 checksums, and atomically publishes a directory:
 
 ```text
 <database>_v2_<UTCtimestamp>_<random-id>/

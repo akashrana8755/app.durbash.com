@@ -130,6 +130,25 @@ export class ChatStore {
     return this.select(chat.id);
   }
 
+  // Hosted lists are authoritative: removed leads and revoked sessions must not
+  // retain messages, drafts or pending operation tickets in the visible store.
+  reconcile(values) {
+    const allowed = new Map();
+    for (const value of values) {
+      const pair = normalizePair(value);
+      if (!pair) continue;
+      const chat = this.#chats.get(pair.id) ?? makeChat(pair);
+      chat.name = pair.name;
+      allowed.set(pair.id, chat);
+    }
+    this.#chats = allowed;
+    for (const id of this.#sendRequests.keys())
+      if (!allowed.has(id)) this.#sendRequests.delete(id);
+    for (const id of this.#historyRequests.keys())
+      if (!allowed.has(id)) this.#historyRequests.delete(id);
+    if (!allowed.has(this.activeId)) this.activeId = this.list()[0]?.id ?? null;
+  }
+
   setDraft(id, text) {
     const chat = this.#requireChat(id);
     const draft = restoredDraft(text);

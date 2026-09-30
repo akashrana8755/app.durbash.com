@@ -1,4 +1,18 @@
 import { ChatStore, MAX_CAPTION_LENGTH } from "./chat-state.mjs";
+import {
+  HostedWhapClient,
+  hostedAttachmentUrl,
+  mergeHistory,
+} from "./hosted-client.mjs";
+
+const hosted = document.documentElement.dataset.whapMode === "hosted";
+let accessRevoked = false;
+let hostedReady = !hosted;
+const historyCursors = new Map();
+const olderLoaded = new Set();
+const hostedClient = hosted
+  ? new HostedWhapClient({ onAccessRevoked: revokeHostedAccess })
+  : null;
 
 const storageKey = "whap-local-chats-v1";
 const legacyStorageKey = "whap-local-chat-participants";
@@ -37,8 +51,8 @@ function readStorage(key) {
   }
 }
 const store = new ChatStore({
-  saved: readStorage(storageKey),
-  legacy: readStorage(legacyStorageKey),
+  saved: hosted ? null : readStorage(storageKey),
+  legacy: hosted ? null : readStorage(legacyStorageKey),
   defaults,
 });
 
@@ -74,6 +88,7 @@ $("reset-customers").addEventListener("click", () => {
 });
 
 function persist() {
+  if (hosted) return;
   try {
     localStorage.setItem(storageKey, JSON.stringify(store.serialize()));
   } catch {
@@ -106,6 +121,7 @@ function fileSize(bytes) {
 }
 
 function safeAttachmentUrl(value) {
+  if (hosted) return hostedAttachmentUrl(value, location.origin);
   if (typeof value !== "string" || !value.startsWith("/api/attachments/"))
     return null;
   try {
@@ -141,7 +157,7 @@ function attachmentCard(attachment) {
   filename.textContent = name;
   const size = document.createElement("span");
   size.className = "attachment-size";
-  size.textContent = `${fileSize(attachment.size)} · Local file · ${url ? "Download" : "Download unavailable"}`;
+  size.textContent = `${fileSize(attachment.size)} · ${hosted ? "Private test file" : "Local file"} · ${url ? "Download" : "Download unavailable"}`;
   details.append(filename, size);
   card.append(icon, details);
   return card;
@@ -185,6 +201,13 @@ async function request(path, options = {}, timeoutMs = 10000) {
 }
 
 function renderCustomers() {
+  const currentIds = new Set(store.list().map((chat) => chat.id));
+  for (const [id, row] of customerRows) {
+    if (!currentIds.has(id)) {
+      row.button.parentElement.remove();
+      customerRows.delete(id);
+    }
+  }
   $("customer-count").textContent = String(store.list().length);
   $("reset-customers").disabled = store.list().some((chat) => chat.sending);
   for (const chat of store.list()) {
@@ -233,7 +256,7 @@ function renderCustomers() {
       : chat.from.slice(-2);
     row.name.textContent = chat.name || `+${chat.from}`;
     row.phone.textContent = chat.name ? `+${chat.from}` : chat.to;
-    row.button.title = `+${chat.from} → ${chat.to}`;
+    row.button.title = `+${chat.from} → ${hostedClient?.leads.get(chat.to)?.campaignName ?? chat.to}`;
     const latest = chat.messages.at(-1);
     row.preview.textContent = chat.attachment
       ? `Draft file: ${chat.attachment.name}`
@@ -268,7 +291,12 @@ function updateComposer() {
     chat.attachment && chat.draft.trim().length > MAX_CAPTION_LENGTH,
   );
   sendButton.disabled =
-    chat.sending || (!chat.draft.trim() && !chat.attachment) || captionTooLong;
+    chat.sending ||
+    (!chat.draft.trim() && !chat.attachment) ||
+    captionTooLong ||
+    (hosted && (!hostedReady || !hostedClient.leads.get(chat.to)?.active));
+  messageInput.disabled = hosted && !hostedClient.leads.get(chat.to)?.active;
+  attachButton.disabled = messageInput.disabled;
   sendButton.classList.toggle("sending", chat.sending);
   sendButton.setAttribute(
     "aria-label",
@@ -291,13 +319,19 @@ function updateComposer() {
   $("attachment-help").hidden =
     !chat.attachment && !chat.attachmentReselectRequired;
   $("attachment-help").textContent = chat.attachment
-    ? "Stored locally. Durbash receives a file link; contents aren’t processed. Unsent files must be selected again after a refresh."
+    ? hosted
+      ? "This PDF or image will be attached to the selected lead and queued for extraction. Unsent files are not saved after refresh."
+      : "Stored locally. Durbash receives a file link; contents aren’t processed. Unsent files must be selected again after a refresh."
     : chat.attachmentReselectRequired
       ? "Your unsent file wasn’t saved after refresh. Please attach it again; your text draft is saved."
       : "";
-  feedback.textContent = chat.feedback?.text || "";
+  feedback.textContent =
+    chat.feedback?.text ||
+    (hosted && !hostedClient.leads.get(chat.to)?.active
+      ? "Activate this campaign and lead in Durbash before sending a test message."
+      : "");
   feedback.classList.toggle("error", Boolean(chat.feedback?.error));
-  feedback.hidden = !chat.feedback?.text;
+  feedback.hidden = !feedback.textContent;
 }
 
 function renderMessages(chat, changed) {
@@ -361,13 +395,18 @@ function renderActive() {
   });
   if (!chat) {
     visibleChatId = null;
-    $("chat-title").textContent = "Add a customer to begin";
+    $("chat-title").textContent = hosted
+      ? "Enable a test campaign to begin"
+      : "Add a customer to begin";
     $("chat-phone").textContent = "";
     $("chat-account").textContent = "";
     messageList.replaceChildren();
     $("empty-state").hidden = false;
     scrollArea.setAttribute("aria-busy", "false");
     $("history-error").hidden = true;
+    $("load-older").hidden = true;
+    $("pending-attachment").hidden = true;
+    feedback.hidden = true;
     return;
   }
   const changed = visibleChatId !== chat.id;
@@ -375,7 +414,10 @@ function renderActive() {
   $("chat-title").textContent = chat.name || `+${chat.from}`;
   $("chat-phone").textContent = `+${chat.from}`;
   $("chat-phone").hidden = !chat.name;
-  $("chat-account").textContent = chat.to;
+  $("chat-account").textContent =
+    hostedClient?.leads.get(chat.to)?.campaignName ?? chat.to;
+  $("load-older").hidden = !hosted || !historyCursors.get(chat.id);
+  $("load-older").disabled = chat.historyLoading;
   messageInput.placeholder = `Message as ${chat.name || `+${chat.from}`}…`;
   messageInput.setAttribute(
     "aria-label",
@@ -401,7 +443,11 @@ function selectChat(id) {
   refreshHistory(id);
 }
 
-async function refreshHistory(id = store.activeId, { force = false } = {}) {
+async function refreshHistory(
+  id = store.activeId,
+  { force = false, older = false } = {},
+) {
+  if (accessRevoked || !hostedReady) return;
   if (!force && historyRequests.has(id)) return historyRequests.get(id);
   const chat = store.list().find((entry) => entry.id === id);
   if (!chat) return;
@@ -410,11 +456,24 @@ async function refreshHistory(id = store.activeId, { force = false } = {}) {
   const work = (async () => {
     try {
       const query = new URLSearchParams({ from: chat.from, to: chat.to });
-      const data = await request(`/api/messages?${query}`);
+      const data = hosted
+        ? await hostedClient.history(
+            chat.to,
+            older ? historyCursors.get(id) : undefined,
+          )
+        : await request(`/api/messages?${query}`);
+      if (accessRevoked) return;
+      if (hosted) data.messages = mergeHistory(chat.messages, data.messages);
       if (!Array.isArray(data.messages))
         throw new Error("The simulator returned an invalid message history.");
-      if (store.finishHistory(ticket, { messages: data.messages }))
+      if (store.finishHistory(ticket, { messages: data.messages })) {
         loadedChats.add(id);
+        if (hosted) {
+          if (older) olderLoaded.add(id);
+          if (older || !olderLoaded.has(id))
+            historyCursors.set(id, data.nextCursor);
+        }
+      }
     } catch (error) {
       store.finishHistory(ticket, { error: error.message });
     } finally {
@@ -431,11 +490,30 @@ async function refreshHistory(id = store.activeId, { force = false } = {}) {
 }
 
 async function refreshStatus() {
-  if (statusBusy) return;
+  if (statusBusy || accessRevoked) return;
   statusBusy = true;
   try {
-    const status = await request("/api/status");
-    if (!status.connected) throw new Error("Simulator is unavailable");
+    if (hosted) {
+      const state = await hostedClient.state();
+      if (accessRevoked) return;
+      syncHostedState(state);
+      for (const result of await hostedClient.checkCommands()) {
+        const chat = store.list().find((entry) => entry.to === result.leadId);
+        if (chat && ["FAILED", "IGNORED"].includes(result.state)) {
+          chat.feedback = { error: true, text: commandFeedback(result) };
+        } else if (chat && result.state === "DONE") {
+          chat.feedback = {
+            error: false,
+            text: "Test message processed. Review the conversation and lead in Durbash.",
+          };
+        }
+      }
+      renderCustomers();
+      renderActive();
+    } else {
+      const status = await request("/api/status");
+      if (!status.connected) throw new Error("Simulator is unavailable");
+    }
     $("status-dot").className = "status-dot";
     $("status-text").textContent = "Simulator connected";
     $("status-text").removeAttribute("title");
@@ -580,6 +658,18 @@ messageForm.addEventListener("submit", async (event) => {
   renderCustomers();
   updateComposer();
   try {
+    if (hosted) {
+      const result = await hostedClient.send(ticket);
+      if (accessRevoked) return;
+      store.finishSend(ticket, { success: true });
+      chat.feedback = {
+        text: commandFeedback(result),
+        error: ["FAILED", "IGNORED"].includes(result.state),
+      };
+      forceBottom.add(chat.id);
+      refreshHistory(chat.id, { force: true });
+      return;
+    }
     let attachmentId = ticket.attachment?.id;
     if (ticket.attachment && !attachmentId) {
       const query = new URLSearchParams({ from: ticket.from, to: ticket.to });
@@ -655,6 +745,110 @@ document.addEventListener("visibilitychange", () => {
     refreshStatus();
   }
 });
+
+function commandFeedback(result) {
+  if (result.state === "FAILED")
+    return `Test message was received, but processing failed. Check Daily work in Durbash. Reference: ${result.commandId}`;
+  if (result.state === "IGNORED")
+    return "No automated reply was sent for this test message. Check the lead’s active campaign and handover status in Durbash.";
+  return result.state === "DONE"
+    ? "Test message processed."
+    : "Message saved. The agent is processing your test message…";
+}
+
+function revokeHostedAccess(status) {
+  accessRevoked = true;
+  hostedReady = false;
+  store.reconcile([]);
+  customerList.replaceChildren();
+  customerRows.clear();
+  messageList.replaceChildren();
+  messageInput.value = "";
+  $("hosted-campaign").replaceChildren();
+  $("fictional-confirmation").checked = false;
+  historyCursors.clear();
+  olderLoaded.clear();
+  document.querySelector(".workspace").hidden = true;
+  $("access-notice").hidden = false;
+  $("access-message").textContent =
+    status === 403
+      ? "Only the workspace Owner can use this simulator. Open Durbash to switch accounts."
+      : "Your session has expired. Sign in to Durbash, then reopen Test with Whap.";
+}
+
+function syncHostedState(state) {
+  const previousActive = store.activeId;
+  store.reconcile(
+    state.leads.map((lead) => ({
+      from: lead.phone,
+      to: lead.id,
+      name: lead.name,
+    })),
+  );
+  const select = $("hosted-campaign");
+  const selected = select.value;
+  const fingerprint = JSON.stringify(state.campaigns);
+  if (select.dataset.fingerprint !== fingerprint) {
+    select.replaceChildren();
+    for (const campaign of state.campaigns) {
+      const option = document.createElement("option");
+      option.value = campaign.id;
+      option.textContent = `${campaign.name}${campaign.enabled ? " · enabled; register current leads" : ""}`;
+      select.append(option);
+    }
+    if ([...select.options].some((option) => option.value === selected))
+      select.value = selected;
+    select.dataset.fingerprint = fingerprint;
+  }
+  $("hosted-campaign-form").querySelector('button[type="submit"]').disabled =
+    state.campaigns.length === 0;
+  hostedReady = true;
+  renderCustomers();
+  renderActive();
+  if (store.activeId !== previousActive) refreshHistory();
+}
+
+$("load-older").addEventListener("click", () =>
+  refreshHistory(store.activeId, { older: true }),
+);
+$("refresh-customers").addEventListener("click", () => refreshStatus());
+$("hosted-campaign-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!hosted || !$("fictional-confirmation").checked || accessRevoked) return;
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  const notice = $("hosted-campaign-feedback");
+  button.disabled = true;
+  try {
+    await hostedClient.enable($("hosted-campaign").value);
+    $("fictional-confirmation").checked = false;
+    notice.textContent =
+      "Current campaign leads are registered for simulation. Activate the campaign in Durbash to start chatting.";
+    notice.hidden = false;
+    await refreshStatus();
+  } catch (error) {
+    notice.textContent = error.message;
+    notice.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+if (hosted) {
+  document.title = "Whap · Durbash test chat";
+  document.querySelector(".environment-badge").textContent =
+    "Durbash simulator";
+  document.querySelector(".brand").href = "/";
+  $("setup-title").textContent = "Test leads";
+  $("new-customer-button").hidden = true;
+  $("reset-customers").hidden = true;
+  $("hosted-controls").hidden = false;
+  attachmentInput.accept =
+    ".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg";
+  document.querySelector(".sidebar-bottom p").textContent =
+    "Fictional test conversations only. No messages are sent to WhatsApp.";
+  document.querySelector(".chat-footer span").textContent =
+    "Messages are saved in Durbash. AI replies and document extraction use your configured provider.";
+}
 
 persist();
 renderCustomers();

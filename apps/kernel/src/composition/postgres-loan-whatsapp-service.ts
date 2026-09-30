@@ -176,7 +176,10 @@ export class PostgresLoanWhatsappService {
       if (existing.rows[0]) {
         if (existing.rows[0].payload_hash !== message.payloadHash)
           throw conflict("LOAN_WHATSAPP_MESSAGE_CONFLICT");
-        if (message.accountId.startsWith("meta:"))
+        if (
+          message.accountId.startsWith("meta:") ||
+          message.accountId.startsWith("simulator:")
+        )
           await this.admissionPolicy?.(
             scope,
             message,

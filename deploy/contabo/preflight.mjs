@@ -19,6 +19,7 @@ const booleanKeys = [
   "LOAN_STAFF_ENABLED",
   "ALLOW_LIVE_LLM",
   "LOAN_RESPONSE_ENABLED",
+  "LOAN_SIMULATOR_ENABLED",
   "LOAN_DOCUMENT_EXTRACTION_ENABLED",
   "LOAN_WHATSAPP_CLOUD_ENABLED",
   "LOAN_WHATSAPP_CLOUD_ALLOW_LIVE",
@@ -71,6 +72,22 @@ export const validWrappingKey = (value) =>
 
 export function checkConfiguration(env, requireLive = false) {
   const issues = [];
+  const backupMode = env.DURBASH_BACKUP_MODE ?? "application";
+  if (!["application", "provider_managed"].includes(backupMode))
+    issues.push(
+      issue(
+        "backup_mode",
+        "DURBASH_BACKUP_MODE must be application or provider_managed.",
+      ),
+    );
+  if (backupMode === "provider_managed")
+    issues.push(
+      issue(
+        "backup_provider_managed",
+        "Backups are externally managed by the hosting provider; schedule, coverage, retention and recovery remain unverified by preflight.",
+        "warning",
+      ),
+    );
   const missing = (key) => {
     if (!env[key]?.trim()) issues.push(issue(key, `${key} is required.`));
   };
@@ -187,12 +204,37 @@ export function checkConfiguration(env, requireLive = false) {
     env.LOAN_RESPONSE_ENABLED === "true" &&
     (env.ALLOW_LIVE_LLM !== "true" ||
       (env.LOAN_RESPONSE_PROVIDER ?? "openai") !== "openai" ||
-      env.LOAN_WHATSAPP_CLOUD_ENABLED !== "true")
+      (env.LOAN_WHATSAPP_CLOUD_ENABLED !== "true" &&
+        env.LOAN_SIMULATOR_ENABLED !== "true"))
   )
     issues.push(
       issue(
         "response_configuration",
-        "Enabled responses require live OpenAI permission and the production Cloud transport.",
+        "Enabled responses require live OpenAI permission and either the Cloud runtime or authenticated hosted simulator.",
+      ),
+    );
+  if (
+    env.LOAN_SIMULATOR_ENABLED === "true" &&
+    (env.LOAN_STAFF_ENABLED !== "true" ||
+      !env.LOAN_AUTOMATION_PRINCIPAL_ID ||
+      env.LOAN_RESPONSE_ENABLED !== "true" ||
+      env.ALLOW_LIVE_LLM !== "true" ||
+      (env.LOAN_RESPONSE_PROVIDER ?? "openai") !== "openai" ||
+      !validWrappingKey(env.LOAN_AI_PROVIDER_ENCRYPTION_KEY) ||
+      (env.LOAN_DOCUMENT_STORAGE_DIR ?? "/data/loan-private") !==
+        "/data/loan-private")
+  )
+    issues.push(
+      issue(
+        "simulator_configuration",
+        "Hosted Whap requires staff sign-in, a dedicated automation identity, enabled managed OpenAI responses, live LLM permission and the private-file mount.",
+      ),
+    );
+  if (env.LOAN_WHATSAPP_ENABLED === "true")
+    issues.push(
+      issue(
+        "legacy_whap_configuration",
+        "The loopback Whap adapter is development-only; use LOAN_SIMULATOR_ENABLED for authenticated hosted testing.",
       ),
     );
   if (env.LOAN_WHATSAPP_CLOUD_ENABLED === "true") {
@@ -291,8 +333,9 @@ export function checkConfiguration(env, requireLive = false) {
     );
   if (!requireLive) {
     for (const key of [
-      "DURBASH_BACKUP_AGE_RECIPIENT",
-      "DURBASH_BACKUP_OFFSITE_HOOK",
+      ...(backupMode === "provider_managed"
+        ? []
+        : ["DURBASH_BACKUP_AGE_RECIPIENT", "DURBASH_BACKUP_OFFSITE_HOOK"]),
       "DURBASH_MONITOR_ALERT_HOOK",
     ])
       if (!env[key])
@@ -305,7 +348,10 @@ export function checkConfiguration(env, requireLive = false) {
         );
   }
   if (requireLive) {
-    if (!/^age1[0-9a-z]{20,200}$/u.test(env.DURBASH_BACKUP_AGE_RECIPIENT ?? ""))
+    if (
+      backupMode !== "provider_managed" &&
+      !/^age1[0-9a-z]{20,200}$/u.test(env.DURBASH_BACKUP_AGE_RECIPIENT ?? "")
+    )
       issues.push(
         issue(
           "launch_backup_recipient",
@@ -335,7 +381,9 @@ export function checkConfiguration(env, requireLive = false) {
         ),
       );
     for (const key of [
-      "DURBASH_BACKUP_OFFSITE_HOOK",
+      ...(backupMode === "provider_managed"
+        ? []
+        : ["DURBASH_BACKUP_OFFSITE_HOOK"]),
       "DURBASH_MONITOR_ALERT_HOOK",
     ]) {
       try {
@@ -490,6 +538,7 @@ export function runPreflight(options, dependencies = {}) {
     ...checkRelease(options),
   );
   if (
+    env.DURBASH_BACKUP_MODE !== "provider_managed" &&
     env.DURBASH_BACKUP_PRIVATE_FILES_DIR &&
     resolve(env.DURBASH_BACKUP_PRIVATE_FILES_DIR) !==
       resolve(options.stackDir, "private-files")

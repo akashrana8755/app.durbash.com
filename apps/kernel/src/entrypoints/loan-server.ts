@@ -1,50 +1,14 @@
 import { createLoanApplication } from "../loan-server/application.js";
 import { loadLoanServerConfig } from "../loan-server/config.js";
-import { loadLoanStaffConfig } from "../loan-staff/config.js";
-import { loadLoanAiProviderConfig } from "../loan-ai-provider/config.js";
-import { loadLoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
-import { loadLoanResponseModelConfig } from "../loan-response/model.js";
-import { loadLoanDocumentExtractionConfig } from "../loan-documents/extraction-config.js";
-import { isAbsolute } from "node:path";
+import { loadLoanRuntimeOptions } from "../loan-server/runtime-options.js";
 
 try {
   const config = loadLoanServerConfig();
-  const staff = loadLoanStaffConfig();
-  const cloudRuntime = process.env["LOAN_WHATSAPP_CLOUD_ENABLED"] === "true";
-  const response = cloudRuntime ? loadLoanResponseModelConfig() : undefined;
-  const extraction = cloudRuntime
-    ? loadLoanDocumentExtractionConfig()
-    : undefined;
-  const directory = cloudRuntime
-    ? process.env["LOAN_DOCUMENT_STORAGE_DIR"]
-    : undefined;
-  if (
-    directory &&
-    (!isAbsolute(directory) ||
-      /(?:^|\/)(?:public|static)(?:\/|$)/u.test(directory))
-  )
-    throw new Error(
-      "Cloud files require an absolute private storage directory",
-    );
-  if (
-    cloudRuntime &&
-    (!staff || !config.automationPrincipalId || !response || !directory)
-  )
-    throw new Error(
-      "Cloud messaging requires staff, automation identity, response model and private files",
-    );
-  const application = await createLoanApplication(config, undefined, {
-    ...(staff
-      ? {
-          staff,
-          aiProvider: loadLoanAiProviderConfig(),
-          whatsappCloud: loadLoanWhatsappCloudConfig(),
-        }
-      : {}),
-    ...(response ? { response } : {}),
-    ...(extraction ? { extraction } : {}),
-    ...(directory ? { documents: { storageDirectory: directory } } : {}),
-  });
+  const application = await createLoanApplication(
+    config,
+    undefined,
+    loadLoanRuntimeOptions(config),
+  );
   let stopping = false;
   const shutdown = (): void => {
     if (stopping) return;

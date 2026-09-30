@@ -85,6 +85,8 @@ async function mockKnowledge(
     failed?: boolean;
     unauthorized?: boolean;
     failUploadOnce?: boolean;
+    staffRole?: "OWNER" | "MANAGER";
+    emptyCollection?: boolean;
   } = {},
 ) {
   let document: CuratedKnowledgeDocument | undefined = options.empty
@@ -109,6 +111,33 @@ async function mockKnowledge(
     key?: string;
   }[] = [];
   let assigned = false;
+  let collection = options.emptyCollection
+    ? undefined
+    : {
+        id: collectionId,
+        name: "Home loan knowledge",
+        description: "Eligibility and application documents",
+        documentCount: document ? 1 : 0,
+        createdAt,
+      };
+  const member = {
+    principalId: "knowledge-staff",
+    displayName: "Knowledge staff",
+    email: "knowledge@example.com",
+    role: options.staffRole ?? "OWNER",
+    status: "ACTIVE",
+  };
+  if (options.staffRole) {
+    await page.context().addCookies([
+      {
+        name: "staff-fixture-session",
+        value: "authenticated-cookie",
+        url: "http://127.0.0.1:4174",
+        httpOnly: true,
+        sameSite: "Lax",
+      },
+    ]);
+  }
   await page.addInitScript(() => {
     sessionStorage.setItem("durbash.loan-access-token", "test-token");
   });
@@ -121,10 +150,22 @@ async function mockKnowledge(
         contentType: "application/json",
         body: JSON.stringify(value),
       });
-    if (path === "/api/v1/loan-auth/config") return reply({ enabled: false });
+    if (path === "/api/v1/loan-auth/config")
+      return reply({ enabled: Boolean(options.staffRole) });
     expect(route.request().headers()["authorization"]).toBe(
-      "Bearer test-token",
+      options.staffRole ? undefined : "Bearer test-token",
     );
+    if (options.staffRole) {
+      expect(route.request().headers()["cookie"]).toContain(
+        "staff-fixture-session=authenticated-cookie",
+      );
+      if (path === "/api/v1/loan-auth/session")
+        return reply({ user: member, expiresAt: "2027-01-01T00:00:00Z" });
+      if (path === "/api/v1/loan-staff/assignments")
+        return reply({ assignments: [] });
+      if (path === "/api/v1/loan-team/members")
+        return reply({ members: [member] });
+    }
     expect(route.request().method()).toBe("GET");
     if (path === "/api/v1/loan-workspace")
       return reply({ revision: 1, data, messageSummaries: [] });
@@ -164,8 +205,17 @@ async function mockKnowledge(
       "/api/v1/knowledge",
       "",
     );
-    expect(request.headers()["authorization"]).toBe("Bearer test-token");
+    expect(request.headers()["authorization"]).toBe(
+      options.staffRole ? undefined : "Bearer test-token",
+    );
     const method = request.method();
+    if (options.staffRole) {
+      expect(request.headers()["cookie"]).toContain(
+        "staff-fixture-session=authenticated-cookie",
+      );
+      if (method !== "GET")
+        expect(request.headers()["x-durbash-csrf"]).toBe("1");
+    }
     const body = request.postData()
       ? (request.postDataJSON() as Record<string, unknown>)
       : {};
@@ -184,16 +234,20 @@ async function mockKnowledge(
       );
     if (path === "/collections" && method === "GET")
       return reply({
-        collections: [
-          {
-            id: collectionId,
-            name: "Home loan knowledge",
-            description: "Eligibility and application documents",
-            documentCount: document ? 1 : 0,
-            createdAt,
-          },
-        ],
+        collections: collection
+          ? [{ ...collection, documentCount: document ? 1 : 0 }]
+          : [],
       });
+    if (path === "/collections" && method === "POST") {
+      collection = {
+        id: collectionId,
+        name: String(body.name),
+        description: String(body.description),
+        documentCount: 0,
+        createdAt,
+      };
+      return reply({ collection }, 201);
+    }
     if (path === `/collections/${collectionId}/documents` && method === "GET")
       return reply({
         documents: document
@@ -604,4 +658,90 @@ test("a failed manual FAQ upload retries with the same command key", async ({
       },
     ],
   });
+});
+
+for (const role of ["OWNER", "MANAGER"] as const) {
+  test(`staff ${role} loads, creates and uploads knowledge using the shared cookie session`, async ({
+    page,
+  }) => {
+    const requests = await mockKnowledge(page, {
+      staffRole: role,
+      empty: true,
+      emptyCollection: true,
+    });
+    await page.goto("/#database");
+    await expect(
+      page.getByText("Workspace knowledge", { exact: true }),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          sessionStorage.getItem("durbash.loan-access-token"),
+        ),
+      )
+      .toBeNull();
+    await page
+      .getByRole("button", { name: "Create collection", exact: true })
+      .click();
+    await page
+      .getByLabel("Collection name", { exact: true })
+      .fill("Staff home loan knowledge");
+    await page
+      .getByRole("button", { name: "Save collection", exact: true })
+      .click();
+    await expect(
+      page.getByRole("combobox", { name: "Knowledge collection", exact: true }),
+    ).toContainText("Staff home loan knowledge");
+    expect(
+      requests.find((request) => request.path === "/collections")?.body.name,
+    ).toBe("Staff home loan knowledge");
+    await page.getByRole("button", { name: "Add source", exact: true }).click();
+    await page.getByLabel("Source document", { exact: true }).setInputFiles({
+      name: "Staff home loan guide.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from(evidence[0]!.quote),
+    });
+    await page
+      .getByRole("button", { name: "Generate Q&A drafts", exact: true })
+      .click();
+    await expect(
+      page.getByRole("button", { name: "Approve answer", exact: true }),
+    ).toBeVisible();
+    const upload = requests.find(
+      (request) => request.path === `/collections/${collectionId}/documents`,
+    );
+    expect(upload?.body.content).toEqual({
+      sourceType: "TEXT",
+      text: evidence[0]!.quote,
+    });
+    expect(upload?.key).toBeTruthy();
+    await page.reload();
+    await expect(
+      page.getByRole("button", { name: /Home loan guide/ }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Workspace access token")).toHaveCount(0);
+  });
+}
+
+test("expired staff knowledge requests clear the loaded private database", async ({
+  page,
+}) => {
+  const options: { staffRole: "OWNER"; unauthorized?: boolean } = {
+    staffRole: "OWNER",
+  };
+  await mockKnowledge(page, options);
+  await page.goto("/#database");
+  await expect(
+    page.getByRole("button", { name: /Home loan guide/ }),
+  ).toBeVisible();
+  options.unauthorized = true;
+  await page
+    .getByRole("button", { name: "Refresh knowledge", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Sign in to Durbash", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Home loan guide/ }),
+  ).toHaveCount(0);
 });

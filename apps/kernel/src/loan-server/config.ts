@@ -1,4 +1,5 @@
 import { principalId, workspaceId } from "@durbash/shared";
+import { isAbsolute, normalize } from "node:path";
 
 export interface LoanServerConfig {
   readonly host: "127.0.0.1" | "::1" | "0.0.0.0";
@@ -10,6 +11,7 @@ export interface LoanServerConfig {
   readonly tokenExpiresAt?: number;
   readonly staffEnabled?: boolean;
   readonly automationPrincipalId?: ReturnType<typeof principalId>;
+  readonly documentStorageDirectory?: string;
 }
 
 const maximumTokenLifetimeMs = 90 * 24 * 60 * 60 * 1000;
@@ -90,6 +92,15 @@ export function loadLoanServerConfig(
     throw new Error(
       "The automation identity must be separate from the staff owner",
     );
+  const documentStorageDirectory = env["LOAN_DOCUMENT_STORAGE_DIR"];
+  if (
+    documentStorageDirectory !== undefined &&
+    (!isAbsolute(documentStorageDirectory) ||
+      /(?:^|\/)(?:public|static)(?:\/|$)/u.test(
+        normalize(documentStorageDirectory),
+      ))
+  )
+    throw new Error("Loan files require an absolute private storage directory");
   return Object.freeze({
     host: host as LoanServerConfig["host"],
     port,
@@ -100,6 +111,9 @@ export function loadLoanServerConfig(
     ...(tokenSha256 === undefined ? {} : { tokenSha256 }),
     ...(tokenExpiresAt === undefined ? {} : { tokenExpiresAt }),
     ...(automationPrincipalId === undefined ? {} : { automationPrincipalId }),
+    ...(documentStorageDirectory === undefined
+      ? {}
+      : { documentStorageDirectory }),
   });
 }
 

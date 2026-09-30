@@ -1,0 +1,8 @@
+{
+  "host": "mail.durbash.com",
+  "port": 587,
+  "username": "alert@durbash.com",
+  "password": "",
+  "sender": "alert@durbash.com",
+  "recipients": []
+}

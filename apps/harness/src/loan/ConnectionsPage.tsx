@@ -121,8 +121,9 @@ export function ConnectionsPage() {
               <h3>Whap simulator</h3>
             </div>
             <p>
-              Local testing only. Messages stay in the simulator and are not
-              sent to real WhatsApp contacts.
+              {capabilities.hostedSimulator
+                ? "Hosted testing for explicitly enabled fictional campaigns. Open Test with Whap from your account menu. Messages are saved in Durbash and are not sent to real WhatsApp contacts."
+                : "Local testing only. Messages stay in the simulator and are not sent to real WhatsApp contacts."}
             </p>
           </div>
         )}

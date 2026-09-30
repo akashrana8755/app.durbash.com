@@ -220,7 +220,7 @@ export function AccountMenu({
                   href={whapTestUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  title="Open the local Whap simulator in a new tab"
+                  title="Open the Whap simulator in a new tab"
                   onClick={close}
                 >
                   <Icon name="messages" />

@@ -1,3 +1,5 @@
+import { PostgresLoanSimulatorService } from "../composition/postgres-loan-simulator-service.js";
+import { withHostedSimulatorTransport } from "./simulator-transport.js";
 import { ResolveActor } from "@durbash/iam";
 import { PostgresMembershipRepository } from "@durbash/iam/postgres";
 import {
@@ -95,11 +97,23 @@ export async function createLoanApplication(
     staff?: LoanStaffConfig;
     aiProvider?: LoanAiProviderConfig;
     whatsappCloud?: LoanWhatsappCloudConfig;
+    simulator?: boolean;
   } = {},
 ) {
   if (Boolean(config.staffEnabled) !== Boolean(options.staff))
     throw new Error(
       "Staff authentication configuration must be explicitly complete",
+    );
+  if (
+    options.simulator &&
+    (!options.staff ||
+      !config.automationPrincipalId ||
+      !options.response ||
+      !options.documents ||
+      whatsapp)
+  )
+    throw new Error(
+      "Hosted simulation requires staff, independent automation, response model and private files without the local Whap proxy",
     );
   if (options.aiProvider && !options.staff)
     throw new Error("AI provider settings require staff authentication");
@@ -119,7 +133,8 @@ export async function createLoanApplication(
       options.extraction !== undefined ||
       options.modelOverride !== undefined) &&
     whatsapp === undefined &&
-    !options.whatsappCloud
+    !options.whatsappCloud &&
+    !options.simulator
   )
     throw new Error(
       "Loan responses and chat files require a configured messaging runtime",
@@ -281,7 +296,14 @@ export async function createLoanApplication(
             whatsapp.accounts.map((a) => a.accountId),
           )
         : undefined;
-    const messagingSender = cloudService
+    const documentFileStore =
+      options.documents === undefined
+        ? undefined
+        : new LocalLoanPrivateFileStore(options.documents.storageDirectory);
+    const simulatorService = options.simulator
+      ? new PostgresLoanSimulatorService(unitOfWork, documentFileStore!)
+      : undefined;
+    const baseMessagingSender = cloudService
       ? createManagedWhatsappTransport({
           unitOfWork,
           actor: automationActor,
@@ -300,6 +322,12 @@ export async function createLoanApplication(
       : whatsapp
         ? createWhapAdapter(whatsapp)
         : undefined;
+    const messagingSender = simulatorService
+      ? withHostedSimulatorTransport(
+          simulatorService.transport(automationActor),
+          baseMessagingSender as typeof baseMessagingSender & LoanMediaProvider,
+        )
+      : baseMessagingSender;
     const resolveAiCredentials = async () =>
       aiProviderService!.resolveForRuntime(
         await resolveLoanAutomationActor(
@@ -310,7 +338,10 @@ export async function createLoanApplication(
           "API_KEY",
         ),
       );
-    if (config.automationPrincipalId && whatsapp)
+    if (
+      config.automationPrincipalId &&
+      (whatsapp || options.extraction || options.simulator)
+    )
       await resolveLoanAutomationActor(
         config,
         resolveActor,
@@ -331,16 +362,21 @@ export async function createLoanApplication(
         enableTools: options.response !== undefined,
       },
     );
-    const routing = cloudService
-      ? {
-          accountForCampaign: (scope: TenantScope, campaignId: string) =>
-            campaignMessagingAccount(
-              scope,
-              campaignId,
-              whatsapp?.accounts[0]?.accountId,
-            ),
-        }
-      : undefined;
+    const routing =
+      cloudService || simulatorService
+        ? {
+            accountForCampaign: async (
+              scope: TenantScope,
+              campaignId: string,
+            ) =>
+              (await simulatorService?.accountForCampaign(scope, campaignId)) ??
+              (await campaignMessagingAccount(
+                scope,
+                campaignId,
+                whatsapp?.accounts[0]?.accountId,
+              )),
+          }
+        : undefined;
     const whatsappService = new PostgresLoanWhatsappService(
       unitOfWork,
       routing
@@ -352,6 +388,15 @@ export async function createLoanApplication(
               )
             )
               return;
+            if (message.accountId.startsWith("simulator:")) {
+              if (!simulatorService || !campaignId)
+                throw cloudRoutingFailure("WHATSAPP_CONNECTION_MISMATCH");
+              await simulatorService.assertAdmission(
+                scope,
+                message,
+                campaignId,
+              );
+            }
             if (message.accountId.startsWith("meta:")) {
               const current = await cloudConnection();
               assertCloudAdmissionEnabled(current, message.occurredAt);
@@ -365,10 +410,6 @@ export async function createLoanApplication(
           }
         : undefined,
     );
-    const documentFileStore =
-      options.documents === undefined
-        ? undefined
-        : new LocalLoanPrivateFileStore(options.documents.storageDirectory);
     const libraryService =
       documentFileStore === undefined
         ? undefined
@@ -395,7 +436,9 @@ export async function createLoanApplication(
         : new PostgresLoanDocumentService(
             unitOfWork,
             documentFileStore!,
-            cloudService ? (messagingSender as LoanMediaProvider) : whapMedia!,
+            cloudService || simulatorService
+              ? (messagingSender as LoanMediaProvider)
+              : whapMedia!,
           );
     const documentExtractionService =
       options.extraction === undefined || documentFileStore === undefined
@@ -465,7 +508,8 @@ export async function createLoanApplication(
                     account.accountId === accountId &&
                     account.workspaceId === config.workspaceId,
                 ) &&
-                cloud?.accountId !== accountId
+                cloud?.accountId !== accountId &&
+                !(simulatorService && accountId.startsWith("simulator:"))
               ) {
                 throw applicationFailure({
                   code: "WHAP_ACCOUNT_UNKNOWN",
@@ -533,7 +577,11 @@ export async function createLoanApplication(
             },
           }
         : {}),
-      outboundChannel: whatsapp ? "whap" : "whatsapp-cloud",
+      outboundChannel:
+        whatsapp || (simulatorService && !options.whatsappCloud?.allowLive)
+          ? "whap"
+          : "whatsapp-cloud",
+      ...(simulatorService ? { simulatorService } : {}),
       contextService,
       whatsappService,
       ...(documentService === undefined ? {} : { documentService }),
@@ -686,6 +734,30 @@ export async function createLoanApplication(
           }, 2000)
         : undefined;
     cloudTimer?.unref();
+    let simulatorRun: Promise<void> | undefined;
+    const simulatorTimer =
+      simulatorService && whatsappHandler
+        ? setInterval(() => {
+            if (simulatorRun || !lifecycle.readiness().acceptingRequests)
+              return;
+            simulatorRun = (async () => {
+              await simulatorService.tick(
+                await automationActor(),
+                whatsappHandler,
+              );
+            })()
+              .catch(() => {
+                http.log.warn(
+                  { code: "LOAN_SIMULATOR_WORKER_FAILED" },
+                  "Simulator processing will retry",
+                );
+              })
+              .finally(() => {
+                simulatorRun = undefined;
+              });
+          }, 2000)
+        : undefined;
+    simulatorTimer?.unref();
     let closing: Promise<void> | undefined;
     return {
       http,
@@ -696,12 +768,14 @@ export async function createLoanApplication(
           if (followUpTimer !== undefined) clearInterval(followUpTimer);
           if (extractionTimer !== undefined) clearInterval(extractionTimer);
           if (cloudTimer !== undefined) clearInterval(cloudTimer);
+          if (simulatorTimer !== undefined) clearInterval(simulatorTimer);
           try {
             await http.close();
             await launchRun;
             await followUpRun;
             await extractionRun;
             await cloudRun;
+            await simulatorRun;
           } finally {
             await database.destroy();
           }

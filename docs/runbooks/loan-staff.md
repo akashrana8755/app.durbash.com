@@ -2,7 +2,7 @@
 
 The loan application supports invite-only staff sign-in through a configured OpenID Connect provider. The provider handles passwords, email verification, recovery and MFA. Durbash owns workspace membership, lead assignments, sessions and authorization. Staff mode is opt-in and has no fallback to the legacy workspace access key.
 
-No production identity provider has been configured. The local home-loan workspace is connected to an Auth0 development application, and its first Owner sign-in has been verified. No OpenAI credential has been replaced or revoked by this implementation. Automated provider tests run separately from the existing home-loan test workspace.
+The local home-loan workspace is connected to Auth0, and its first Owner sign-in has been verified. A read-only dashboard check on 2026-09-28 confirmed the existing **Durbash Staff — Local** Regular Web Application. Its callback URL is `http://127.0.0.1:5173/api/v1/loan-auth/callback`; its logout URL and web origin are `http://127.0.0.1:5173`. Production URL registration and production sign-in acceptance remain pending. No Auth0 setting was changed during this check. No OpenAI credential has been replaced or revoked by this implementation. Automated provider tests run separately from the existing home-loan test workspace.
 
 ## Roles and screens
 
@@ -13,6 +13,8 @@ No production identity provider has been configured. The local home-loan workspa
 | Advisor | Assigned leads, allowed CRM fields and tasks, attributed conversations, lead documents, campaign handouts approved for customer sharing, advisor replies and AI handoff controls |
 
 The top-right account menu opens Profile for every staff role, and Team / AI Provider settings for Owners. Owners can create an invitation and copy its URL. Invitations expire after 24 hours and can be revoked. No email is sent automatically. The invited user must authenticate through the configured provider with the invitation's verified email. Existing members are identified by their provider issuer and subject, rather than by a changeable display name.
+
+The signed-out invitation page displays a direct **Accept invitation** button; ordinary staff sign-in displays **Sign in** in the same card. Both use the existing provider sign-in flow, also available from the avatar menu. A new user must create or use a provider account with the invited email and complete email verification. After verification or a page reload, reopen the original invitation link before signing in: invitation context is kept in memory and removed from the address bar, rather than stored in browser storage.
 
 Staff can save their preferred display name from Profile. The initial name comes from the sign-in provider and may be an email address when no personal name was supplied. Migration 0059 adds a scoped self-profile update: it changes only the current staff member's display name in this workspace, records `PROFILE_UPDATED`, and keeps the name on subsequent sign-ins. Email, provider identity, role and permissions are not editable through that endpoint. Names are trimmed, limited to 160 characters and cannot contain control characters. The avatar, profile, staff directory and advisor labels use the saved workspace name.
 
@@ -30,11 +32,13 @@ AI agent configuration remains a campaign setting. Unattended messaging, follow-
 
 ## Configure a provider
 
-Create a confidential web application in the chosen OIDC provider. Enable authorization-code flow with PKCE, verified email claims and the provider's password recovery/MFA policy. Register the exact callback URL:
+Use a confidential web application in the chosen OIDC provider. The existing Auth0 application can support the production origin once its exact URLs are registered; a separate production application is an optional way to isolate credentials and configuration. Enable authorization-code flow with PKCE, verified email claims and the provider's password recovery/MFA policy. Register the exact callback URL:
 
 ```text
 https://app.durbash.com/api/v1/loan-auth/callback
 ```
+
+For Auth0, register `https://app.durbash.com` as the allowed logout URL and web origin too. Preserve the existing loopback entries while local testing still uses this application; do not replace them or add wildcards. Prepare these URL additions for the approved deployment, then verify a real sign-in at the production origin. Existing local sign-in alone does not validate the production callback or cookie configuration.
 
 Keep these settings in protected server configuration, never in frontend `VITE_` variables, source files or chat:
 
@@ -72,14 +76,14 @@ See [Auth0 regular web application configuration](https://auth0.com/docs/get-sta
 
 ### Release steps
 
-1. Back up the existing database. Build and test the release against schema **62**.
-2. Apply all outstanding migrations through 0062 using the normal migration runner. Staff identity and lead assignments are introduced in 0056–0057; 0058–0061 add encrypted provider settings, profile names and the durable WhatsApp Cloud inbox. Migration 0062 adds resumable campaign launches without replaying historical launches. Existing messages and CRM records remain in place.
+1. Back up the existing database. Build and test the release against schema **63**.
+2. Apply all outstanding migrations through 0063 using the normal migration runner. Staff identity and lead assignments are introduced in 0056–0057; 0058–0061 add encrypted provider settings, profile names and the durable WhatsApp Cloud inbox. Migration 0062 adds resumable campaign launches without replaying historical launches; 0063 adds explicit hosted simulator enrollment and a durable inbox. Existing messages and CRM records remain in place.
 3. Deploy the updated API and web proxy together. The proxy now forwards `/api/v1/loan-auth`, `/api/v1/loan-team` and `/api/v1/loan-staff`. The API needs outbound HTTPS for OIDC token exchange and signing keys.
 4. Provision the independent service identity using `bootstrap-automation.sql` when enabling a messaging runtime. `database-init.sh` runs it when `LOAN_AUTOMATION_PRINCIPAL_ID` is set. This is separate from the knowledge-publication worker.
 5. Configure the real provider and bootstrap owner, then enable staff mode. Incomplete configuration fails startup. Legacy access-key authentication is disabled while staff mode is enabled.
 6. Sign in as the owner, invite a manager and two advisors, assign different leads and test each role. Confirm that the old workspace token is rejected and that direct API/document requests cannot cross advisor assignments.
 
-Staff login does not by itself enable the production WhatsApp, response-worker or OCR features. The production entrypoint now supports them through explicit Cloud and worker configuration; follow the WhatsApp Cloud and production launch runbooks. Keep `LOAN_STAFF_ENABLED=false` until the provider setup and acceptance checks are ready. Do not distribute the legacy single-operator token to staff.
+Staff login does not by itself enable the production WhatsApp, response-worker or OCR features. The production entrypoint supports them through explicit Cloud, hosted simulator and worker configuration; follow the [hosted Whap](loan-hosted-whap.md), WhatsApp Cloud and production launch runbooks. Keep `LOAN_STAFF_ENABLED=false` until the provider setup and acceptance checks are ready. Do not distribute the legacy single-operator token to staff.
 
 ## Acceptance checks
 

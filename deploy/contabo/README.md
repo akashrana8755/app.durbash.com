@@ -1,10 +1,10 @@
 # Contabo loan application deployment
 
 The production artifact supports staff sign-in, the loan workspace, RAG,
-WhatsApp Cloud messages, AI responses/tools, document extraction, scheduled
+WhatsApp Cloud messages, authenticated hosted Whap testing, AI responses/tools, document extraction, scheduled
 follow-ups and advisor queues. Features require explicit configuration; building
 or pushing the code does not enable messaging or deploy the application.
-The current artifact requires database schema **62**.
+The current artifact requires database schema **63**.
 
 ## Existing server layout
 
@@ -56,8 +56,9 @@ install -d -m 0700 -o 1000 -g 1000 /opt/durbash-loan/private-files
 ```
 
 The bind mount refuses to create a missing host directory. Do not expose it
-through nginx. Follow [staff setup](../../docs/runbooks/loan-staff.md) to configure
-a separate production OIDC application and exact HTTPS callback. The first
+through nginx. Follow [staff setup](../../docs/runbooks/loan-staff.md) to register
+the exact production HTTPS callback in the existing OIDC application, or use a
+separate application if credential isolation is desired. The first
 verified bootstrap Owner signs in and later invites Managers/Advisors. Staff
 mode disables the old shared workspace token. Password recovery and MFA are
 configured and accepted at the identity provider.
@@ -75,22 +76,27 @@ docker compose config --quiet
 
 The initial configuration keeps Cloud sending/AI/OCR off so staff and provider
 settings can be completed first. A successful setup check is not authorization
-to launch customer campaigns. Back up the existing database, files and protected
-configuration using the verified backup procedure before migration. Old
-DB-only backup scripts do not cover private files or encryption keys.
+to launch customer campaigns. The owner selected existing daily hosting-provider
+backups (`DURBASH_BACKUP_MODE=provider_managed`); use that recovery process for the
+pre-migration recovery point. Its coverage and restore capability are operator
+managed, not verified by these helpers. Application-managed encrypted backups
+remain available if selected later. Old DB-only scripts do not cover private
+files or encryption keys.
 
 ```sh
 docker compose build api web
 docker compose stop api knowledge-worker
-./database-init.sh
+bash database-init.sh
 docker compose up -d --wait api knowledge-worker web
 ```
 
-The initializer applies all migrations through **62** and provisions existing
+The initializer applies all migrations through **63** and provisions existing
 workspace/service identities idempotently. It refuses conflicting identities
 and never creates demonstration customers. Do not run development seeds on the
 production database. Staff migrations are 0056–0057, AI settings 0058, profile
-names 0059, Cloud configuration 0060, durable incoming messages/receipts 0061, and resumable campaign launches 0062.
+names 0059, Cloud configuration 0060, durable incoming messages/receipts 0061,
+resumable campaign launches 0062, and explicitly enrolled hosted simulator
+campaigns/leads with a durable inbox 0063.
 
 Install the current inner web configuration with the web image and the additive
 `mailcow-app.conf` at the ingress path. Validate nginx before reloading:
@@ -101,9 +107,12 @@ docker exec mailcowdockerized-nginx-mailcow-1 nginx -s reload
 ```
 
 Reload nginx without restarting the Mailcow stack. Both proxy layers must allow
-the current staff, Cloud, advisor/human queue, outbound and file routes. Library
+the current staff, Cloud, hosted Whap, advisor/human queue, outbound and file routes. Library
 uploads allow 15 MiB requests for 10 MiB base64 files. AI connection testing and
 Cloud management have longer route timeouts; ordinary requests remain bounded.
+Hosted Whap allows authenticated GET/POST routes under `/api/v1/loan-whap` at
+both proxies, with a 15 MiB upload limit and no access logging. The original
+development mock endpoints remain unavailable.
 
 ## Connect and accept the runtime
 
@@ -112,7 +121,14 @@ Owners configure OpenAI through **Settings → AI Provider** and Meta through
 [AI settings](../../docs/runbooks/loan-ai-provider.md) and
 [WhatsApp Cloud setup](../../docs/runbooks/loan-whatsapp-cloud.md).
 
-After configuration and deployment approval, enable the Cloud runtime, response
+For testing before Meta approval, follow [hosted Whap](../../docs/runbooks/loan-hosted-whap.md).
+Enable `LOAN_SIMULATOR_ENABLED=true`, `LOAN_RESPONSE_ENABLED=true` and
+`ALLOW_LIVE_LLM=true` with staff authentication, the automation identity, saved
+OpenAI settings and private storage. Keep both Cloud flags false for this rollout.
+Only explicitly enrolled fictional campaigns receive simulator messages;
+ordinary preflight accepts this mode and `--require-live` still requires Meta.
+
+After configuration and deployment approval for real WhatsApp, enable the Cloud runtime, response
 worker and live LLM flags; enable extraction with the OpenAI OCR provider for
 scanned files. Maintain the independent automation identity. Restart only the
 application service whose protected configuration changed. Validate Meta
@@ -129,14 +145,17 @@ URL, not only directly against the API. Check the main website and mail login.
 Public `/health/ready` can be the frontend HTML fallback; inspect the API's
 internal JSON readiness through Compose rather than treating HTML 200 as health.
 
-Install backup and monitor timers only after configuring their destinations and
-verifying their first runs. Systemd logs are local evidence, not off-server
-alerts. See [monitoring](monitoring.md) and [backup recovery](backup-restore.md).
+Install the monitor timer only after configuring and testing its alert hook.
+The selected SMTP account and recipient are `alert@durbash.com`; follow
+[SMTP setup](smtp-alert.md), keeping its password outside the source checkout.
+Do not install a second backup timer for the selected provider-managed mode.
+Systemd logs are local evidence, not external alerts. See
+[monitoring](monitoring.md) and [backup recovery](backup-restore.md).
 
 ## Rollback
 
 Never rewrite applied migrations or remove the live PostgreSQL volume. Current
-API/worker artifacts require exact schema **62**. An application-only rollback
+API/worker artifacts require exact schema **63**. An application-only rollback
 is safe only if the previous release supports the installed schema. Otherwise,
 restore the pre-upgrade database **and matching files/configuration** into a
 separate recovery target, validate security grants and application access, then

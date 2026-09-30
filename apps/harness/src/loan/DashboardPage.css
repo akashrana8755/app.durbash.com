@@ -3,30 +3,25 @@
   flex-direction: column;
   gap: 22px;
 }
-.db-scope-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 17px 20px;
-  border: 1px solid var(--ln-border);
-  border-radius: 11px;
-  background: #fff;
+.db-page > .ln-page-header {
+  margin-bottom: 0;
+  align-items: flex-end;
 }
-.db-scope-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #454650;
-}
-.db-scope-bar p {
-  margin: 5px 0 0;
-  font-size: 11px;
-  color: #777b83;
+.db-page .ln-header-action {
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
 }
 .db-controls {
   display: flex;
   align-items: flex-end;
+  flex-wrap: wrap;
   gap: 10px;
+  max-width: 100%;
+}
+.db-controls > button {
+  min-height: 38px;
+  white-space: nowrap;
 }
 .db-controls label {
   display: flex;
@@ -36,9 +31,9 @@
   font-size: 10px;
 }
 .db-controls select {
-  width: 270px;
+  width: 240px;
   max-width: 100%;
-  min-height: 36px;
+  min-height: 38px;
   border: 1px solid var(--ln-border);
   border-radius: 7px;
   background: #fff;
@@ -51,7 +46,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  min-height: 36px;
+  min-height: 38px;
   white-space: nowrap;
 }
 .db-metrics {
@@ -475,6 +470,16 @@
     gap: 8px;
   }
 }
+@media (max-width: 1100px) {
+  .db-page > .ln-page-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .db-page .ln-header-action,
+  .db-controls {
+    width: 100%;
+  }
+}
 @media (max-width: 950px) {
   .db-main-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -490,17 +495,12 @@
   }
 }
 @media (max-width: 650px) {
-  .db-scope-bar {
-    align-items: stretch;
-    flex-direction: column;
-    padding: 16px;
-  }
-  .db-controls {
-    width: 100%;
-  }
   .db-controls label {
-    flex: 1;
+    flex: 1 1 100%;
     min-width: 0;
+  }
+  .db-controls > button {
+    flex: 1;
   }
   .db-controls select {
     width: 100%;

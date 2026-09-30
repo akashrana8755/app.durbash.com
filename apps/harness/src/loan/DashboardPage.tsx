@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Badge, EmptyState, Icon, PageHeader } from "./ui";
 import { useStaff } from "./Staff";
 import { useWorkspaceActions } from "./WorkspaceActions";
-import { useHistoryMode } from "./ConversationHistory";
 import { buildDashboardModel } from "./dashboard-model";
 import { applicationOutcome, closureOutcomes } from "./application-lifecycle";
 import { loanPageHref, useLoanLocation } from "./navigation";
@@ -12,7 +11,6 @@ import "./DashboardPage.css";
 export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
   const staff = useStaff();
   const workspace = useWorkspaceActions();
-  const mode = useHistoryMode();
   const advisor = staff?.session.user.role === "ADVISOR";
   const { params } = useLoanLocation();
   const campaignId = params.get("campaign") ?? "";
@@ -90,67 +88,46 @@ export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
             : "Your loan pipeline, campaign activity, and results at a glance."
         }
         action={
-          <button
-            className="ln-button ln-button-primary"
-            onClick={() => onNavigate("Daily work")}
-          >
-            <Icon name="arrow-right" size={16} /> Open daily work
-          </button>
+          <div className="db-controls">
+            <label>
+              Campaign
+              <select
+                aria-label="Filter dashboard by campaign"
+                value={scope}
+                onChange={(event) => {
+                  window.location.hash = loanPageHref(
+                    "Dashboard",
+                    event.target.value ? { campaign: event.target.value } : {},
+                  );
+                }}
+              >
+                <option value="">All campaigns</option>
+                {data.campaigns.map((campaign) => (
+                  <option value={campaign.id} key={campaign.id}>
+                    {campaign.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {workspace && (
+              <button
+                className="ln-button-secondary db-refresh"
+                disabled={refreshing || !workspace.ready}
+                onClick={() => void refresh()}
+              >
+                <Icon name="refresh" size={15} />
+                {refreshing ? "Refreshing…" : "Refresh"}
+              </button>
+            )}
+            <button
+              className="ln-button ln-button-primary"
+              onClick={() => onNavigate("Daily work")}
+            >
+              <Icon name="arrow-right" size={16} /> Open daily work
+            </button>
+          </div>
         }
       />
-      <div className="db-scope-bar">
-        <div>
-          <span className="db-scope-label">
-            {mode === "demo"
-              ? "Demo workspace"
-              : advisor
-                ? "Your assigned portfolio"
-                : "Workspace portfolio"}
-          </span>
-          <p>
-            Current snapshot ·{" "}
-            {new Date(now).toLocaleDateString("en-IN", {
-              day: "numeric",
-              month: "short",
-              year: "numeric",
-              timeZone: "Asia/Kolkata",
-            })}{" "}
-            · IST
-          </p>
-        </div>
-        <div className="db-controls">
-          <label>
-            Campaign
-            <select
-              aria-label="Filter dashboard by campaign"
-              value={scope}
-              onChange={(event) => {
-                window.location.hash = loanPageHref(
-                  "Dashboard",
-                  event.target.value ? { campaign: event.target.value } : {},
-                );
-              }}
-            >
-              <option value="">All campaigns</option>
-              {data.campaigns.map((campaign) => (
-                <option value={campaign.id} key={campaign.id}>
-                  {campaign.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {workspace && (
-            <button
-              className="ln-button-secondary db-refresh"
-              disabled={refreshing || !workspace.ready}
-              onClick={() => void refresh()}
-            >
-              <Icon name="refresh" size={15} />
-              {refreshing ? "Refreshing…" : "Refresh"}
-            </button>
-          )}
-        </div>
-      </div>
       <div className="db-metrics" aria-label="Portfolio KPIs">
         <article className="ln-panel db-metric">
           <span>

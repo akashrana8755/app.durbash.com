@@ -1,6 +1,30 @@
 # Campaign setup tile — 2026-09-29
 
-## Current refinement: campaign information
+## Current refinement: clearer campaign information
+
+The earlier compact rows are superseded by `4b85c3a` and `3912c0d`. The panel
+now uses larger values with labels above them, four campaign fields in two
+columns, and a full-width resource area. Shared documents have file icons and
+a two-column list that stacks on mobile. The panel remains one surface, with
+no individual resource tiles or Objective line. Campaign document styles are
+namespaced separately from the customer profile styles.
+
+Web image: `durbash-loan-web:20260929-campaign-polish-3912c0d`, built from the
+previous live web release source plus the final two-file patch. Release
+directory: `/opt/durbash-loan/releases/20260929-campaign-polish-3912c0d`.
+Production API/source base remains `67391b4`. The guarded web-only cutover
+preserved API, worker, database, environment and source symlink, with unchanged
+API/worker/database container IDs and start times. Future full releases must
+include the cumulative CampaignConfiguration changes through `3912c0d`.
+
+Validation: harness build, four campaign configuration tests, scoped ESLint,
+formatting and diff checks passed. Browser inspection covered the actual app
+at desktop and mobile widths, with no horizontal overflow at 390px, and long
+campaign/document names. The live five-document campaign was verified after
+deployment. The full browser suite was not rerun for this visual refinement.
+Screenshot: `artifacts/ui/campaign-information-polished-production.png`.
+
+## Previous refinement: compact information rows
 
 The initial joined-tile layout below is superseded by `8c3bfd5`. The current
 panel uses compact label/value rows under **Campaign information**, inline

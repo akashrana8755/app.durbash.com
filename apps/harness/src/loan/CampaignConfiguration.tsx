@@ -7,36 +7,41 @@ import { templateStatusLabel } from "./template-status";
 import { useCampaignKnowledgeLinks } from "./campaign-knowledge";
 import "./CampaignConfiguration.css";
 
-function InformationRow({
+function SetupCard({
   href,
+  icon,
   label,
   title,
   children,
   action,
 }: {
   href: string;
+  icon: string;
   label: string;
   title: string;
   children: ReactNode;
   action: string;
 }) {
   return (
-    <div className="cp-info-row">
-      <dt>{label}</dt>
-      <dd>
-        <div className="cp-info-value">
-          <a
-            className="cp-info-link"
-            href={href}
-            aria-label={`${action}: ${title}`}
-          >
-            <span>{title}</span>
-            <Icon name="arrow-up-right" size={15} />
-          </a>
-          <span className="cp-info-meta">{children}</span>
-        </div>
-      </dd>
-    </div>
+    <a
+      className="cp-setup-card cp-setup-link"
+      href={href}
+      aria-label={`${action}: ${title}`}
+    >
+      <span className="cp-setup-top">
+        <span className="cp-setup-icon">
+          <Icon name={icon} size={18} />
+        </span>
+        <span className="cp-setup-label">{label}</span>
+        <Icon name="arrow-up-right" size={16} />
+      </span>
+      <strong className="cp-setup-title">{title}</strong>
+      <span className="cp-setup-description">{children}</span>
+      <span className="cp-setup-action">
+        {action}
+        <Icon name="arrow-right" size={13} />
+      </span>
+    </a>
   );
 }
 
@@ -80,46 +85,62 @@ export function CampaignDatabaseCard({
   state: ReturnType<typeof useCampaignKnowledgeLinks>;
 }) {
   return (
-    <div className="cp-info-row cp-info-row-resources">
-      <dt>Knowledge databases</dt>
-      <dd>
-        {state.loading ? (
-          <p className="cp-info-description" role="status">
-            Loading linked databases…
-          </p>
-        ) : state.error ? (
-          <div className="cp-info-error" role="alert">
-            <p>{state.error}</p>
-            <button
-              type="button"
-              className="ln-button-ghost"
-              onClick={state.refresh}
-            >
-              Try again
-            </button>
-          </div>
-        ) : !connected ? (
-          <p className="cp-info-description">
-            Database links are available in a connected workspace.
-          </p>
-        ) : state.links?.collections.length ? (
-          <ul className="cp-info-resources">
+    <article className="cp-setup-card">
+      <a
+        href={loanPageHref("Database")}
+        className="cp-setup-top cp-setup-heading-link"
+        aria-label="Open knowledge databases"
+      >
+        <span className="cp-setup-icon">
+          <Icon name="folder" size={18} />
+        </span>
+        <span className="cp-setup-label">Knowledge databases</span>
+        <Icon name="arrow-up-right" size={16} />
+      </a>
+      {state.loading ? (
+        <p className="cp-setup-description" role="status">
+          Loading linked databases…
+        </p>
+      ) : state.error ? (
+        <div className="cp-setup-error" role="alert">
+          <p>{state.error}</p>
+          <button
+            type="button"
+            className="ln-button-ghost"
+            onClick={state.refresh}
+          >
+            Try again
+          </button>
+        </div>
+      ) : !connected ? (
+        <p className="cp-setup-description">
+          Database links are available in a connected workspace.
+        </p>
+      ) : state.links?.collections.length ? (
+        <>
+          <strong className="cp-setup-title">
+            {state.links.collections.length} linked database
+            {state.links.collections.length === 1 ? "" : "s"}
+          </strong>
+          <ul className="cp-setup-resources">
             {state.links.collections.map((collection) => (
               <li key={collection.id}>
                 <a
-                  className="cp-info-link"
                   href={loanPageHref("Database", { collection: collection.id })}
                   aria-label={`Open database ${collection.name}`}
                 >
-                  <Icon name="folder" size={17} />
-                  <span>{collection.name}</span>
+                  <span>
+                    <span className="cp-resource-name">{collection.name}</span>
+                    <small>
+                      {collection.readyDocumentCount} of{" "}
+                      {collection.documentCount} campaign sources ready
+                      {!collection.agentAllowed
+                        ? " · Agent access required"
+                        : ""}
+                    </small>
+                  </span>
                   <Icon name="arrow-up-right" size={14} />
                 </a>
-                <small className="cp-info-meta">
-                  {collection.readyDocumentCount} of {collection.documentCount}{" "}
-                  campaign sources ready
-                  {!collection.agentAllowed ? " · Agent access required" : ""}
-                </small>
                 {collection.status !== "READY" && (
                   <Badge tone="orange">
                     {collection.status === "PARTIAL"
@@ -130,22 +151,20 @@ export function CampaignDatabaseCard({
               </li>
             ))}
           </ul>
-        ) : (
-          <>
-            <p className="cp-info-description">No databases linked</p>
-            <p className="cp-info-meta">
-              Assigned documents have no knowledge database links yet.
-            </p>
-          </>
-        )}
-        {!state.links?.collections.length && (
-          <a href={loanPageHref("Database")} className="cp-info-browse">
-            Open Database
-            <Icon name="arrow-up-right" size={13} />
-          </a>
-        )}
-      </dd>
-    </div>
+        </>
+      ) : (
+        <>
+          <strong className="cp-setup-title">No databases linked</strong>
+          <p className="cp-setup-description">
+            Assigned documents have no knowledge database links yet.
+          </p>
+        </>
+      )}
+      <a href={loanPageHref("Database")} className="cp-setup-action">
+        Open Database
+        <Icon name="arrow-right" size={13} />
+      </a>
+    </article>
   );
 }
 
@@ -175,9 +194,10 @@ export function CampaignConfiguration({
         <h2>Campaign information</h2>
         <span className="cp-configuration-product">{campaign.product}</span>
       </div>
-      <dl className="cp-information">
-        <InformationRow
+      <div className="cp-setup-grid">
+        <SetupCard
           label="AI agent"
+          icon="bot"
           title={agent?.name ?? "No agent assigned"}
           href={loanPageHref("AI Agents", agent ? { agent: agent.id } : {})}
           action={agent ? "Open agent" : "Browse agents"}
@@ -189,9 +209,10 @@ export function CampaignConfiguration({
             {agent ? (agent.active ? "Enabled" : "Disabled") : "Unassigned"}
           </span>
           <span>Human owner: {campaign.owner || "Unassigned"}</span>
-        </InformationRow>
-        <InformationRow
+        </SetupCard>
+        <SetupCard
           label="Sales funnel"
+          icon="filter"
           title={funnel?.name ?? "No funnel assigned"}
           href={loanPageHref("Funnels", funnel ? { funnel: funnel.id } : {})}
           action={funnel ? "Open funnel" : "Browse funnels"}
@@ -199,9 +220,10 @@ export function CampaignConfiguration({
           {funnel
             ? `${funnel.stages.length} stages · ${followUpCount} with follow-ups`
             : "Choose the journey for these leads."}
-        </InformationRow>
-        <InformationRow
+        </SetupCard>
+        <SetupCard
           label="Opening template"
+          icon="messages"
           title={template?.name ?? "No template selected"}
           href={loanPageHref(
             "Templates",
@@ -212,70 +234,78 @@ export function CampaignConfiguration({
           {template
             ? `${template.language} · ${templateStatusLabel(template)}`
             : "Select the campaign’s first message."}
-        </InformationRow>
-        <InformationRow
-          label="Launch schedule"
-          title={
-            schedule.scheduled
-              ? `${schedule.date} · ${schedule.time}`
-              : schedule.date
-          }
+        </SetupCard>
+        <LinkedDatabases key={campaign.id} campaign={campaign} />
+        <article className="cp-setup-card">
+          <a
+            href={loanPageHref("Library")}
+            className="cp-setup-top cp-setup-heading-link"
+            aria-label="Open shared document library"
+          >
+            <span className="cp-setup-icon">
+              <Icon name="file" size={18} />
+            </span>
+            <span className="cp-setup-label">Shared documents</span>
+            <Icon name="arrow-up-right" size={16} />
+          </a>
+          <strong className="cp-setup-title">
+            {documents.length
+              ? `${documents.length} assigned document${documents.length === 1 ? "" : "s"}`
+              : "No documents assigned"}
+          </strong>
+          {documents.length ? (
+            <ul className="cp-setup-resources cp-setup-documents">
+              {documents.map(({ id, document }) => (
+                <li key={id}>
+                  {document ? (
+                    <a
+                      href={loanPageHref("Library", { document: id })}
+                      aria-label={`Open shared document ${document.name}`}
+                      title={`${document.name} · ${document.purpose}`}
+                    >
+                      <span>
+                        <span className="cp-resource-name">
+                          {document.name}
+                        </span>
+                      </span>
+                      <Icon name="arrow-up-right" size={14} />
+                    </a>
+                  ) : (
+                    <span className="cp-setup-description">
+                      Document unavailable
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="cp-setup-description">
+              Reference materials and customer handouts will appear here.
+            </p>
+          )}
+          <a href={loanPageHref("Library")} className="cp-setup-action">
+            Open Library
+            <Icon name="arrow-right" size={13} />
+          </a>
+        </article>
+        <SetupCard
+          label="Schedule · IST"
+          icon="calendar"
+          title={schedule.date}
           href={loanPageHref("Campaigns", {
             campaign: campaign.id,
             view: "schedule",
           })}
           action="View schedule"
         >
-          {schedule.scheduled ? "Saved launch preference" : schedule.time}
-        </InformationRow>
-        <LinkedDatabases key={campaign.id} campaign={campaign} />
-        <div className="cp-info-row cp-info-row-documents">
-          <dt>
-            Shared documents{" "}
-            <span className="cp-info-count">{documents.length}</span>
-          </dt>
-          <dd>
-            {documents.length ? (
-              <ul className="cp-info-document-list">
-                {documents.map(({ id, document }) => (
-                  <li key={id}>
-                    {document ? (
-                      <a
-                        className="cp-info-document-link"
-                        href={loanPageHref("Library", { document: id })}
-                        aria-label={`Open shared document ${document.name}`}
-                      >
-                        <Icon name="file" size={18} />
-                        <span className="cp-info-document-copy">
-                          <span className="cp-info-document-name">
-                            {document.name}
-                          </span>
-                          <small className="cp-info-document-purpose">
-                            {document.purpose}
-                          </small>
-                        </span>
-                        <Icon name="arrow-up-right" size={14} />
-                      </a>
-                    ) : (
-                      <span className="cp-info-description">
-                        Document unavailable
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <>
-                <p className="cp-info-description">No documents assigned</p>
-                <a href={loanPageHref("Library")} className="cp-info-browse">
-                  Open Library
-                  <Icon name="arrow-up-right" size={13} />
-                </a>
-              </>
-            )}
-          </dd>
-        </div>
-      </dl>
+          {schedule.time}
+          <span>
+            {schedule.scheduled
+              ? "Saved launch preference"
+              : "Opening message is sent when the campaign is started."}
+          </span>
+        </SetupCard>
+      </div>
     </section>
   );
 }
@@ -338,7 +368,7 @@ export function CampaignScheduleDialog({
       >
         <header>
           <div>
-            <span className="ln-campaign-label">Schedule · IST</span>
+            <span className="cp-setup-label">Schedule · IST</span>
             <h2 id="campaign-schedule-title">Campaign schedule</h2>
             <p>{campaign.name}</p>
           </div>

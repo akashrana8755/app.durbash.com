@@ -1,5 +1,29 @@
 # Campaign setup tile — 2026-09-29
 
+## Current refinement: campaign information
+
+The initial joined-tile layout below is superseded by `8c3bfd5`. The current
+panel uses compact label/value rows under **Campaign information**, inline
+resource-name links and a complete document list. Repeated tile actions, icon
+boxes, column dividers and the nested document scrollbar are removed. The
+Objective line remains absent.
+
+Web image: `durbash-loan-web:20260929-campaign-info-8c3bfd5`, built from the
+previous web release source plus the two-file refinement patch. Its release
+directory is `/opt/durbash-loan/releases/20260929-campaign-info-8c3bfd5`.
+The same guarded web-only cutover preserved API, worker, database, environment
+and source symlink. The web container is healthy. Future full releases must
+include both `cafde35` and `8c3bfd5`.
+
+The harness build, four campaign configuration tests, scoped ESLint, formatting
+and diff checks passed. Browser verification covered desktop presentation,
+mobile wrapping, schedule dialog navigation and the live five-document campaign.
+The existing campaign browser test's document-count assertion was updated for
+the new presentation; that full browser suite was not rerun for this refinement.
+Screenshot: `artifacts/ui/campaign-information-production.png`.
+
+## Initial tile release
+
 The campaign detail page now groups its six setup sections inside one tile
 with internal dividers. The displayed Objective line has been removed. Existing
 agent, funnel, template, database, Library and schedule links are preserved.

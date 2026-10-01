@@ -7,6 +7,7 @@ import {
   readWhatsappCloudSettings,
   readWhatsappCloudTemplates,
   revealWhatsappVerifyToken,
+  replaceWhatsappCloudSettings,
   saveWhatsappCloudSettings,
   sendWhatsappCloudTest,
   validateWhatsappCloudSettings,
@@ -111,6 +112,60 @@ describe("Owner WhatsApp Cloud settings transport", () => {
         body: JSON.stringify(candidate),
       }),
     );
+  });
+
+  it("replaces only the reviewed predecessor through a separate CSRF protected request", async () => {
+    const successor = {
+      ...settings,
+      revision: 2,
+      connectionId: "connection-2",
+      phoneNumberId: "4567890123",
+      wabaId: "5678901234",
+      campaignIds: [],
+      eligibleCampaigns: [
+        { id: "fresh-draft", name: "New production campaign" },
+      ],
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ ...successor, accessToken: "must-not-enter-state" }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const candidate = {
+      ...draft,
+      connectionId: settings.connectionId!,
+      phoneNumberId: successor.phoneNumberId,
+      wabaId: successor.wabaId,
+      accessToken: "new-connection-access-token",
+    };
+    expect(await replaceWhatsappCloudSettings(candidate)).toEqual(successor);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/loan-whatsapp-cloud/replace",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Durbash-CSRF": "1" },
+        body: JSON.stringify(candidate),
+      }),
+    );
+  });
+
+  it("explains replacement conflicts without exposing provider details or retrying", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ error: "secret-token" }, { status: 409 }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      replaceWhatsappCloudSettings({
+        ...draft,
+        connectionId: settings.connectionId!,
+        accessToken: "new-connection-access-token",
+      }),
+    ).rejects.toThrow("messages may still be processing");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("validates the saved revision without sending a test message or credentials", async () => {

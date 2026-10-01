@@ -4,7 +4,7 @@ The production artifact supports staff sign-in, the loan workspace, RAG,
 WhatsApp Cloud messages, authenticated hosted Whap testing, AI responses/tools, document extraction, scheduled
 follow-ups and advisor queues. Features require explicit configuration; building
 or pushing the code does not enable messaging or deploy the application.
-The current artifact requires database schema **63**.
+The current artifact requires database schema **64**.
 
 ## Existing server layout
 
@@ -90,7 +90,7 @@ bash database-init.sh
 docker compose up -d --wait api knowledge-worker web
 ```
 
-The initializer applies all migrations through **63** and provisions existing
+The initializer applies all migrations through **64** and provisions existing
 workspace/service identities idempotently. It refuses conflicting identities
 and never creates demonstration customers. Do not run development seeds on the
 production database. Staff migrations are 0056–0057, AI settings 0058, profile
@@ -107,12 +107,11 @@ docker exec mailcowdockerized-nginx-mailcow-1 nginx -s reload
 ```
 
 Reload nginx without restarting the Mailcow stack. Both proxy layers must allow
-the current staff, Cloud, hosted Whap, advisor/human queue, outbound and file routes. Library
+the current staff, Cloud, advisor/human queue, outbound and file routes. Library
 uploads allow 15 MiB requests for 10 MiB base64 files. AI connection testing and
 Cloud management have longer route timeouts; ordinary requests remain bounded.
-Hosted Whap allows authenticated GET/POST routes under `/api/v1/loan-whap` at
-both proxies, with a 15 MiB upload limit and no access logging. The original
-development mock endpoints remain unavailable.
+Whap is retired from production. Both proxies return 404 for `/whap`,
+`/whap/*` and `/api/v1/loan-whap/*`; deployment builds omit simulator assets.
 
 ## Connect and accept the runtime
 
@@ -121,12 +120,9 @@ Owners configure OpenAI through **Settings → AI Provider** and Meta through
 [AI settings](../../docs/runbooks/loan-ai-provider.md) and
 [WhatsApp Cloud setup](../../docs/runbooks/loan-whatsapp-cloud.md).
 
-For testing before Meta approval, follow [hosted Whap](../../docs/runbooks/loan-hosted-whap.md).
-Enable `LOAN_SIMULATOR_ENABLED=true`, `LOAN_RESPONSE_ENABLED=true` and
-`ALLOW_LIVE_LLM=true` with staff authentication, the automation identity, saved
-OpenAI settings and private storage. Keep both Cloud flags false for this rollout.
-Only explicitly enrolled fictional campaigns receive simulator messages;
-ordinary preflight accepts this mode and `--require-live` still requires Meta.
+Keep `LOAN_SIMULATOR_ENABLED=false`; production Compose forces it off and
+preflight rejects attempts to re-enable it. Local development tooling remains
+separate from the deployed application.
 
 After configuration and deployment approval for real WhatsApp, enable the Cloud runtime, response
 worker and live LLM flags; enable extraction with the OpenAI OCR provider for
@@ -155,7 +151,7 @@ Systemd logs are local evidence, not external alerts. See
 ## Rollback
 
 Never rewrite applied migrations or remove the live PostgreSQL volume. Current
-API/worker artifacts require exact schema **63**. An application-only rollback
+API/worker artifacts require exact schema **64**. An application-only rollback
 is safe only if the previous release supports the installed schema. Otherwise,
 restore the pre-upgrade database **and matching files/configuration** into a
 separate recovery target, validate security grants and application access, then

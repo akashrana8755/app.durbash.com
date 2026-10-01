@@ -57,6 +57,23 @@ DECLARE
         'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
     ]::text[];
 BEGIN
+    IF NOT pg_catalog.has_table_privilege('durbash_app','loan.whatsapp_cloud_retired_connections','SELECT')
+       OR NOT pg_catalog.has_table_privilege('durbash_app','loan.whatsapp_cloud_retired_connections','INSERT')
+       OR pg_catalog.has_table_privilege('durbash_app','loan.whatsapp_cloud_retired_connections','UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR pg_catalog.has_table_privilege('durbash_worker','loan.whatsapp_cloud_retired_connections','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR pg_catalog.has_any_column_privilege('durbash_app','loan.whatsapp_cloud_retired_connections','UPDATE,REFERENCES')
+       OR pg_catalog.has_any_column_privilege('durbash_worker','loan.whatsapp_cloud_retired_connections','SELECT,INSERT,UPDATE,REFERENCES') THEN
+        RAISE EXCEPTION 'Retired WhatsApp connections must be append-only application records without worker access';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint
+        WHERE conrelid='loan.whatsapp_cloud_retired_connections'::regclass
+          AND conname='whatsapp_cloud_retired_disabled'
+          AND contype='c' AND convalidated
+          AND pg_catalog.pg_get_expr(conbin,conrelid)='((NOT enabled) AND (enabled_at IS NULL))'
+    ) THEN
+        RAISE EXCEPTION 'Retired WhatsApp connections must remain disabled with no activation timestamp';
+    END IF;
     FOREACH v_name IN ARRAY ARRAY['loan.simulator_campaigns','loan.simulator_leads','loan.simulator_inbox'] LOOP
         IF NOT pg_catalog.has_table_privilege('durbash_app',v_name,'SELECT')
            OR NOT pg_catalog.has_table_privilege('durbash_app',v_name,'INSERT')
@@ -320,6 +337,7 @@ BEGIN
         'loan.whatsapp_bindings',
         'loan.whatsapp_binding_history',
         'loan.whatsapp_admissions',
+        'loan.whatsapp_cloud_retired_connections',
         'loan.context_document_links',
         'loan.context_agent_collections',
         'loan.context_summaries',
@@ -1932,6 +1950,8 @@ BEGIN
     FOR v_grant IN
         SELECT *
         FROM (VALUES
+            ('loan.whatsapp_cloud_retired_connections', 'durbash_app', ARRAY['INSERT', 'SELECT']::text[]),
+            ('loan.whatsapp_cloud_retired_connections', 'durbash_worker', ARRAY[]::text[]),
             ('crm.contacts', 'durbash_app', ARRAY['SELECT']::text[]),
             ('crm.field_definitions', 'durbash_app', ARRAY['SELECT']::text[]),
             ('crm.contact_field_values', 'durbash_app', ARRAY['SELECT']::text[]),

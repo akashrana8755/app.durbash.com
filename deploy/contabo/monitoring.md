@@ -36,12 +36,11 @@ expected to fail against an older running release.
 
 Ordinary setup allows optional live features to remain disabled and reports
 warnings. Application deployment may precede Meta verification: keep Cloud
-transport and live Cloud permission disabled until Meta acceptance. The
-authenticated hosted Whap runtime may enable responses separately with
-`LOAN_SIMULATOR_ENABLED=true`; preflight requires staff authentication, the
-automation identity, managed OpenAI, live LLM permission and private storage.
+transport and live Cloud permission disabled until Meta acceptance. Hosted Whap is retired from production; preflight rejects
+`LOAN_SIMULATOR_ENABLED=true`. Enabled responses require the Cloud runtime.
 The legacy `LOAN_WHATSAPP_ENABLED` loopback adapter remains forbidden in
-production.
+production. Empty simulator tables remain for schema compatibility and historical
+backup/monitor checks; they do not start a simulator worker.
 `--require-live` remains the later customer-launch gate and requires staff
 authentication, Cloud transport and live permission, responses, document
 extraction and OpenAI OCR, plus an installed alert hook. In `application` backup

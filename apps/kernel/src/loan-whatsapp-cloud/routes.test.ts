@@ -37,6 +37,7 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
   let app: FastifyInstance;
   const get = vi.fn(),
     save = vi.fn(),
+    replace = vi.fn(),
     validate = vi.fn(),
     sendTest = vi.fn(),
     activate = vi.fn(),
@@ -66,6 +67,7 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
       service: {
         get,
         save,
+        replace,
         validate,
         sendTest,
         activate,
@@ -74,6 +76,7 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
         templates,
         importTemplate: vi.fn(),
         resolveForRuntime: vi.fn(),
+        resolveForWebhook: vi.fn(),
         markWebhookVerified: vi.fn(),
       } satisfies LoanWhatsappCloudService,
       authenticate: async (request) => {
@@ -95,6 +98,11 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
       ["GET", "/templates", undefined],
       ["POST", "/templates/import", { revision: 1, templateId: "12345" }],
       ["PUT", "", candidate],
+      [
+        "POST",
+        "/replace",
+        { ...candidate, connectionId: "00000000-0000-4000-8000-000000000001" },
+      ],
       ["POST", "/validate", { revision: 1 }],
       [
         "POST",
@@ -140,6 +148,41 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
     });
     expect(revealed.json()).toEqual({ verifyToken: "owner-only", revision: 1 });
     expect(revealed.headers["cache-control"]).toBe("no-store");
+  });
+  it("requires an exact predecessor and explicit token for replacement", async () => {
+    const headers = { authorization: "owner" };
+    const replacement = {
+      ...candidate,
+      connectionId: "00000000-0000-4000-8000-000000000001",
+    };
+    replace.mockResolvedValue({ revision: 2, enabled: false, campaignIds: [] });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/v1/loan-whatsapp-cloud/replace",
+      headers,
+      payload: replacement,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(replace).toHaveBeenCalledWith(actor, replacement);
+    for (const payload of [
+      { ...replacement, accessToken: undefined },
+      { ...replacement, connectionId: "wrong" },
+      { ...replacement, enabled: true },
+      { ...replacement, campaignIds: ["old"] },
+    ]) {
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/v1/loan-whatsapp-cloud/replace",
+            headers,
+            payload,
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+    expect(replace).toHaveBeenCalledTimes(1);
   });
   it("rejects client-controlled routing, Graph version, verification state and invalid destinations", async () => {
     const headers = { authorization: "owner" };

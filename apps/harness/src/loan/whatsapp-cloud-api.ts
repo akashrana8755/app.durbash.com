@@ -45,6 +45,11 @@ export interface WhatsappCloudDraft {
   appSecret?: string;
 }
 
+export interface WhatsappCloudReplacement extends WhatsappCloudDraft {
+  connectionId: string;
+  accessToken: string;
+}
+
 export interface WhatsappCloudTemplate {
   id: string;
   name: string;
@@ -220,7 +225,9 @@ async function request(
         : response.status === 403
           ? "Only the workspace Owner can manage WhatsApp Cloud settings."
           : response.status === 409
-            ? "WhatsApp Cloud settings changed or this action is not ready. Reload and check the setup requirements."
+            ? suffix === "/replace"
+              ? "The connection could not be replaced. Settings may have changed or messages may still be processing. Reload, check that the replacement uses a different phone, account or Meta app, and try again when processing has finished."
+              : "WhatsApp Cloud settings changed or this action is not ready. Reload and check the setup requirements."
             : response.status === 400 || response.status === 422
               ? "Check the entered details and setup requirements, then try again."
               : response.status === 429
@@ -259,6 +266,11 @@ export async function readWhatsappCloudSettings(signal?: AbortSignal) {
 }
 export async function saveWhatsappCloudSettings(draft: WhatsappCloudDraft) {
   return parseWhatsappCloudSettings(await request("PUT", "", draft));
+}
+export async function replaceWhatsappCloudSettings(
+  draft: WhatsappCloudReplacement,
+) {
+  return parseWhatsappCloudSettings(await request("POST", "/replace", draft));
 }
 export async function validateWhatsappCloudSettings(revision: number) {
   return parseTestResult(await request("POST", "/validate", { revision }));

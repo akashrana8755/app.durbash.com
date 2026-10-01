@@ -9,6 +9,7 @@ import {
   readWhatsappCloudSettings,
   readWhatsappCloudTemplates,
   revealWhatsappVerifyToken,
+  replaceWhatsappCloudSettings,
   saveWhatsappCloudSettings,
   sendWhatsappCloudTest,
   validateWhatsappCloudSettings,
@@ -227,6 +228,9 @@ function WhatsappCloudConnection() {
   const [accessToken, setAccessToken] = useState("");
   const [appSecret, setAppSecret] = useState("");
   const [verifyToken, setVerifyToken] = useState("");
+  const [replacement, setReplacement] = useState<"editing" | "review" | null>(
+    null,
+  );
   const [templates, setTemplates] = useState<WhatsappCloudTemplate[] | null>(
     null,
   );
@@ -268,6 +272,7 @@ function WhatsappCloudConnection() {
     setError("");
     setNotice("");
     setStale(false);
+    setReplacement(null);
     setTemplates(null);
     setTemplateId("");
     setTestTemplateId("");
@@ -318,6 +323,7 @@ function WhatsappCloudConnection() {
     value.trim() ? /^\S{16,4096}$/.test(value.trim()) : exists;
   const canSave = Boolean(
     editable &&
+    !replacement &&
     changed &&
     [phoneNumberId, wabaId, appId].every((id) =>
       /^[0-9]{1,32}$/.test(id.trim()),
@@ -325,7 +331,22 @@ function WhatsappCloudConnection() {
     secretValid(accessToken, Boolean(settings?.tokenLast4)) &&
     secretValid(appSecret, Boolean(settings?.hasAppSecret)),
   );
-  const savedReady = editable && saved && !changed;
+  const canReplace = Boolean(
+    editable &&
+    settings?.connectionId &&
+    (phoneNumberId.trim() !== settings.phoneNumberId ||
+      wabaId.trim() !== settings.wabaId ||
+      appId.trim() !== settings.appId) &&
+    [phoneNumberId, wabaId, appId].every((id) =>
+      /^[0-9]{1,32}$/.test(id.trim()),
+    ) &&
+    secretValid(accessToken, false) &&
+    secretValid(
+      appSecret,
+      Boolean(settings.hasAppSecret && appId.trim() === settings.appId),
+    ),
+  );
+  const savedReady = editable && saved && !changed && !replacement;
   const selectedTemplate = templates?.find(
     (template) => template.id === templateId,
   );
@@ -426,6 +447,46 @@ function WhatsappCloudConnection() {
       setTestTemplateId("");
       setNotice(
         "Credentials saved. Validate them, then verify the webhook before enabling live sending. Whap remains available.",
+      );
+      refreshCapabilities();
+    });
+  };
+  const cancelReplacement = () => {
+    if (!settings || busy) return;
+    acceptSettings(settings);
+    setAccessToken("");
+    setAppSecret("");
+    setReplacement(null);
+    setError("");
+    setNotice("");
+    if (stale) setReload((value) => value + 1);
+  };
+  const replace = () => {
+    if (!settings?.connectionId || !canReplace || replacement !== "review")
+      return;
+    const draft = {
+      revision: settings.revision,
+      connectionId: settings.connectionId,
+      phoneNumberId: phoneNumberId.trim(),
+      wabaId: wabaId.trim(),
+      appId: appId.trim(),
+      accessToken: accessToken.trim(),
+      ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
+    };
+    setAccessToken("");
+    setAppSecret("");
+    setVerifyToken("");
+    void run("replacing", async () => {
+      const value = await replaceWhatsappCloudSettings(draft);
+      if (!mounted.current) return;
+      acceptSettings(value);
+      setReplacement(null);
+      setTemplates(null);
+      setTemplateId("");
+      setTestTemplateId("");
+      setRecipient("");
+      setNotice(
+        "Connection replaced. Previous campaigns remain disabled and their history is preserved. Validate the new credentials, then set up the new callback URL and verify token in Meta before activating new campaigns.",
       );
       refreshCapabilities();
     });
@@ -540,7 +601,9 @@ function WhatsappCloudConnection() {
             autoComplete="off"
             onSubmit={(event) => {
               event.preventDefault();
-              save();
+              if (replacement === "editing" && canReplace)
+                setReplacement("review");
+              else if (!replacement) save();
             }}
           >
             <h3>1. Add Meta credentials</h3>
@@ -548,7 +611,43 @@ function WhatsappCloudConnection() {
               Use the IDs and credentials for the same Meta app and WhatsApp
               Business Account.
             </p>
-            <fieldset disabled={!editable}>
+            {settings.connectionId && !replacement && (
+              <div className="ln-cloud-replacement-option">
+                <p className="ln-cloud-help">
+                  To use a different phone number, WhatsApp account, or Meta
+                  app, replace this connection. Previous campaigns keep their
+                  history and cannot use the new connection.
+                </p>
+                <button
+                  type="button"
+                  className="ln-button-secondary"
+                  disabled={!editable}
+                  onClick={() => {
+                    setReplacement("editing");
+                    setPhoneNumberId("");
+                    setWabaId("");
+                    setAppId(settings.appId);
+                    setAccessToken("");
+                    setAppSecret("");
+                    setVerifyToken("");
+                    setError("");
+                    setNotice("");
+                  }}
+                >
+                  Replace connection
+                </button>
+              </div>
+            )}
+            {replacement && (
+              <p className="ln-cloud-alert">
+                Enter the new phone number and account IDs, plus an access token
+                with permission to use them. Replacing the connection disables
+                sending for its {settings.campaignIds.length} assigned campaign
+                {settings.campaignIds.length === 1 ? "" : "s"}. Their history
+                and original sender assignments are preserved.
+              </p>
+            )}
+            <fieldset disabled={!editable || replacement === "review"}>
               <div className="ln-cloud-fields">
                 <label className="ln-field" htmlFor="cloud-phone-id">
                   Phone Number ID
@@ -596,9 +695,11 @@ function WhatsappCloudConnection() {
                   />
                 </label>
                 <label className="ln-field" htmlFor="cloud-access-token">
-                  {settings.tokenLast4
-                    ? "Replace access token"
-                    : "Access token"}
+                  {replacement
+                    ? "New access token"
+                    : settings.tokenLast4
+                      ? "Replace access token"
+                      : "Access token"}
                   <input
                     id="cloud-access-token"
                     type="password"
@@ -611,16 +712,18 @@ function WhatsappCloudConnection() {
                       edit(() => setAccessToken(event.target.value))
                     }
                     placeholder={
-                      settings.tokenLast4
+                      settings.tokenLast4 && !replacement
                         ? "Leave blank to keep the saved token"
                         : "Paste access token"
                     }
                     aria-describedby="cloud-token-help"
                   />
                   <small id="cloud-token-help">
-                    {settings.tokenLast4
-                      ? `Saved token ending in ${settings.tokenLast4}.`
-                      : "Stored securely. The saved token is never shown again."}
+                    {replacement
+                      ? "Required for the new connection. Stored securely and never shown again."
+                      : settings.tokenLast4
+                        ? `Saved token ending in ${settings.tokenLast4}.`
+                        : "Stored securely. The saved token is never shown again."}
                   </small>
                 </label>
                 <label className="ln-field" htmlFor="cloud-app-secret">
@@ -637,16 +740,19 @@ function WhatsappCloudConnection() {
                       edit(() => setAppSecret(event.target.value))
                     }
                     placeholder={
-                      settings.hasAppSecret
+                      settings.hasAppSecret &&
+                      (!replacement || appId.trim() === settings.appId)
                         ? "Leave blank to keep the saved secret"
                         : "Paste app secret"
                     }
                     aria-describedby="cloud-secret-help"
                   />
                   <small id="cloud-secret-help">
-                    {settings.hasAppSecret
-                      ? "An app secret is saved securely."
-                      : "Used to verify that incoming webhooks came from Meta."}
+                    {replacement && appId.trim() !== settings.appId
+                      ? "A new app secret is required when changing Meta apps."
+                      : settings.hasAppSecret
+                        ? "An app secret is saved securely."
+                        : "Used to verify that incoming webhooks came from Meta."}
                   </small>
                 </label>
               </div>
@@ -654,9 +760,13 @@ function WhatsappCloudConnection() {
                 <button
                   type="submit"
                   className="ln-button-primary"
-                  disabled={!canSave}
+                  disabled={replacement ? !canReplace : !canSave}
                 >
-                  {busy === "saving" ? "Saving…" : "Save credentials"}
+                  {replacement
+                    ? "Review replacement"
+                    : busy === "saving"
+                      ? "Saving…"
+                      : "Save credentials"}
                 </button>
                 <button
                   type="button"
@@ -695,10 +805,86 @@ function WhatsappCloudConnection() {
                 </button>
               </div>
             </fieldset>
+            {replacement === "review" && (
+              <section
+                className="ln-cloud-replacement-review"
+                aria-labelledby="cloud-replacement-heading"
+              >
+                <h4 id="cloud-replacement-heading">
+                  Review connection replacement
+                </h4>
+                <div className="ln-cloud-replacement-identities">
+                  <div>
+                    <h5>Current connection</h5>
+                    <dl>
+                      <dt>Phone Number ID</dt>
+                      <dd>{settings.phoneNumberId}</dd>
+                      <dt>WhatsApp Business Account ID</dt>
+                      <dd>{settings.wabaId}</dd>
+                      <dt>Meta App ID</dt>
+                      <dd>{settings.appId}</dd>
+                    </dl>
+                  </div>
+                  <div>
+                    <h5>New connection</h5>
+                    <dl>
+                      <dt>Phone Number ID</dt>
+                      <dd>{phoneNumberId.trim()}</dd>
+                      <dt>WhatsApp Business Account ID</dt>
+                      <dd>{wabaId.trim()}</dd>
+                      <dt>Meta App ID</dt>
+                      <dd>{appId.trim()}</dd>
+                    </dl>
+                  </div>
+                </div>
+                <p className="ln-cloud-help">
+                  Previous campaigns remain disabled and cannot be reassigned to
+                  this new connection. Their history is preserved. The new
+                  connection starts disabled and requires credential validation,
+                  a new callback URL and verify token in Meta, and a verified
+                  webhook before you can activate new campaigns. This action
+                  does not send a message.
+                </p>
+                <div className="ln-cloud-actions">
+                  <button
+                    type="button"
+                    className="ln-button-primary"
+                    disabled={!canReplace}
+                    onClick={replace}
+                  >
+                    {busy === "replacing"
+                      ? "Replacing…"
+                      : "Confirm replacement"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ln-button-secondary"
+                    disabled={!editable}
+                    onClick={() => setReplacement("editing")}
+                  >
+                    Edit replacement
+                  </button>
+                </div>
+              </section>
+            )}
+            {replacement && (
+              <div className="ln-cloud-actions">
+                <button
+                  type="button"
+                  className="ln-button-secondary"
+                  disabled={Boolean(busy)}
+                  onClick={cancelReplacement}
+                >
+                  Cancel replacement
+                </button>
+              </div>
+            )}
             <p className="ln-cloud-help">
-              {changed
-                ? "Save your changes before validating, testing, or activating Cloud API."
-                : "Validation checks the saved account and phone number with Meta. It does not send a message."}
+              {replacement
+                ? "Review and confirm the replacement before validating the new connection."
+                : changed
+                  ? "Save your changes before validating, testing, or activating Cloud API."
+                  : "Validation checks the saved account and phone number with Meta. It does not send a message."}
             </p>
           </form>
 
@@ -1108,7 +1294,7 @@ function WhatsappCloudConnection() {
                 <button
                   type="button"
                   className="ln-button-secondary"
-                  disabled={Boolean(busy) || stale}
+                  disabled={Boolean(busy) || stale || Boolean(replacement)}
                   onClick={() =>
                     void run("deactivating", async () => {
                       const value = await deactivateWhatsappCloud(

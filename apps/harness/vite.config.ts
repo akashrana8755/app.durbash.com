@@ -13,7 +13,10 @@ export default defineConfig(({ mode }) => {
 
   return {
     envDir: workspaceRoot,
-    plugins: [react(), whapAssets()],
+    plugins: [
+      react(),
+      ...(env.VITE_LOAN_DEPLOYMENT === "true" ? [] : [whapAssets()]),
+    ],
     server: {
       port: harnessPort,
       proxy: {

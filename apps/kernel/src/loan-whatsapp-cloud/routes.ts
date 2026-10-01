@@ -5,6 +5,7 @@ import type {
   LoanWhatsappCloudActivation,
   LoanWhatsappCloudCandidate,
   LoanWhatsappCloudRevision,
+  LoanWhatsappCloudReplacement,
   LoanWhatsappCloudService,
   LoanWhatsappCloudTestMessage,
 } from "./contracts.js";
@@ -29,6 +30,22 @@ const candidateSchema = Type.Object(
     wabaId: identifier,
     appId: identifier,
     accessToken: secret,
+    appSecret: secret,
+  },
+  { additionalProperties: false },
+);
+const replacementSchema = Type.Object(
+  {
+    revision,
+    connectionId: Type.String({ format: "uuid" }),
+    phoneNumberId: identifier,
+    wabaId: identifier,
+    appId: identifier,
+    accessToken: Type.String({
+      minLength: 16,
+      maxLength: 4096,
+      pattern: "^\\S+$",
+    }),
     appSecret: secret,
   },
   { additionalProperties: false },
@@ -112,6 +129,14 @@ export function registerLoanWhatsappCloudRoutes(
     reply.header("cache-control", "no-store");
     return deps.service.get(requireActor(request));
   });
+  app.post<{ Body: LoanWhatsappCloudReplacement }>(
+    `${url}/replace`,
+    { ...options, bodyLimit: 12_288, schema: { body: replacementSchema } },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      return deps.service.replace(requireActor(request), request.body);
+    },
+  );
   app.put<{ Body: LoanWhatsappCloudCandidate }>(
     url,
     { ...options, bodyLimit: 12_288, schema: { body: candidateSchema } },

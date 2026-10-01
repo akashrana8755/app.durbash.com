@@ -37,7 +37,14 @@ async function runService(name) {
   let args;
   let extra;
   if (name === "backend" || name === "knowledge-worker") {
-    extra = { ...env };
+    // This launcher is for simulator development, even if the protected
+    // configuration has been copied from an environment that enables Meta.
+    extra = {
+      ...env,
+      LOAN_WHATSAPP_ENABLED: "true",
+      LOAN_WHATSAPP_PROVIDER: "whap",
+      LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: "false",
+    };
     if (name === "backend") {
       try {
         extra.OPENAI_API_KEY = (

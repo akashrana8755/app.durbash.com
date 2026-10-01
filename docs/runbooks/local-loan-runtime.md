@@ -26,9 +26,18 @@ see [workspace OpenAI settings](loan-ai-provider.md). The legacy model key file
 is optional once workspace credentials are saved. Preserve the private
 encryption key alongside configuration backups, separately from database dumps.
 
-Owners can prepare **Settings → Connections → WhatsApp Cloud API** while Whap
-remains active. See [Cloud API setup](loan-whatsapp-cloud.md) for credentials,
-webhook requirements, template import and explicit live campaign activation.
+The local launcher always selects Whap and forces
+`LOAN_WHATSAPP_CLOUD_ALLOW_LIVE=false` for the backend and worker, overriding
+inherited or saved configuration. No Meta credentials are needed for local
+development. Production uses its separate Cloud API configuration and services;
+see [Cloud API setup](loan-whatsapp-cloud.md).
+
+Keep the same application code in both environments. Database contents,
+credentials, files and channel settings remain separate. After synchronizing
+code, apply any new migrations to the existing local database before restarting
+the backend and worker. Back up the database and protected configuration first;
+use a `pg_dump` version compatible with the PostgreSQL server. Do not run reset
+or sample seed commands during recovery.
 
 Set `LOAN_DOCUMENT_STORAGE_DIR` to the permanent `private-files` subdirectory.
 The launcher uses `whap-uploads` for simulator attachments and `logs` for private
@@ -55,9 +64,12 @@ node scripts/local-loan-runtime.mjs stop
 
 The portal is at `http://127.0.0.1:5173`, Whap UI at
 `http://127.0.0.1:3311`, and backend readiness at
-`http://127.0.0.1:3319/health/ready`. Use the protected access-token file to connect
-the portal. Never replace an existing database with a sample workspace during
-runtime recovery.
+`http://127.0.0.1:3319/health/ready`. Use staff sign-in when configured; the
+protected access-token file is only for the legacy authentication mode. Owners
+can also open Whap from **Account menu → Test with Whap**. A fictional test lead
+must belong to an active campaign with its conversation agent assigned.
+Never replace an existing database with a sample workspace during runtime
+recovery.
 
 Whap's upstream text store is still in memory: its display history does not
 survive a Whap restart. Durbash's PostgreSQL transcript survives independently.
@@ -70,3 +82,33 @@ resending anything. An earlier failed turn may hold later messages in order.
 Replay the original signed webhook with the same provider message ID, timestamp
 and content to reuse its saved admission. Do not replay a send marked `UNKNOWN`;
 follow the existing owner reconciliation flow instead.
+
+## Local verification — 1 October 2026
+
+The checkout was synchronized with production connection changes through
+`67391b4` while preserving the later campaign and dashboard UI changes. The
+local backend and worker could not start because their database was at migration
+62; applying the additive migrations 63 and 64 restored readiness. A PostgreSQL
+18 dump and protected configuration backup are retained under the private local
+runtime directory. The first backup attempt used PostgreSQL 16 `pg_dump`, which
+was incompatible with the local PostgreSQL 18 server; the successful dump was
+created after migration, before adding the test campaign.
+
+One fictional **Local Whap — Home loan test** campaign was added to the empty
+local workspace and explicitly activated for **Whap Local Test**. No knowledge
+sources or scheduled follow-ups were added for this conversation check.
+
+- Asking for the requested loan amount returned the CRM's ₹40,00,000 amount in
+  the Whap UI.
+- Requesting Hindi applied `update_contact_details` and
+  `save_conversation_summary`, followed by a second model round and a Hindi reply.
+- Both admissions completed with `RESPONSE_SENT`; both response turns reached
+  `SENT`, and two conversation-summary versions were saved.
+- All five LaunchAgents were running, and `/health/ready` reported current
+  migrations, a safe runtime role and an accepting backend.
+- Kernel and harness typechecks, harness build, and 92 focused Whap/Cloud API
+  unit tests passed. No production deployment was performed.
+
+This verifies local staff sign-in, inbound routing, context, actual model replies,
+CRM tools, summary persistence and simulator delivery. It does not certify OCR,
+RAG, timed follow-ups or live Meta delivery in this run.

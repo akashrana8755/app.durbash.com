@@ -1,4 +1,5 @@
 import type { ActorContext } from "@durbash/shared";
+import type { LoanMessageTemplate } from "@durbash/contracts";
 
 export type LoanWhatsappCloudErrorCode =
   | "INVALID_CREDENTIALS"
@@ -90,14 +91,40 @@ export interface LoanWhatsappCloudProbeResult {
   readonly providerMessageId?: string;
 }
 export interface LoanWhatsappCloudTemplate {
+  readonly supported?: boolean;
   readonly id: string;
   readonly name: string;
   readonly language: string;
   readonly category: string;
   readonly body: string;
   readonly parameters: readonly string[];
+  readonly parameterDescriptors?: readonly {
+    readonly component: "BODY" | "HEADER" | "BUTTON";
+    readonly parameter: string;
+    readonly buttonIndex?: number;
+  }[];
+  readonly status?: LoanMessageTemplate["status"];
+  readonly rejectionReason?: string;
+  readonly header?: LoanMessageTemplate["header"];
+  readonly footer?: string;
+  readonly buttons?: LoanMessageTemplate["buttons"];
 }
 export interface LoanWhatsappCloudProvider {
+  catalog?(
+    credentials: LoanWhatsappCloudCredentials,
+  ): Promise<readonly LoanWhatsappCloudTemplate[]>;
+  submitTemplate?(
+    credentials: LoanWhatsappCloudCredentials,
+    template: LoanMessageTemplate,
+  ): Promise<LoanWhatsappCloudTemplate>;
+  uploadTemplateSample?(
+    credentials: LoanWhatsappCloudCredentials,
+    input: {
+      readonly bytes: Uint8Array;
+      readonly mimeType: string;
+      readonly fileName: string;
+    },
+  ): Promise<{ readonly handle: string }>;
   templates?(
     credentials: LoanWhatsappCloudCredentials,
   ): Promise<readonly LoanWhatsappCloudTemplate[]>;
@@ -115,6 +142,22 @@ export interface LoanWhatsappCloudTestResult extends LoanWhatsappCloudProbeResul
   readonly settings: LoanWhatsappCloudSettings;
 }
 export interface LoanWhatsappCloudService {
+  submitTemplate(
+    actor: ActorContext,
+    input: { readonly templateId: string },
+  ): Promise<{ readonly templateId: string; readonly updated: number }>;
+  refreshTemplates(
+    actor: ActorContext,
+    input: { readonly templateId?: string },
+  ): Promise<{ readonly templateId?: string; readonly updated: number }>;
+  uploadTemplateSample(
+    actor: ActorContext,
+    input: {
+      readonly fileName: string;
+      readonly mimeType: string;
+      readonly base64: string;
+    },
+  ): Promise<{ readonly handle: string }>;
   importTemplate(
     actor: ActorContext,
     input: LoanWhatsappCloudRevision & { readonly templateId: string },

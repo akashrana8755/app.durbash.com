@@ -141,8 +141,58 @@ export interface MessageTemplate {
   name: string;
   language: string;
   category: "Marketing" | "Utility";
-  status: "Approved" | "Draft";
+  status:
+    | "Draft"
+    | "Pending"
+    | "Approved"
+    | "Rejected"
+    | "Paused"
+    | "Disabled"
+    | "Deleted"
+    | "In appeal";
   body: string;
+  header?: {
+    format: "TEXT" | "IMAGE" | "VIDEO" | "DOCUMENT";
+    text?: string;
+    exampleHandle?: string;
+    mediaUrl?: string;
+    filename?: string;
+  };
+  footer?: string;
+  buttons?: {
+    type: "QUICK_REPLY" | "URL" | "PHONE_NUMBER";
+    text: string;
+    url?: string;
+    phoneNumber?: string;
+  }[];
+  variableMappings?: {
+    component: "BODY" | "HEADER" | "BUTTON";
+    buttonIndex?: number;
+    parameter: string;
+    source:
+      | "contact.name"
+      | "contact.phone"
+      | "contact.email"
+      | "contact.city"
+      | "application.amount"
+      | "application.lender"
+      | "application.tenureMonths"
+      | "campaign.name"
+      | "campaign.product"
+      | "campaign.owner"
+      | "advisor.name"
+      | "literal";
+    sample: string;
+    value?: string;
+  }[];
+  meta?: {
+    id: string;
+    wabaId: string;
+    connectionId: string;
+    lastCheckedAt: string;
+    submittedAt?: string;
+    rejectionReason?: string;
+  };
 }
 export interface LibraryDocument {
   id: string;

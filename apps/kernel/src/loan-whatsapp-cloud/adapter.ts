@@ -4,6 +4,12 @@ import {
   canonicalWhatsappPhone,
 } from "../loan-whatsapp/webhook.js";
 import { CLOUD_WHATSAPP_OPERATION_TIMEOUT_MS } from "./timeouts.js";
+import {
+  cloudTemplateCreatePayload,
+  cloudTemplateDefinitionMatches,
+  cloudTemplateSendComponents,
+  type CloudTemplateDefinition,
+} from "./template-components.js";
 
 export const MAX_CLOUD_MEDIA_BYTES = 10 * 1024 * 1024;
 const MAX_JSON_BYTES = 256 * 1024;
@@ -27,6 +33,20 @@ export interface CloudApprovedTemplate {
   readonly category: string;
   readonly components: readonly Record<string, unknown>[];
 }
+export interface CloudCatalogTemplate extends CloudApprovedTemplate {
+  readonly status: string;
+  readonly rejectionReason?: string;
+}
+const templateStatuses = [
+  "PENDING",
+  "APPROVED",
+  "REJECTED",
+  "PAUSED",
+  "DISABLED",
+  "DELETED",
+  "IN_APPEAL",
+  "PENDING_DELETION",
+];
 
 /** Deliberately contains no upstream error body, URL, credentials, or cause. */
 export class CloudWhatsappAdapterError extends Error {
@@ -38,6 +58,45 @@ export class CloudWhatsappAdapterError extends Error {
 }
 
 export class CloudWhatsappTemplateUnavailableError extends CloudWhatsappAdapterError {}
+class CloudWhatsappHttpError extends CloudWhatsappAdapterError {
+  constructor(readonly httpStatus: number) {
+    super(`WhatsApp Cloud returned HTTP ${httpStatus}`);
+  }
+}
+/** A confirmed creation rejection is safe to retry after correcting the draft. */
+export class CloudWhatsappTemplateSubmissionRejectedError extends CloudWhatsappAdapterError {
+  readonly creationRejected = true;
+  readonly safeMessage =
+    "Meta rejected the template submission. Review its fields and connection permissions before trying again.";
+  constructor() {
+    super("Meta rejected the template submission");
+  }
+}
+
+function templatePreflightFailure(error: unknown): never {
+  if (error instanceof Error) {
+    if ("providerAttempted" in error && error.providerAttempted === false)
+      throw error;
+    // Keep routing and validation error identity; no messages POST has begun here.
+    try {
+      Object.defineProperty(error, "providerAttempted", {
+        value: false,
+        configurable: true,
+        enumerable: true,
+      });
+    } catch {
+      throw Object.assign(
+        new CloudWhatsappAdapterError("WhatsApp template preparation failed"),
+        { providerAttempted: false as const },
+      );
+    }
+    throw error;
+  }
+  throw Object.assign(
+    new CloudWhatsappAdapterError("WhatsApp template preparation failed"),
+    { providerAttempted: false as const },
+  );
+}
 
 function invalid(message = "Invalid WhatsApp Cloud response"): never {
   throw new CloudWhatsappAdapterError(message);
@@ -162,7 +221,11 @@ export function createCloudWhatsappAdapter(
     operationDeadline: number,
   ): Promise<Uint8Array> {
     const remainingMs = Math.min(timeoutMs, operationDeadline - Date.now());
-    if (remainingMs <= 0) return invalid("WhatsApp Cloud operation timed out");
+    if (remainingMs <= 0)
+      throw Object.assign(
+        new CloudWhatsappAdapterError("WhatsApp Cloud operation timed out"),
+        { providerAttempted: false as const },
+      );
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
@@ -183,7 +246,7 @@ export function createCloudWhatsappAdapter(
           });
           if (!response.ok) {
             await response.body?.cancel();
-            return invalid(`WhatsApp Cloud returned HTTP ${response.status}`);
+            throw new CloudWhatsappHttpError(response.status);
           }
           return await boundedBytes(response, limit, controller.signal);
         })(),
@@ -204,6 +267,10 @@ export function createCloudWhatsappAdapter(
       body?: unknown;
       form?: FormData;
       authorization?: string;
+      method?: "GET" | "POST";
+      raw?: Uint8Array;
+      headers?: Record<string, string>;
+      authorizationScheme?: "Bearer" | "OAuth";
     },
     operationDeadline: number,
   ): Promise<Record<string, unknown>> {
@@ -214,18 +281,26 @@ export function createCloudWhatsappAdapter(
       url.href,
       {
         method:
-          input.body === undefined && input.form === undefined ? "GET" : "POST",
+          input.method ??
+          (input.body === undefined &&
+          input.form === undefined &&
+          input.raw === undefined
+            ? "GET"
+            : "POST"),
         headers: {
-          authorization: `Bearer ${input.authorization ?? token}`,
+          authorization: `${input.authorizationScheme ?? "Bearer"} ${input.authorization ?? token}`,
           ...(input.body === undefined
             ? {}
             : { "content-type": "application/json" }),
+          ...input.headers,
         },
-        ...(input.form === undefined
-          ? input.body === undefined
-            ? {}
-            : { body: JSON.stringify(input.body) }
-          : { body: input.form }),
+        ...(input.raw !== undefined
+          ? { body: new Uint8Array(input.raw) }
+          : input.form === undefined
+            ? input.body === undefined
+              ? {}
+              : { body: JSON.stringify(input.body) }
+            : { body: input.form }),
       },
       MAX_JSON_BYTES,
       operationDeadline,
@@ -301,41 +376,77 @@ export function createCloudWhatsappAdapter(
     return invalid("WhatsApp Cloud pagination exceeds limit");
   }
 
-  async function listApprovedTemplates(
+  function catalogTemplate(
+    value: Record<string, unknown>,
+  ): CloudCatalogTemplate {
+    if (
+      !Array.isArray(value["components"]) ||
+      value["components"].length > 20 ||
+      !["MARKETING", "UTILITY", "AUTHENTICATION"].includes(
+        String(value["category"]),
+      ) ||
+      !templateStatuses.includes(String(value["status"]))
+    )
+      return invalid();
+    const reason = value["rejected_reason"];
+    if (
+      reason !== undefined &&
+      reason !== null &&
+      (typeof reason !== "string" ||
+        reason.length > 2000 ||
+        /[\p{Cc}]/u.test(reason) ||
+        reason.includes(token) ||
+        reason.includes(credentials.appSecret))
+    )
+      return invalid();
+    return {
+      id: cloudObjectId(value["id"]),
+      name: templateName(value["name"]),
+      language: languageCode(value["language"]),
+      category: value["category"] as string,
+      status: value["status"] as string,
+      components: value["components"].map(record),
+      ...(typeof reason === "string" && reason && reason !== "NONE"
+        ? { rejectionReason: reason.slice(0, 1000) }
+        : {}),
+    };
+  }
+
+  async function listTemplates(
     name?: string,
     operationDeadline = deadline(),
-  ): Promise<CloudApprovedTemplate[]> {
+  ): Promise<CloudCatalogTemplate[]> {
     const values = await allPages(
       `${wabaId}/message_templates`,
       {
-        fields: "id,name,language,status,category,components",
+        fields:
+          "id,name,language,status,category,components,rejected_reason,parameter_format",
         ...(name === undefined ? {} : { name: templateName(name) }),
       },
       operationDeadline,
     );
-    return values
-      .filter((value) => value["status"] === "APPROVED")
-      .map((value) => {
-        if (
-          !Array.isArray(value["components"]) ||
-          value["components"].length > 20 ||
-          typeof value["category"] !== "string"
-        )
-          return invalid();
-        return {
-          id: cloudObjectId(value["id"]),
-          name: templateName(value["name"]),
-          language: languageCode(value["language"]),
-          category: value["category"].slice(0, 64),
-          components: value["components"].map(record),
-        };
-      });
+    return values.map(catalogTemplate);
+  }
+  async function listApprovedTemplates(
+    name?: string,
+    operationDeadline = deadline(),
+  ): Promise<CloudApprovedTemplate[]> {
+    return (await listTemplates(name, operationDeadline))
+      .filter((value) => value.status === "APPROVED")
+      .map((template) => ({
+        id: template.id,
+        name: template.name,
+        language: template.language,
+        category: template.category,
+        components: template.components,
+      }));
   }
 
-  async function sendTemplate(
+  async function prepareTemplate(
     input: {
       recipient: string;
-      template: { name: string; language: string };
+      template: { name: string; language: string } | CloudTemplateDefinition;
+      variables?: Readonly<Record<string, string>>;
       parameters?: readonly (
         string | { text: string; parameterName?: string }
       )[];
@@ -344,7 +455,7 @@ export function createCloudWhatsappAdapter(
     },
     operationDeadline: number,
     templates?: readonly CloudApprovedTemplate[],
-  ): Promise<{ providerMessageId: string }> {
+  ): Promise<Record<string, unknown>> {
     const recipient = canonicalWhatsappPhone(input.recipient);
     const name = templateName(input.template.name);
     const language = languageCode(input.template.language);
@@ -395,24 +506,151 @@ export function createCloudWhatsappAdapter(
       throw new CloudWhatsappTemplateUnavailableError(
         "The WhatsApp test template must contain only static body text",
       );
-    return send(
-      {
-        to: recipient,
-        type: "template",
-        template: {
-          name,
-          language: { code: language },
-          ...(resolved.length
-            ? { components: [{ type: "body", parameters: resolved }] }
-            : {}),
-        },
+    let components: Record<string, unknown>[] = resolved.length
+      ? [{ type: "body", parameters: resolved }]
+      : [];
+    if ("body" in input.template) {
+      if (
+        !cloudTemplateDefinitionMatches(input.template, approved.components) ||
+        (input.template.category !== undefined &&
+          input.template.category.toUpperCase() !== approved.category)
+      )
+        throw new CloudWhatsappTemplateUnavailableError(
+          "The WhatsApp template definition does not match its approved version",
+        );
+      if (resolved.length)
+        return invalid(
+          "Specify resolved values instead of duplicate template parameters",
+        );
+      components = cloudTemplateSendComponents(
+        input.template,
+        input.variables ?? {},
+      );
+    } else if (
+      !input.requireStaticBody &&
+      approved.components.some((component) => component["type"] !== "BODY")
+    ) {
+      throw new CloudWhatsappTemplateUnavailableError(
+        "A complete template definition is required for rich WhatsApp templates",
+      );
+    }
+    return {
+      to: recipient,
+      type: "template",
+      template: {
+        name,
+        language: { code: language },
+        ...(components.length ? { components } : {}),
       },
-      operationDeadline,
-    );
+    };
+  }
+
+  async function sendTemplate(
+    input: Parameters<typeof prepareTemplate>[0],
+    operationDeadline: number,
+    templates?: readonly CloudApprovedTemplate[],
+  ): Promise<{ providerMessageId: string }> {
+    let payload: Record<string, unknown>;
+    try {
+      payload = await prepareTemplate(input, operationDeadline, templates);
+    } catch (error) {
+      templatePreflightFailure(error);
+    }
+    // Errors from this POST may represent an accepted send; never mark those as preflight failures.
+    return send(payload, operationDeadline);
   }
 
   return {
+    listTemplates: (name?: string) => listTemplates(name),
     listApprovedTemplates: (name?: string) => listApprovedTemplates(name),
+    async submitTemplate(
+      template: CloudTemplateDefinition,
+    ): Promise<CloudCatalogTemplate> {
+      const payload = cloudTemplateCreatePayload(template);
+      payload["name"] = templateName(template.name);
+      payload["language"] = languageCode(template.language);
+      let response: Record<string, unknown>;
+      try {
+        response = await graph(
+          `${wabaId}/message_templates`,
+          { body: payload },
+          deadline(),
+        );
+      } catch (error) {
+        if (
+          error instanceof CloudWhatsappHttpError &&
+          [400, 403, 404, 422].includes(error.httpStatus)
+        )
+          throw new CloudWhatsappTemplateSubmissionRejectedError();
+        throw error;
+      }
+      return catalogTemplate({
+        ...payload,
+        id: response["id"],
+        status: response["status"],
+        category: response["category"] ?? payload["category"],
+        rejected_reason: response["rejected_reason"],
+      });
+    },
+    async uploadTemplateSample(input: {
+      bytes: Uint8Array;
+      mimeType: string;
+      fileName: string;
+    }): Promise<{ handle: string }> {
+      if (
+        !(input.bytes instanceof Uint8Array) ||
+        !input.bytes.byteLength ||
+        input.bytes.byteLength > MAX_CLOUD_MEDIA_BYTES ||
+        ![
+          "application/pdf",
+          "image/jpeg",
+          "image/jpg",
+          "image/png",
+          "video/mp4",
+        ].includes(input.mimeType) ||
+        !input.fileName.trim() ||
+        input.fileName.length > 180 ||
+        /[\\/\p{Cc}]/u.test(input.fileName)
+      )
+        return invalid("Invalid WhatsApp template sample");
+      const operationDeadline = deadline();
+      const session = await graph(
+        `${appId}/uploads`,
+        {
+          method: "POST",
+          query: {
+            file_name: input.fileName,
+            file_length: String(input.bytes.byteLength),
+            file_type: input.mimeType,
+          },
+        },
+        operationDeadline,
+      );
+      const id = session["id"];
+      if (
+        typeof id !== "string" ||
+        !/^upload:[a-zA-Z0-9_:=-]{1,2048}(?:\?sig=[a-zA-Z0-9._~%=-]{1,2048})?$/u.test(
+          id,
+        )
+      )
+        return invalid("Invalid WhatsApp upload session");
+      const uploaded = await graph(
+        id,
+        {
+          raw: input.bytes,
+          authorizationScheme: "OAuth",
+          headers: {
+            file_offset: "0",
+            "content-type": "application/octet-stream",
+          },
+        },
+        operationDeadline,
+      );
+      const handle = uploaded["h"];
+      if (typeof handle !== "string" || !/^[^\s\p{Cc}]{1,4096}$/u.test(handle))
+        return invalid("Invalid WhatsApp template sample handle");
+      return { handle };
+    },
     async validateConnection(): Promise<{
       displayPhoneNumber: string;
       verifiedName: string;
@@ -561,12 +799,16 @@ export function createCloudWhatsappAdapter(
       ) => Omit<Parameters<typeof sendTemplate>[0], "recipient">;
     }): Promise<{ providerMessageId: string }> {
       const operationDeadline = deadline();
-      const templates = await listApprovedTemplates(
-        undefined,
-        operationDeadline,
-      );
+      let templates: readonly CloudApprovedTemplate[];
+      let resolved: Omit<Parameters<typeof sendTemplate>[0], "recipient">;
+      try {
+        templates = await listApprovedTemplates(undefined, operationDeadline);
+        resolved = input.resolve(templates);
+      } catch (error) {
+        templatePreflightFailure(error);
+      }
       return sendTemplate(
-        { recipient: input.recipient, ...input.resolve(templates) },
+        { recipient: input.recipient, ...resolved },
         operationDeadline,
         templates,
       );

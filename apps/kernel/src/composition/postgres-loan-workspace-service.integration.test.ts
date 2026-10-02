@@ -152,6 +152,94 @@ describe("PostgreSQL loan workspace persistence", () => {
     expect(joins.rows[0]).toEqual({ leads: 1, documents: 1, steps: 1 });
   });
 
+  it("keeps paused campaign templates readable while protecting provider status and content", async () => {
+    const actor = await createActor();
+    const data = exampleData();
+    await service.save(actor, { expectedRevision: 0, data });
+    const bound = {
+      ...data.templates[0]!,
+      status: "Paused" as const,
+      meta: {
+        id: "123456",
+        wabaId: "987654",
+        connectionId: randomUUID(),
+        lastCheckedAt: new Date().toISOString(),
+      },
+    };
+    await admin.query(
+      "UPDATE loan.templates SET payload=$3::jsonb WHERE workspace_id=$1 AND id=$2",
+      [actor.workspaceId, bound.id, JSON.stringify(bound)],
+    );
+    const loaded = await service.load(actor);
+    expect(loaded.data.templates[0]!.status).toBe("Paused");
+    for (const change of [
+      { status: "Approved" as const },
+      { body: "Changed provider body" },
+      { meta: undefined },
+    ]) {
+      const edited = structuredClone(loaded.data);
+      edited.templates[0] = {
+        ...edited.templates[0]!,
+        ...change,
+      } as LoanWorkspaceData["templates"][number];
+      // JSON snapshots omit undefined, as a browser attempting to drop linkage would.
+      await expect(
+        service.save(actor, {
+          expectedRevision: loaded.revision,
+          data: JSON.parse(JSON.stringify(edited)) as LoanWorkspaceData,
+        }),
+      ).rejects.toMatchObject({ code: "LOAN_WORKSPACE_INVALID" });
+    }
+    loaded.data.templates[0]!.variableMappings = [
+      {
+        component: "BODY",
+        parameter: "name",
+        source: "contact.name",
+        sample: "Review sample",
+      },
+    ];
+    expect(
+      (
+        await service.save(actor, {
+          expectedRevision: loaded.revision,
+          data: loaded.data,
+        })
+      ).data.templates[0]!.variableMappings,
+    ).toEqual(loaded.data.templates[0]!.variableMappings);
+  });
+
+  it("rejects browser-created Meta identities and preserves an unresolved submission", async () => {
+    const actor = await createActor();
+    const data = exampleData();
+    const forged = structuredClone(data);
+    forged.templates[0]!.meta = {
+      id: "123456",
+      wabaId: "987654",
+      connectionId: randomUUID(),
+      lastCheckedAt: new Date().toISOString(),
+    };
+    await expect(
+      service.save(actor, { expectedRevision: 0, data: forged }),
+    ).rejects.toMatchObject({ code: "LOAN_WORKSPACE_INVALID" });
+    await service.save(actor, { expectedRevision: 0, data });
+    await admin.query(
+      "INSERT INTO loan.whatsapp_template_submissions(workspace_id,connection_id,template_id,name,language,definition_hash,state) VALUES($1,$2,$3,$4,$5,$6,'SUBMITTING')",
+      [
+        actor.workspaceId,
+        randomUUID(),
+        data.templates[0]!.id,
+        data.templates[0]!.name,
+        data.templates[0]!.language,
+        "a".repeat(64),
+      ],
+    );
+    const changed = structuredClone(data);
+    changed.templates[0]!.body = "Another body";
+    await expect(
+      service.save(actor, { expectedRevision: 1, data: changed }),
+    ).rejects.toMatchObject({ code: "LOAN_WORKSPACE_INVALID" });
+  });
+
   it("isolates tenants with the same record IDs and rejects cross-tenant writes", async () => {
     const actorA = await createActor();
     const actorB = await createActor();

@@ -4,6 +4,7 @@ export * from "./health.js";
 export * from "./internal.js";
 export * from "./knowledge.js";
 export * from "./loan-workspace.js";
+export * from "./loan-template.js";
 export * from "./operations.js";
 export * from "./phase1.js";
 export * from "./knowledge-curation.js";

@@ -4,7 +4,7 @@ The production artifact supports staff sign-in, the loan workspace, RAG,
 WhatsApp Cloud messages, authenticated hosted Whap testing, AI responses/tools, document extraction, scheduled
 follow-ups and advisor queues. Features require explicit configuration; building
 or pushing the code does not enable messaging or deploy the application.
-The current artifact requires database schema **64**.
+The current artifact requires database schema **65**.
 
 ## Existing server layout
 
@@ -90,13 +90,14 @@ bash database-init.sh
 docker compose up -d --wait api knowledge-worker web
 ```
 
-The initializer applies all migrations through **64** and provisions existing
+The initializer applies all migrations through **65** and provisions existing
 workspace/service identities idempotently. It refuses conflicting identities
 and never creates demonstration customers. Do not run development seeds on the
 production database. Staff migrations are 0056–0057, AI settings 0058, profile
 names 0059, Cloud configuration 0060, durable incoming messages/receipts 0061,
 resumable campaign launches 0062, and explicitly enrolled hosted simulator
-campaigns/leads with a durable inbox 0063.
+campaigns/leads with a durable inbox 0063. Migration 0064 preserves retired Cloud
+connections; 0065 adds template submission reservations and status-event processing.
 
 Install the current inner web configuration with the web image and the additive
 `mailcow-app.conf` at the ingress path. Validate nginx before reloading:
@@ -108,7 +109,8 @@ docker exec mailcowdockerized-nginx-mailcow-1 nginx -s reload
 
 Reload nginx without restarting the Mailcow stack. Both proxy layers must allow
 the current staff, Cloud, advisor/human queue, outbound and file routes. Library
-uploads allow 15 MiB requests for 10 MiB base64 files. AI connection testing and
+uploads and template review-sample uploads allow 15 MiB requests for 10 MiB base64
+files. AI connection testing and
 Cloud management have longer route timeouts; ordinary requests remain bounded.
 Whap is retired from production. Both proxies return 404 for `/whap`,
 `/whap/*` and `/api/v1/loan-whap/*`; deployment builds omit simulator assets.
@@ -128,7 +130,8 @@ After configuration and deployment approval for real WhatsApp, enable the Cloud 
 worker and live LLM flags; enable extraction with the OpenAI OCR provider for
 scanned files. Maintain the independent automation identity. Restart only the
 application service whose protected configuration changed. Validate Meta
-credentials, register/verify the public HTTPS callback, subscribe to messages,
+credentials, register/verify the public HTTPS callback, subscribe to messages and
+`message_template_status_update`,
 and import supported approved templates. Activation and campaign launch are
 separate explicit Owner actions. Existing Whap campaigns remain simulator data;
 use a fresh live test campaign and consenting test recipients.
@@ -151,7 +154,7 @@ Systemd logs are local evidence, not external alerts. See
 ## Rollback
 
 Never rewrite applied migrations or remove the live PostgreSQL volume. Current
-API/worker artifacts require exact schema **64**. An application-only rollback
+API/worker artifacts require exact schema **65**. An application-only rollback
 is safe only if the previous release supports the installed schema. Otherwise,
 restore the pre-upgrade database **and matching files/configuration** into a
 separate recovery target, validate security grants and application access, then

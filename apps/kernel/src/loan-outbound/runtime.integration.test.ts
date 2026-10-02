@@ -29,6 +29,7 @@ import {
 import type { LibraryFile } from "../loan-library/contracts.js";
 import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
 import { cloudRoutingFailure } from "../loan-whatsapp-cloud/routing.js";
+import type { LoanResponseSender } from "../loan-response/contracts.js";
 
 const config = loadTestConfig();
 const admin = new pg.Client({
@@ -952,7 +953,9 @@ describe("operational local Whap sending", () => {
 describe("cloud outbound routing and delivery fences", () => {
   const cloudAccount = `meta:${randomUUID()}`;
   function cloudRuntime(
-    send = async () => ({ providerMessageId: `wamid.cloud.${randomUUID()}` }),
+    send: NonNullable<LoanResponseSender["sendTemplate"]> = async () => ({
+      providerMessageId: `wamid.cloud.${randomUUID()}`,
+    }),
   ) {
     const sender = { sendText: vi.fn(), sendTemplate: vi.fn(send) };
     const routing = { accountForCampaign: vi.fn(async () => cloudAccount) };
@@ -985,7 +988,12 @@ describe("cloud outbound routing and delivery fences", () => {
         status: "Approved",
         body: "Hello {{name}}, may I help with your {{loan_type}}?",
       },
-      variables: { name: "Rahul Test", loan_type: "Home loan" },
+      variables: {
+        name: "Rahul Test",
+        loan_type: "Home loan",
+        "BODY:name": "Rahul Test",
+        "BODY:loan_type": "Home loan",
+      },
     });
     expect(
       (await workspace.load(actor)).data.campaigns[0]?.leads[0]?.delivery,
@@ -1041,6 +1049,133 @@ describe("cloud outbound routing and delivery fences", () => {
         await admin.query("SELECT 1 FROM loan.messages WHERE workspace_id=$1", [
           actor.workspaceId,
         ])
+      ).rows,
+    ).toHaveLength(0);
+  });
+  it("resolves rich templates from the active lead and actual assigned advisor", async () => {
+    const actor = await fixture();
+    const snapshot = await workspace.load(actor);
+    snapshot.data.templates[0] = {
+      ...snapshot.data.templates[0]!,
+      body: "Hi {{1}}, your requested amount is {{2}}.",
+      header: { format: "TEXT", text: "Your advisor: {{1}}" },
+      buttons: [
+        { type: "URL", text: "Details", url: "https://example.test/{{1}}" },
+      ],
+      variableMappings: [
+        {
+          component: "BODY",
+          parameter: "1",
+          source: "contact.name",
+          sample: "Review customer",
+        },
+        {
+          component: "BODY",
+          parameter: "2",
+          source: "application.amount",
+          sample: "999999",
+        },
+        {
+          component: "HEADER",
+          parameter: "1",
+          source: "advisor.name",
+          sample: "Review advisor",
+        },
+        {
+          component: "BUTTON",
+          buttonIndex: 0,
+          parameter: "1",
+          source: "literal",
+          sample: "review",
+          value: "live offer",
+        },
+      ],
+    };
+    await workspace.save(actor, {
+      expectedRevision: snapshot.revision,
+      data: snapshot.data,
+    });
+    await admin.query(
+      "INSERT INTO loan.staff_lead_assignments(workspace_id,lead_id,principal_id,assigned_by_principal_id) VALUES($1,'lead-a',$2,$2)",
+      [actor.workspaceId, principal],
+    );
+    const { service, sender } = cloudRuntime();
+    const result = await launchAndProcess(service, actor, {
+      commandId: randomUUID(),
+      campaignId: "campaign-a",
+    });
+    expect(result.results[0]!.status).toBe("SENT");
+    const [delivery] = sender.sendTemplate.mock.calls[0]!;
+    expect(delivery.variables).toEqual(
+      expect.objectContaining({
+        "BODY:1": "Rahul Test",
+        "BODY:2": "100",
+        "HEADER:1": "Outbound test",
+        "BUTTON:0:1": "live offer",
+      }),
+    );
+    const messages = await workspace.listMessages(actor, {
+      contactId: "customer",
+      limit: "20",
+    });
+    expect(messages.messages[0]!.text).toBe(
+      "Hi Rahul Test, your requested amount is 100.",
+    );
+  });
+  it("blocks missing mapped values and media setup before creating a launch or send intent", async () => {
+    const actor = await fixture();
+    const snapshot = await workspace.load(actor);
+    snapshot.data.templates[0] = {
+      ...snapshot.data.templates[0]!,
+      body: "Hello {{1}}",
+      variableMappings: [
+        {
+          component: "BODY",
+          parameter: "1",
+          source: "advisor.name",
+          sample: "Review advisor",
+        },
+      ],
+    };
+    await workspace.save(actor, {
+      expectedRevision: snapshot.revision,
+      data: snapshot.data,
+    });
+    const { service, sender } = cloudRuntime();
+    await expect(
+      service.launch(actor, {
+        commandId: randomUUID(),
+        campaignId: "campaign-a",
+      }),
+    ).rejects.toMatchObject({
+      code: "LOAN_OUTBOUND_TEMPLATE_VARIABLE_MISSING",
+    });
+    const next = await workspace.load(actor);
+    next.data.templates[0] = {
+      ...next.data.templates[0]!,
+      body: "Static text",
+      header: { format: "IMAGE", exampleHandle: "review" },
+      variableMappings: [],
+    };
+    await workspace.save(actor, {
+      expectedRevision: next.revision,
+      data: next.data,
+    });
+    await expect(
+      service.launch(actor, {
+        commandId: randomUUID(),
+        campaignId: "campaign-a",
+      }),
+    ).rejects.toMatchObject({
+      code: "LOAN_OUTBOUND_TEMPLATE_DELIVERY_NOT_READY",
+    });
+    expect(sender.sendTemplate).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query(
+          "SELECT 1 FROM loan.outbound_commands WHERE workspace_id=$1 UNION ALL SELECT 1 FROM loan.outbound_launches WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
       ).rows,
     ).toHaveLength(0);
   });

@@ -6,6 +6,11 @@ import type { LoanMediaProvider } from "../loan-documents/contracts.js";
 import type { LoanWhatsappCloudRuntime } from "./contracts.js";
 import { createCloudWhatsappAdapter } from "./adapter.js";
 import { campaignMessagingAccount, cloudRoutingFailure } from "./routing.js";
+import {
+  cloudTemplateDefinitionMatches,
+  CloudTemplateDefinitionError,
+  cloudTemplateSendComponents,
+} from "./template-components.js";
 
 /** Exact account identity travels with every persisted send; never fall back between providers. */
 export function createManagedWhatsappTransport(input: {
@@ -86,7 +91,8 @@ export function createManagedWhatsappTransport(input: {
     },
     async sendTemplate(message) {
       await recipient(message.accountId, message.recipient, false);
-      const cloud = adapter(await connection(message.accountId));
+      const cloudRuntime = await connection(message.accountId);
+      const cloud = adapter(cloudRuntime);
       return cloud.sendResolvedTemplate({
         recipient: message.recipient,
         resolve: (templates) => {
@@ -111,29 +117,47 @@ export function createManagedWhatsappTransport(input: {
           if (candidates.length !== 1)
             throw cloudRoutingFailure("WHATSAPP_APPROVED_TEMPLATE_REQUIRED");
           const template = candidates[0]!;
-          const body = template.components.find((c) => c["type"] === "BODY");
-          // Only body text templates are supported by the app editor. Never omit provider-required components.
+          try {
+            if (
+              message.template.category.toUpperCase() !== template.category ||
+              !cloudTemplateDefinitionMatches(
+                message.template,
+                template.components,
+              )
+            )
+              throw cloudRoutingFailure(
+                "WHATSAPP_TEMPLATE_DEFINITION_MISMATCH",
+              );
+          } catch (error) {
+            if (error instanceof CloudTemplateDefinitionError)
+              throw cloudRoutingFailure(
+                "WHATSAPP_TEMPLATE_DEFINITION_MISMATCH",
+              );
+            throw error;
+          }
           if (
-            !body ||
-            body["text"] !== message.template.body ||
-            template.components.some((c) => c["type"] !== "BODY")
+            message.template.meta &&
+            (message.template.meta.connectionId !== cloudRuntime.connectionId ||
+              message.template.meta.wabaId !== cloudRuntime.wabaId ||
+              message.template.meta.id !== template.id)
           )
             throw cloudRoutingFailure("WHATSAPP_TEMPLATE_DEFINITION_MISMATCH");
-          const names = [
-            ...new Set(
-              [
-                ...message.template.body.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g),
-              ].map((m) => m[1]!),
-            ),
-          ];
-          if (names.some((name) => name !== "name" && name !== "loan_type"))
-            throw cloudRoutingFailure("WHATSAPP_TEMPLATE_VARIABLE_UNSUPPORTED");
+          try {
+            cloudTemplateSendComponents(message.template, message.variables);
+          } catch (error) {
+            if (error instanceof CloudTemplateDefinitionError)
+              throw cloudRoutingFailure(
+                "WHATSAPP_TEMPLATE_VARIABLE_UNSUPPORTED",
+              );
+            throw error;
+          }
           return {
-            template: { name: template.name, language: template.language },
-            parameters: names.map((name) => ({
-              text: message.variables[name as "name" | "loan_type"],
-              parameterName: name,
-            })),
+            template: {
+              ...message.template,
+              name: template.name,
+              language: template.language,
+            },
+            variables: message.variables,
           };
         },
       });

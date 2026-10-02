@@ -149,6 +149,7 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
           "LOAN_WORKSPACE_REVISION_CONFLICT",
           "This workspace changed in another session. Reload it before saving again.",
         );
+      await protectProviderTemplates(scope, request.data.templates);
       if (importing) {
         for (const collection of [...collections, "messages"]) {
           const result = await sql<{
@@ -368,6 +369,105 @@ export class PostgresLoanWorkspaceService implements LoanWorkspaceHttpService {
       };
     });
   }
+}
+
+/** Provider content/status comes from lifecycle operations, never browser snapshots. */
+async function protectProviderTemplates(
+  scope: TenantScope,
+  incoming: LoanWorkspaceData["templates"],
+): Promise<void> {
+  const db = tenantDatabase(scope);
+  const rows = await sql<{
+    payload: LoanWorkspaceData["templates"][number];
+  }>`SELECT payload FROM loan.templates WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
+    db,
+  );
+  const previous = new Map(
+    rows.rows.map((row) => [row.payload.id, row.payload]),
+  );
+  const configured =
+    await sql`SELECT 1 FROM loan.whatsapp_cloud_settings WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
+      db,
+    );
+  const reservations = await sql<{
+    template_id: string;
+  }>`SELECT template_id FROM loan.whatsapp_template_submissions WHERE workspace_id=${scope.workspaceId}::uuid AND state IN ('PREPARING','SUBMITTING','UNKNOWN')`.execute(
+    db,
+  );
+  for (const reservation of reservations.rows) {
+    const existing = previous.get(reservation.template_id);
+    const candidate = incoming.find(
+      (item) => item.id === reservation.template_id,
+    );
+    if (
+      !existing ||
+      !candidate ||
+      stableTemplateDefinition(existing, true) !==
+        stableTemplateDefinition(candidate, true)
+    )
+      throw invalidWorkspace(
+        "This template has a submission awaiting confirmation. Refresh its status before changing or removing its content.",
+      );
+  }
+  for (const template of incoming) {
+    const existing = previous.get(template.id);
+    if (!existing && (template.meta || template.id.startsWith("meta_")))
+      throw invalidWorkspace(
+        "Import Meta templates through Connections. Provider identity cannot be supplied by a workspace save.",
+      );
+    if (existing?.meta || existing?.id.startsWith("meta_")) {
+      if (
+        stableTemplateDefinition(existing) !==
+        stableTemplateDefinition(template)
+      )
+        throw invalidWorkspace(
+          "Submitted template content and approval status are managed by Meta. Save a new draft to change its content.",
+        );
+    } else if (
+      template.meta ||
+      (configured.rows.length &&
+        !template.name.startsWith("simulator_") &&
+        template.status !== "Draft")
+    ) {
+      throw invalidWorkspace(
+        "Save this template as a draft, then submit it to Meta for approval.",
+      );
+    }
+  }
+}
+function stableTemplateDefinition(
+  template: LoanWorkspaceData["templates"][number],
+  reserved = false,
+): string {
+  const { header } = template;
+  const protectedFields = { ...template };
+  delete protectedFields.variableMappings;
+  delete protectedFields.header;
+  const definition = {
+    ...protectedFields,
+    ...(header
+      ? {
+          header: {
+            format: header.format,
+            ...(header.text !== undefined ? { text: header.text } : {}),
+            ...(!reserved && header.exampleHandle !== undefined
+              ? { exampleHandle: header.exampleHandle }
+              : {}),
+          },
+        }
+      : {}),
+  };
+  const canonical = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(canonical)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([key, item]) => [key, canonical(item)]),
+          )
+        : value;
+  return JSON.stringify(canonical(definition));
 }
 
 async function lockWorkspace(scope: TenantScope): Promise<void> {

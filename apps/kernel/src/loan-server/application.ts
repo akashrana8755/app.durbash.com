@@ -63,18 +63,17 @@ import type { LoanAiProviderConfig } from "../loan-ai-provider/config.js";
 import { PostgresLoanAiProviderService } from "../composition/postgres-loan-ai-provider-service.js";
 import { PostgresLoanWhatsappCloudService } from "../composition/postgres-loan-whatsapp-cloud-service.js";
 import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
+import { PostgresLoanTemplateStatusInbox } from "../composition/postgres-loan-template-status-inbox.js";
+import { createLoanWhatsappCloudProvider } from "../loan-whatsapp-cloud/provider.js";
 import type { LoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
 import type {
   CloudWebhookConnection,
   CloudWhatsappStatus,
+  CloudTemplateStatusEvent,
 } from "../loan-whatsapp-cloud/webhook.js";
 import type { VerifiedWhatsappMessage } from "../loan-whatsapp/webhook.js";
 import type { LoanMediaProvider } from "../loan-documents/contracts.js";
 import type { LoanWhatsappCloudRuntime } from "../loan-whatsapp-cloud/contracts.js";
-import {
-  CloudWhatsappTemplateUnavailableError,
-  createCloudWhatsappAdapter,
-} from "../loan-whatsapp-cloud/adapter.js";
 import { createManagedWhatsappTransport } from "../loan-whatsapp-cloud/managed-transport.js";
 import {
   assertCloudAdmissionEnabled,
@@ -219,75 +218,18 @@ export async function createLoanApplication(
                 options.documents,
               ),
             },
-            {
-              validate: async (credentials) => {
-                try {
-                  await createCloudWhatsappAdapter(
-                    credentials,
-                  ).validateConnection();
-                  return { success: true, errorCode: null };
-                } catch {
-                  return { success: false, errorCode: "INVALID_CREDENTIALS" };
-                }
-              },
-              templates: async (credentials) => {
-                const templates =
-                  await createCloudWhatsappAdapter(
-                    credentials,
-                  ).listApprovedTemplates();
-                return templates
-                  .filter(
-                    (t) =>
-                      t.components.length === 1 &&
-                      t.components[0]?.["type"] === "BODY" &&
-                      typeof t.components[0]?.["text"] === "string",
-                  )
-                  .map((t) => ({
-                    id: t.id,
-                    name: t.name,
-                    language: t.language,
-                    category: t.category,
-                    body: t.components[0]!["text"] as string,
-                    parameters: [
-                      ...new Set(
-                        [
-                          ...(t.components[0]!["text"] as string).matchAll(
-                            /\{\{\s*([^{}]+?)\s*\}\}/g,
-                          ),
-                        ].map((m) => m[1]!),
-                      ),
-                    ],
-                  }));
-              },
-              sendTest: async (credentials, message) => {
-                try {
-                  const adapter = createCloudWhatsappAdapter(credentials);
-                  const result = await adapter.sendTemplate({
-                    recipient: message.recipient,
-                    template: {
-                      name: message.templateName,
-                      language: message.language,
-                    },
-                    requireStaticBody: true,
-                  });
-                  return { success: true, errorCode: null, ...result };
-                } catch (error) {
-                  return {
-                    success: false,
-                    errorCode:
-                      error instanceof CloudWhatsappTemplateUnavailableError
-                        ? "TEMPLATE_UNAVAILABLE"
-                        : "PROVIDER_UNAVAILABLE",
-                  };
-                }
-              },
-            },
+            createLoanWhatsappCloudProvider({
+              allowLive: options.whatsappCloud.allowLive,
+            }),
           )
         : undefined;
     const cloudConnection = async () =>
       cloudService?.resolveForRuntime(await automationActor());
     const cloudInbox = cloudService
       ? new PostgresLoanCloudInbox(unitOfWork)
+      : undefined;
+    const templateStatusInbox = cloudService
+      ? new PostgresLoanTemplateStatusInbox(unitOfWork)
       : undefined;
     const whapMedia =
       whatsapp && options.documents?.mediaBaseUrl
@@ -535,7 +477,7 @@ export async function createLoanApplication(
       resolveActor,
       ...(aiProviderService ? { aiProviderService } : {}),
       ...(cloudService ? { whatsappCloudService: cloudService } : {}),
-      ...(cloudService && cloudInbox
+      ...(cloudService && cloudInbox && templateStatusInbox
         ? {
             cloudWebhook: {
               resolveConnection: async (connectionId: string) => {
@@ -565,6 +507,14 @@ export async function createLoanApplication(
                   await automationActor(),
                   messages,
                   (connection as LoanWhatsappCloudRuntime).enabled,
+                );
+              },
+              onTemplateStatuses: async (
+                events: readonly CloudTemplateStatusEvent[],
+              ) => {
+                await templateStatusInbox.enqueue(
+                  await automationActor(),
+                  events,
                 );
               },
               onStatuses: async (statuses: readonly CloudWhatsappStatus[]) => {
@@ -736,6 +686,30 @@ export async function createLoanApplication(
           }, 2000)
         : undefined;
     cloudTimer?.unref();
+    let templateStatusRun: Promise<void> | undefined;
+    const templateStatusTimer =
+      templateStatusInbox && cloudService && config.automationPrincipalId
+        ? setInterval(() => {
+            if (templateStatusRun || !lifecycle.readiness().acceptingRequests)
+              return;
+            templateStatusRun = automationActor()
+              .then((actor) =>
+                templateStatusInbox.tick(actor, async (currentActor, event) =>
+                  cloudService.syncTemplateStatus(currentActor, event),
+                ),
+              )
+              .catch(() => {
+                http.log.warn(
+                  { code: "WHATSAPP_TEMPLATE_SYNC_WORKER_FAILED" },
+                  "Template status processing will retry",
+                );
+              })
+              .finally(() => {
+                templateStatusRun = undefined;
+              });
+          }, 2000)
+        : undefined;
+    templateStatusTimer?.unref();
     let simulatorRun: Promise<void> | undefined;
     const simulatorTimer =
       simulatorService && whatsappHandler
@@ -770,6 +744,8 @@ export async function createLoanApplication(
           if (followUpTimer !== undefined) clearInterval(followUpTimer);
           if (extractionTimer !== undefined) clearInterval(extractionTimer);
           if (cloudTimer !== undefined) clearInterval(cloudTimer);
+          if (templateStatusTimer !== undefined)
+            clearInterval(templateStatusTimer);
           if (simulatorTimer !== undefined) clearInterval(simulatorTimer);
           try {
             await http.close();
@@ -777,6 +753,7 @@ export async function createLoanApplication(
             await followUpRun;
             await extractionRun;
             await cloudRun;
+            await templateStatusRun;
             await simulatorRun;
           } finally {
             await database.destroy();

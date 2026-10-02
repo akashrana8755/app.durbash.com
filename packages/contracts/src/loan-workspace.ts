@@ -6,6 +6,7 @@ import {
 } from "@sinclair/typebox";
 
 import { IsoTimestampSchema } from "./common.js";
+import { LoanMessageTemplateSchema } from "./loan-template.js";
 
 export const LOAN_WORKSPACE_MAX_BYTES = 4 * 1024 * 1024;
 export const LOAN_AGENT_DOCUMENT_MAX_BYTES = 256 * 1024;
@@ -227,17 +228,7 @@ const agent = Type.Object(
   },
   closed,
 );
-const template = Type.Object(
-  {
-    id,
-    name: nonblank(),
-    language: nonblank(100),
-    category: Type.Union([Type.Literal("Marketing"), Type.Literal("Utility")]),
-    status: Type.Union([Type.Literal("Approved"), Type.Literal("Draft")]),
-    body: nonblank(20_000),
-  },
-  closed,
-);
+const template = LoanMessageTemplateSchema;
 const document = Type.Object(
   {
     id,
@@ -638,8 +629,8 @@ export function validateLoanWorkspaceReferences(
         const template = templates.get(step.templateId);
         if (!template || template.language !== step.language)
           return "A follow-up must reference a template in its selected language";
-        if (sequence.enabled && template.status !== "Approved")
-          return "Enabled follow-ups require approved templates";
+        // Provider approval can change asynchronously. Keep references readable;
+        // the outbound guard checks current readiness before every send.
       }
     }
   }

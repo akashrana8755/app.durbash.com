@@ -93,10 +93,86 @@ export function registerLoanWhatsappCloudRoutes(
       async (request: Parameters<preHandlerAsyncHookHandler>[0]) => {
         // Applied only after authentication. Fastify restores its normal timeout
         // when a keep-alive socket returns to the server after this response.
-        request.raw.socket.setTimeout(CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS);
+        request.raw.socket.setTimeout?.(CLOUD_WHATSAPP_MANAGEMENT_TIMEOUT_MS);
       },
     ],
   };
+  const templateIdSchema = Type.String({
+    minLength: 1,
+    maxLength: 128,
+    pattern: "^[a-zA-Z0-9_-]+$",
+  });
+  app.post<{ Body: { templateId: string } }>(
+    `${url}/templates/submit`,
+    {
+      ...providerOptions,
+      bodyLimit: 2048,
+      schema: {
+        body: Type.Object(
+          { templateId: templateIdSchema },
+          { additionalProperties: false },
+        ),
+      },
+    },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      return deps.service.submitTemplate(requireActor(request), request.body);
+    },
+  );
+  app.post<{ Body: { templateId?: string } }>(
+    `${url}/templates/refresh`,
+    {
+      ...providerOptions,
+      bodyLimit: 2048,
+      schema: {
+        body: Type.Object(
+          { templateId: Type.Optional(templateIdSchema) },
+          { additionalProperties: false },
+        ),
+      },
+    },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      return deps.service.refreshTemplates(requireActor(request), request.body);
+    },
+  );
+  app.post<{ Body: { fileName: string; mimeType: string; base64: string } }>(
+    `${url}/templates/sample`,
+    {
+      ...providerOptions,
+      bodyLimit: 14_100_000,
+      schema: {
+        body: Type.Object(
+          {
+            fileName: Type.String({
+              minLength: 1,
+              maxLength: 160,
+              pattern: "^[^/\\\\\\x00-\\x1f]+$",
+            }),
+            mimeType: Type.Union([
+              Type.Literal("application/pdf"),
+              Type.Literal("image/jpeg"),
+              Type.Literal("image/png"),
+              Type.Literal("video/mp4"),
+            ]),
+            base64: Type.String({
+              minLength: 4,
+              maxLength: 13_981_016,
+              pattern: "^[A-Za-z0-9+/]+={0,2}$",
+            }),
+          },
+          { additionalProperties: false },
+        ),
+      },
+    },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      return deps.service.uploadTemplateSample(
+        requireActor(request),
+        request.body,
+      );
+    },
+  );
   app.post<{ Body: LoanWhatsappCloudRevision & { templateId: string } }>(
     `${url}/templates/import`,
     {

@@ -1,3 +1,4 @@
+import type { MessageTemplate } from "./types";
 import { loanFetch, STAFF_SESSION } from "./staff-http";
 
 export type WhatsappCloudErrorCode =
@@ -57,6 +58,9 @@ export interface WhatsappCloudTemplate {
   category: string;
   body: string;
   parameters: string[];
+  header?: MessageTemplate["header"];
+  footer?: string;
+  buttons?: MessageTemplate["buttons"];
 }
 
 export interface WhatsappCloudTestResult {
@@ -218,7 +222,30 @@ async function request(
     );
   }
   if (!response.ok) {
-    // Use local messages, never provider errors that may contain credentials.
+    const payload: unknown = await response.json().catch(() => null);
+    const failure =
+      record(payload) && record(payload.error) ? payload.error : null;
+    const templateError =
+      suffix.startsWith("/templates/") &&
+      failure &&
+      typeof failure.code === "string" &&
+      [
+        "TEMPLATE_VALIDATION_FAILED",
+        "TEMPLATE_SUBMISSION_PENDING",
+        "TEMPLATE_NAME_CONFLICT",
+        "TEMPLATE_SUBMISSION_REJECTED",
+        "TEMPLATE_CONFIGURATION_CHANGED",
+        "TEMPLATE_UNAVAILABLE",
+        "PROVIDER_UNAVAILABLE",
+      ].some(
+        (code) =>
+          failure.code === code || String(failure.code).endsWith(`_${code}`),
+      ) &&
+      typeof failure.message === "string" &&
+      failure.message.length <= 1000
+        ? failure.message
+        : null;
+    // Only known application failures expose sanitized, actionable template messages.
     const message =
       response.status === 401
         ? "Sign in again to manage WhatsApp Cloud settings."
@@ -233,7 +260,10 @@ async function request(
               : response.status === 429
                 ? "Too many requests. Wait a moment before trying again."
                 : "WhatsApp Cloud settings are temporarily unavailable. Reload to try again.";
-    throw new WhatsappCloudRequestError(response.status, message);
+    throw new WhatsappCloudRequestError(
+      response.status,
+      templateError ?? message,
+    );
   }
   return response.json().catch(() => {
     throw invalidResponse();
@@ -333,27 +363,139 @@ export async function readWhatsappCloudTemplates(): Promise<
   const result = await request("GET", "/templates");
   if (!record(result) || !Array.isArray(result.templates))
     throw invalidResponse();
-  return result.templates.map((template: unknown) => {
+  return result.templates.map(parseWhatsappCloudTemplate);
+}
+
+export function parseWhatsappCloudTemplate(
+  template: unknown,
+): WhatsappCloudTemplate {
+  if (
+    !record(template) ||
+    ![
+      template.id,
+      template.name,
+      template.language,
+      template.category,
+      template.body,
+    ].every((field) => typeof field === "string") ||
+    !Array.isArray(template.parameters) ||
+    !template.parameters.every((parameter) => typeof parameter === "string")
+  )
+    throw invalidResponse();
+  let header: MessageTemplate["header"];
+  if (template.header !== undefined) {
     if (
-      !record(template) ||
-      ![
-        template.id,
-        template.name,
-        template.language,
-        template.category,
-        template.body,
-      ].every((field) => typeof field === "string") ||
-      !Array.isArray(template.parameters) ||
-      !template.parameters.every((parameter) => typeof parameter === "string")
+      !record(template.header) ||
+      !["TEXT", "IMAGE", "VIDEO", "DOCUMENT"].includes(
+        String(template.header.format),
+      ) ||
+      ["text", "exampleHandle", "mediaUrl", "filename"].some(
+        (key) =>
+          template.header &&
+          record(template.header) &&
+          template.header[key] !== undefined &&
+          typeof template.header[key] !== "string",
+      )
     )
       throw invalidResponse();
-    return {
-      id: template.id as string,
-      name: template.name as string,
-      language: template.language as string,
-      category: template.category as string,
-      body: template.body as string,
-      parameters: [...template.parameters] as string[],
+    const value = template.header;
+    header = {
+      format: value.format as NonNullable<MessageTemplate["header"]>["format"],
+      ...(typeof value.text === "string" ? { text: value.text } : {}),
+      ...(typeof value.exampleHandle === "string"
+        ? { exampleHandle: value.exampleHandle }
+        : {}),
+      ...(typeof value.mediaUrl === "string"
+        ? { mediaUrl: value.mediaUrl }
+        : {}),
+      ...(typeof value.filename === "string"
+        ? { filename: value.filename }
+        : {}),
     };
-  });
+  }
+  if (template.footer !== undefined && typeof template.footer !== "string")
+    throw invalidResponse();
+  let buttons: MessageTemplate["buttons"];
+  if (template.buttons !== undefined) {
+    if (!Array.isArray(template.buttons)) throw invalidResponse();
+    buttons = template.buttons.map((button: unknown) => {
+      if (
+        !record(button) ||
+        !["QUICK_REPLY", "URL", "PHONE_NUMBER"].includes(String(button.type)) ||
+        typeof button.text !== "string" ||
+        (button.url !== undefined && typeof button.url !== "string") ||
+        (button.phoneNumber !== undefined &&
+          typeof button.phoneNumber !== "string")
+      )
+        throw invalidResponse();
+      return {
+        type: button.type as NonNullable<
+          MessageTemplate["buttons"]
+        >[number]["type"],
+        text: button.text,
+        ...(typeof button.url === "string" ? { url: button.url } : {}),
+        ...(typeof button.phoneNumber === "string"
+          ? { phoneNumber: button.phoneNumber }
+          : {}),
+      };
+    });
+  }
+  return {
+    id: template.id as string,
+    name: template.name as string,
+    language: template.language as string,
+    category: template.category as string,
+    body: template.body as string,
+    parameters: [...template.parameters] as string[],
+    ...(header ? { header } : {}),
+    ...(typeof template.footer === "string" ? { footer: template.footer } : {}),
+    ...(buttons ? { buttons } : {}),
+  };
+}
+
+function parseTemplateUpdate(value: unknown): {
+  templateId?: string;
+  updated: number;
+} {
+  if (
+    !record(value) ||
+    !Number.isSafeInteger(value.updated) ||
+    Number(value.updated) < 0 ||
+    (value.templateId !== undefined && typeof value.templateId !== "string")
+  )
+    throw invalidResponse();
+  return {
+    updated: Number(value.updated),
+    ...(typeof value.templateId === "string"
+      ? { templateId: value.templateId }
+      : {}),
+  };
+}
+export async function submitWhatsappCloudTemplate(templateId: string) {
+  return parseTemplateUpdate(
+    await request("POST", "/templates/submit", { templateId }),
+  );
+}
+export async function refreshWhatsappCloudTemplates(templateId?: string) {
+  return parseTemplateUpdate(
+    await request(
+      "POST",
+      "/templates/refresh",
+      templateId ? { templateId } : {},
+    ),
+  );
+}
+export async function uploadWhatsappCloudTemplateSample(input: {
+  fileName: string;
+  mimeType: string;
+  base64: string;
+}) {
+  const value = await request("POST", "/templates/sample", input);
+  if (
+    !record(value) ||
+    typeof value.handle !== "string" ||
+    !value.handle.trim()
+  )
+    throw invalidResponse();
+  return { handle: value.handle };
 }

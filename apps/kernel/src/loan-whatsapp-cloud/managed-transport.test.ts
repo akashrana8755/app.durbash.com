@@ -74,6 +74,9 @@ const templateSend = {
   accountId: cloud.accountId,
   recipient: send.recipient,
   template: {
+    id: "template-1",
+    status: "Approved" as const,
+    category: "Utility" as const,
     name: template.name,
     language: "English",
     body: template.components[0]!.text,
@@ -291,6 +294,143 @@ describe("managed WhatsApp runtime policy", () => {
     );
     await expect(transport.sendTemplate!(templateSend)).rejects.toMatchObject({
       code: "WHATSAPP_APPROVED_TEMPLATE_REQUIRED",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends an approved media header and dynamic URL with the saved provider identity", async () => {
+    const { transport, fetcher } = setup({ recent: false });
+    const richTemplate = {
+      ...templateSend.template,
+      body: "Hello {{1}}",
+      header: {
+        format: "DOCUMENT" as const,
+        mediaUrl: "https://example.com/loan.pdf",
+        filename: "loan.pdf",
+      },
+      footer: "Durbash",
+      buttons: [
+        {
+          type: "URL" as const,
+          text: "View",
+          url: "https://example.com/loan/{{1}}",
+        },
+        { type: "QUICK_REPLY" as const, text: "Interested" },
+      ],
+      meta: {
+        id: template.id,
+        connectionId: cloud.connectionId,
+        wabaId: cloud.wabaId,
+        lastCheckedAt: "2026-10-01T00:00:00Z",
+      },
+    };
+    fetcher
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                ...template,
+                components: [
+                  { type: "HEADER", format: "DOCUMENT" },
+                  { type: "BODY", text: richTemplate.body },
+                  { type: "FOOTER", text: richTemplate.footer },
+                  {
+                    type: "BUTTONS",
+                    buttons: [
+                      {
+                        type: "URL",
+                        text: "View",
+                        url: "https://example.com/loan/{{1}}",
+                      },
+                      { type: "QUICK_REPLY", text: "Interested" },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(response());
+    await transport.sendTemplate!({
+      ...templateSend,
+      template: richTemplate,
+      variables: { "BODY:1": "Customer", "BUTTON:0:1": "lead-id" },
+    });
+    expect(
+      JSON.parse(fetcher.mock.calls[1]?.[1]?.body as string),
+    ).toMatchObject({
+      template: {
+        components: [
+          {
+            type: "header",
+            parameters: [
+              {
+                type: "document",
+                document: {
+                  link: richTemplate.header.mediaUrl,
+                  filename: "loan.pdf",
+                },
+              },
+            ],
+          },
+          { type: "body", parameters: [{ type: "text", text: "Customer" }] },
+          {
+            type: "button",
+            sub_type: "url",
+            index: "0",
+            parameters: [{ type: "text", text: "lead-id" }],
+          },
+        ],
+      },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks missing runtime values as a pre-send failure", async () => {
+    const { transport, fetcher } = setup();
+    fetcher.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [template] })),
+    );
+    await expect(
+      transport.sendTemplate!({
+        ...templateSend,
+        variables: { name: "Customer" },
+      }),
+    ).rejects.toMatchObject({
+      code: "WHATSAPP_TEMPLATE_VARIABLE_UNSUPPORTED",
+      providerAttempted: false,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { id: "9999" },
+    { connectionId: "another-connection" },
+    { wabaId: "5555" },
+  ])("blocks a changed saved Meta template identity %#", async (changed) => {
+    const { transport, fetcher } = setup();
+    fetcher.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [template] })),
+    );
+    await expect(
+      transport.sendTemplate!({
+        ...templateSend,
+        template: {
+          ...templateSend.template,
+          meta: {
+            id: template.id,
+            connectionId: cloud.connectionId,
+            wabaId: cloud.wabaId,
+            lastCheckedAt: "2026-10-01T00:00:00Z",
+            ...changed,
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "WHATSAPP_TEMPLATE_DEFINITION_MISMATCH",
+      providerAttempted: false,
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });

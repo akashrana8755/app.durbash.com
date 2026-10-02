@@ -40,6 +40,8 @@ import {
 } from "../loan-whatsapp-cloud/routing.js";
 import type { LoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
 import type { LoanWhatsappCloudProbeResult } from "../loan-whatsapp-cloud/contracts.js";
+import type { LoanMessageTemplate } from "@durbash/contracts";
+import { PostgresLoanTemplateStatusInbox } from "./postgres-loan-template-status-inbox.js";
 const database = loadTestConfig();
 const admin = new pg.Client({
   connectionString: database.database.migrationUrl!,
@@ -72,6 +74,9 @@ const provider = {
   validate: vi.fn<() => Promise<LoanWhatsappCloudProbeResult>>(),
   sendTest: vi.fn<() => Promise<LoanWhatsappCloudProbeResult>>(),
   templates: vi.fn(),
+  catalog: vi.fn(),
+  submitTemplate: vi.fn(),
+  uploadTemplateSample: vi.fn(),
 };
 async function createActor(
   role: "OWNER" | "OPERATOR" | "SERVICE",
@@ -202,6 +207,11 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
       providerMessageId: "wamid.test",
     });
     provider.templates.mockReset().mockResolvedValue([]);
+    provider.catalog.mockReset().mockResolvedValue([]);
+    provider.submitTemplate.mockReset();
+    provider.uploadTemplateSample
+      .mockReset()
+      .mockResolvedValue({ handle: "test-sample-handle" });
     service = new PostgresLoanWhatsappCloudService(uow, config, provider);
   });
   afterEach(async () => {
@@ -1028,13 +1038,17 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
           [tenant],
         )
       ).rows[0]!.payload,
-    ).toEqual({
+    ).toMatchObject({
       id: "meta_12345",
       name: "home_loan",
       language: "en_US",
       category: "Marketing",
       status: "Approved",
       body: template.body,
+      meta: {
+        id: template.id,
+        wabaId: candidate.wabaId,
+      },
     });
     expect(
       (
@@ -1168,5 +1182,460 @@ describe("WhatsApp Cloud tenant settings and live activation fences", () => {
       disabled.validate(owner, { revision: 2 }),
     ).rejects.toMatchObject({ code: "LIVE_DISABLED" });
     expect((await disabled.resolveForRuntime(automation))?.enabled).toBe(false);
+  });
+  async function savedDraft(overrides: Partial<LoanMessageTemplate> = {}) {
+    const draft: LoanMessageTemplate = {
+      id: "draft-template",
+      name: "loan_update",
+      language: "en_US",
+      category: "Utility",
+      status: "Draft",
+      body: "Hello {{1}}",
+      variableMappings: [
+        {
+          component: "BODY",
+          parameter: "1",
+          source: "contact.name",
+          sample: "Sample Customer",
+        },
+      ],
+      ...overrides,
+    };
+    await admin.query(
+      "INSERT INTO loan.templates(workspace_id,id,position,payload) VALUES($1,$2,0,$3)",
+      [tenant, draft.id, JSON.stringify(draft)],
+    );
+    return draft;
+  }
+  async function storedTemplate(id: string) {
+    return (
+      await admin.query<{ payload: LoanMessageTemplate }>(
+        "SELECT payload FROM loan.templates WHERE workspace_id=$1 AND id=$2",
+        [tenant, id],
+      )
+    ).rows[0]!.payload;
+  }
+  function canonicalTemplate(
+    draft: LoanMessageTemplate,
+    status: "Pending" | "Approved" | "Rejected" | "Paused" = "Pending",
+  ) {
+    return {
+      id: "654321",
+      name: draft.name,
+      language: draft.language,
+      category: draft.category.toUpperCase(),
+      body: draft.body,
+      parameters: ["1"],
+      status,
+      ...(draft.header ? { header: draft.header } : {}),
+      ...(draft.footer ? { footer: draft.footer } : {}),
+      ...(draft.buttons ? { buttons: draft.buttons } : {}),
+    };
+  }
+  it("reserves one provider POST across concurrent submissions and reconciles timeout without another POST", async () => {
+    await service.save(owner, candidate);
+    const draft = await savedDraft();
+    let release!: () => void, started!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const posted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    provider.submitTemplate.mockImplementationOnce(async () => {
+      started();
+      await pending;
+      throw new Error("unknown private response");
+    });
+    const first = service
+      .submitTemplate(owner, { templateId: draft.id })
+      .catch((e: unknown) => e);
+    await posted;
+    await expect(
+      service.submitTemplate(owner, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_SUBMISSION_PENDING" });
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(1);
+    release();
+    expect(await first).toMatchObject({ code: "TEMPLATE_SUBMISSION_PENDING" });
+    await expect(
+      service.submitTemplate(owner, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_SUBMISSION_PENDING" });
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(1);
+    provider.catalog.mockResolvedValue([canonicalTemplate(draft, "Approved")]);
+    expect(
+      await service.submitTemplate(owner, { templateId: draft.id }),
+    ).toEqual({ templateId: draft.id, updated: 1 });
+    expect(await storedTemplate(draft.id)).toMatchObject({
+      status: "Approved",
+      variableMappings: draft.variableMappings,
+      meta: { id: "654321", wabaId: candidate.wabaId },
+    });
+    expect(
+      (
+        await admin.query(
+          "SELECT state FROM loan.whatsapp_template_submissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows,
+    ).toEqual([{ state: "DONE" }]);
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(1);
+  });
+  it("validates saved draft mappings and fresh Owner membership before any provider operation", async () => {
+    await service.save(owner, candidate);
+    const draft = await savedDraft({ variableMappings: [] });
+    await expect(
+      service.submitTemplate(owner, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_VALIDATION_FAILED" });
+    await expect(
+      service.submitTemplate(manager, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "WHATSAPP_CLOUD_FORBIDDEN" });
+    await expect(
+      service.uploadTemplateSample(manager, {
+        fileName: "sample.pdf",
+        mimeType: "application/pdf",
+        base64: "cGRm",
+      }),
+    ).rejects.toMatchObject({ code: "WHATSAPP_CLOUD_FORBIDDEN" });
+    await expect(
+      service.uploadTemplateSample(owner, {
+        fileName: "../sample.pdf",
+        mimeType: "application/pdf",
+        base64: "cGRm",
+      }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_VALIDATION_FAILED" });
+    expect(provider.submitTemplate).not.toHaveBeenCalled();
+    expect(provider.catalog).not.toHaveBeenCalled();
+    expect(provider.uploadTemplateSample).not.toHaveBeenCalled();
+  });
+  it("refreshes all statuses, binds exact legacy IDs, and preserves local mappings and media", async () => {
+    await service.save(owner, candidate);
+    const runtime = (await service.resolveForRuntime(automation))!;
+    const draft = await savedDraft({
+      id: "meta_654321",
+      status: "Approved",
+      header: {
+        format: "DOCUMENT",
+        mediaUrl: "https://files.example.test/guide.pdf",
+        filename: "guide.pdf",
+      },
+    });
+    const other = {
+      ...draft,
+      id: "wrong-connection",
+      meta: {
+        id: "654321",
+        wabaId: "111111",
+        connectionId: runtime.connectionId,
+        lastCheckedAt: new Date().toISOString(),
+      },
+    };
+    await admin.query(
+      "INSERT INTO loan.templates(workspace_id,id,position,payload) VALUES($1,$2,1,$3)",
+      [tenant, other.id, JSON.stringify(other)],
+    );
+    provider.catalog.mockResolvedValue([
+      {
+        ...canonicalTemplate(draft, "Rejected"),
+        header: { format: "DOCUMENT" },
+        rejectionReason: "Review failed",
+      },
+    ]);
+    expect(await service.refreshTemplates(owner, {})).toEqual({ updated: 1 });
+    expect(await storedTemplate(draft.id)).toMatchObject({
+      status: "Rejected",
+      header: draft.header,
+      variableMappings: draft.variableMappings,
+      meta: {
+        id: "654321",
+        wabaId: candidate.wabaId,
+        connectionId: runtime.connectionId,
+        rejectionReason: "Review failed",
+      },
+    });
+    expect(await storedTemplate(other.id)).toEqual(other);
+    provider.catalog.mockResolvedValue([canonicalTemplate(draft, "Approved")]);
+    await service.refreshTemplates(owner, { templateId: draft.id });
+    expect((await storedTemplate(draft.id)).meta).not.toHaveProperty(
+      "rejectionReason",
+    );
+    provider.catalog.mockResolvedValue([]);
+    await service.refreshTemplates(owner, { templateId: draft.id });
+    expect((await storedTemplate(draft.id)).status).toBe("Deleted");
+  });
+  it("fences connection replacement and concurrent template edits during canonical fetch", async () => {
+    await service.save(owner, candidate);
+    const draft = await savedDraft({ id: "meta_654321", status: "Approved" });
+    provider.catalog.mockImplementationOnce(async () => {
+      await admin.query(
+        "UPDATE loan.templates SET payload=jsonb_set(payload,'{body}','\"Changed body\"'::jsonb) WHERE workspace_id=$1 AND id=$2",
+        [tenant, draft.id],
+      );
+      return [canonicalTemplate(draft, "Paused")];
+    });
+    expect(await service.refreshTemplates(owner, {})).toEqual({ updated: 0 });
+    expect((await storedTemplate(draft.id)).body).toBe("Changed body");
+    provider.catalog.mockImplementationOnce(async () => {
+      const settings = await service.get(owner);
+      await service.replace(owner, {
+        ...candidate,
+        revision: settings.revision,
+        connectionId: settings.connectionId!,
+        phoneNumberId: "111111111",
+        wabaId: "222222222",
+        accessToken: "new-private-token-long-enough",
+      });
+      return [canonicalTemplate(draft, "Paused")];
+    });
+    await expect(service.refreshTemplates(owner, {})).rejects.toMatchObject({
+      code: "TEMPLATE_CONFIGURATION_CHANGED",
+    });
+    expect((await storedTemplate(draft.id)).status).toBe("Approved");
+  });
+  it("durably deduplicates webhook updates and fetches canonical status with lease retries only when queued", async () => {
+    await service.save(owner, candidate);
+    const runtime = (await service.resolveForRuntime(automation))!;
+    const draft = await savedDraft({ id: "meta_654321", status: "Approved" });
+    const inbox = new PostgresLoanTemplateStatusInbox(uow);
+    const callback = (
+      actor: ActorContext,
+      event: {
+        connectionId: string;
+        wabaId: string;
+        providerTemplateId: string;
+      },
+    ) => service.syncTemplateStatus(actor, event);
+    await inbox.tick(automation, callback);
+    expect(provider.catalog).not.toHaveBeenCalled();
+    const event = {
+      connectionId: runtime.connectionId,
+      wabaId: runtime.wabaId,
+      providerTemplateId: "654321",
+      event: "APPROVED",
+      payloadHash: createHash("sha256").update("template-event").digest("hex"),
+    };
+    await inbox.enqueue(automation, [event, event]);
+    expect(
+      (
+        await admin.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM loan.whatsapp_template_status_inbox WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows[0]!.count,
+    ).toBe(1);
+    provider.catalog.mockRejectedValueOnce(
+      new Error("private provider failure"),
+    );
+    await inbox.tick(automation, callback);
+    expect(
+      (
+        await admin.query(
+          "SELECT state,last_error_code FROM loan.whatsapp_template_status_inbox WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows[0],
+    ).toEqual({ state: "PENDING", last_error_code: "PROVIDER_UNAVAILABLE" });
+    await admin.query(
+      "UPDATE loan.whatsapp_template_status_inbox SET available_at=clock_timestamp() WHERE workspace_id=$1",
+      [tenant],
+    );
+    // Even an older APPROVED event loads Meta's current PAUSED state.
+    provider.catalog.mockResolvedValue([canonicalTemplate(draft, "Paused")]);
+    await Promise.all([
+      inbox.tick(automation, callback),
+      inbox.tick(automation, callback),
+    ]);
+    expect(provider.catalog).toHaveBeenCalledTimes(2);
+    expect((await storedTemplate(draft.id)).status).toBe("Paused");
+    expect(
+      (
+        await admin.query(
+          "SELECT state,attempts FROM loan.whatsapp_template_status_inbox WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows[0],
+    ).toEqual({ state: "DONE", attempts: 2 });
+    await inbox.enqueue(automation, [
+      {
+        ...event,
+        connectionId: randomUUID(),
+        payloadHash: createHash("sha256").update("retired-event").digest("hex"),
+      },
+    ]);
+    await inbox.tick(automation, callback);
+    expect(provider.catalog).toHaveBeenCalledTimes(2);
+  });
+  it("allows corrected drafts to retry only after a definite provider creation rejection", async () => {
+    await service.save(owner, candidate);
+    const draft = await savedDraft();
+    provider.submitTemplate.mockRejectedValueOnce({
+      creationRejected: true,
+      safeMessage: "Rejected",
+      privateDetails: "do not expose",
+    });
+    await expect(
+      service.submitTemplate(owner, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_SUBMISSION_REJECTED" });
+    expect(
+      (
+        await admin.query(
+          "SELECT state FROM loan.whatsapp_template_submissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows,
+    ).toEqual([{ state: "REJECTED" }]);
+    const corrected = {
+      ...draft,
+      name: "corrected_loan_update",
+      body: "Dear {{1}}, ask about your loan.",
+    };
+    await admin.query(
+      "UPDATE loan.templates SET payload=$3::jsonb WHERE workspace_id=$1 AND id=$2",
+      [tenant, draft.id, JSON.stringify(corrected)],
+    );
+    provider.submitTemplate.mockResolvedValueOnce(canonicalTemplate(corrected));
+    expect(
+      await service.submitTemplate(owner, { templateId: draft.id }),
+    ).toEqual({ templateId: draft.id, updated: 1 });
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(2);
+    expect(await storedTemplate(draft.id)).toMatchObject({
+      name: corrected.name,
+      body: corrected.body,
+      status: "Pending",
+    });
+  });
+  it("retries safe preflight failure but preserves unsupported linked provider IDs", async () => {
+    await service.save(owner, candidate);
+    const draft = await savedDraft();
+    provider.catalog.mockRejectedValueOnce(new Error("preflight unavailable"));
+    await expect(
+      service.submitTemplate(owner, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_SUBMISSION_PENDING" });
+    expect(provider.submitTemplate).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query(
+          "SELECT state FROM loan.whatsapp_template_submissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows,
+    ).toEqual([{ state: "PREPARING" }]);
+    provider.submitTemplate.mockResolvedValueOnce(
+      canonicalTemplate(draft, "Approved"),
+    );
+    await service.submitTemplate(owner, { templateId: draft.id });
+    const before = await storedTemplate(draft.id);
+    provider.catalog.mockResolvedValue([
+      {
+        ...canonicalTemplate(draft),
+        supported: false,
+        body: "",
+        parameters: [],
+      },
+    ]);
+    expect(
+      await service.refreshTemplates(owner, { templateId: draft.id }),
+    ).toEqual({ templateId: draft.id, updated: 0 });
+    expect(await storedTemplate(draft.id)).toEqual(before);
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(1);
+  });
+  it("unlocks a preflight name conflict for correction without issuing a provider POST", async () => {
+    await service.save(owner, candidate);
+    const draft = await savedDraft();
+    const conflict = {
+      ...canonicalTemplate(draft, "Approved"),
+      body: "Different existing message",
+    };
+    provider.catalog.mockResolvedValue([conflict]);
+    await expect(
+      service.submitTemplate(owner, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_NAME_CONFLICT" });
+    expect(provider.submitTemplate).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query(
+          "SELECT state FROM loan.whatsapp_template_submissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows,
+    ).toEqual([{ state: "REJECTED" }]);
+    const corrected = { ...draft, name: "available_loan_update" };
+    await admin.query(
+      "UPDATE loan.templates SET payload=$3::jsonb WHERE workspace_id=$1 AND id=$2",
+      [tenant, draft.id, JSON.stringify(corrected)],
+    );
+    provider.submitTemplate.mockResolvedValueOnce(canonicalTemplate(corrected));
+    expect(
+      await service.submitTemplate(owner, { templateId: draft.id }),
+    ).toEqual({ templateId: draft.id, updated: 1 });
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(1);
+  });
+  it("preserves a newer canonical webhook approval while the original Pending submission response completes", async () => {
+    await service.save(owner, candidate);
+    const runtime = (await service.resolveForRuntime(automation))!;
+    const draft = await savedDraft();
+    let reconciled: LoanMessageTemplate | undefined;
+    provider.submitTemplate.mockImplementationOnce(async () => {
+      const staleResponse = canonicalTemplate(draft, "Pending");
+      provider.catalog.mockResolvedValue([
+        canonicalTemplate(draft, "Approved"),
+      ]);
+      await service.syncTemplateStatus(automation, {
+        connectionId: runtime.connectionId,
+        wabaId: runtime.wabaId,
+        providerTemplateId: staleResponse.id,
+      });
+      reconciled = await storedTemplate(draft.id);
+      return staleResponse;
+    });
+    expect(
+      await service.submitTemplate(owner, { templateId: draft.id }),
+    ).toEqual({ templateId: draft.id, updated: 0 });
+    expect(await storedTemplate(draft.id)).toEqual(reconciled);
+    expect((await storedTemplate(draft.id)).status).toBe("Approved");
+    expect(
+      (
+        await admin.query<{ revision: number }>(
+          "SELECT revision::int AS revision FROM loan.workspaces WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows[0]!.revision,
+    ).toBe(2);
+    expect(
+      (
+        await admin.query(
+          "SELECT state,provider_template_id FROM loan.whatsapp_template_submissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows,
+    ).toEqual([{ state: "DONE", provider_template_id: "654321" }]);
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(1);
+  });
+  it("rejects a conflicting canonical provider ID instead of overwriting its newer binding", async () => {
+    await service.save(owner, candidate);
+    const draft = await savedDraft();
+    let reconciled: LoanMessageTemplate | undefined;
+    provider.submitTemplate.mockImplementationOnce(async () => {
+      const staleResponse = canonicalTemplate(draft, "Pending");
+      provider.catalog.mockResolvedValue([
+        { ...canonicalTemplate(draft, "Approved"), id: "999999" },
+      ]);
+      await service.refreshTemplates(owner, { templateId: draft.id });
+      reconciled = await storedTemplate(draft.id);
+      return staleResponse;
+    });
+    await expect(
+      service.submitTemplate(owner, { templateId: draft.id }),
+    ).rejects.toMatchObject({ code: "TEMPLATE_CONFIGURATION_CHANGED" });
+    expect(await storedTemplate(draft.id)).toEqual(reconciled);
+    expect((await storedTemplate(draft.id)).meta?.id).toBe("999999");
+    expect(
+      (
+        await admin.query(
+          "SELECT state,provider_template_id FROM loan.whatsapp_template_submissions WHERE workspace_id=$1",
+          [tenant],
+        )
+      ).rows,
+    ).toEqual([{ state: "DONE", provider_template_id: "999999" }]);
+    expect(provider.submitTemplate).toHaveBeenCalledTimes(1);
   });
 });

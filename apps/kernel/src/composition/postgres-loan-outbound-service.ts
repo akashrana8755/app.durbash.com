@@ -8,7 +8,12 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
-import type { LoanWorkspaceData } from "@durbash/contracts";
+import {
+  resolveLoanTemplateValues,
+  renderLoanTemplateText,
+  validateLoanTemplateDelivery,
+  type LoanWorkspaceData,
+} from "@durbash/contracts";
 import {
   applicationFailure,
   principalId,
@@ -221,7 +226,19 @@ export class PostgresLoanOutboundService {
         )
           throw failure("LEAD_NOT_READY");
         crmPhone(target.contact.phone);
-        renderTemplate(template, target.contact, campaign);
+        boundedWhatsappText(
+          renderLoanTemplateText(
+            template.body,
+            "BODY",
+            await templateValues(
+              scope,
+              template,
+              target.contact,
+              target.lead,
+              campaign,
+            ),
+          ),
+        );
         const stageEnteredAt =
           target.lead.stageEnteredAt ?? this.clock.now().toISOString();
         if (!target.lead.stageEnteredAt)
@@ -754,7 +771,7 @@ async function guard(
   recipient: string;
   text: string;
   template: LoanWorkspaceData["templates"][number] | null;
-  variables: { name: string; loan_type: string };
+  variables: Record<string, string>;
   document?: LibraryFile;
   bytes?: Uint8Array;
 }> {
@@ -859,6 +876,9 @@ async function guard(
   const template = input.templateId
     ? await readTemplate(scope, input.templateId)
     : null;
+  const variables = template
+    ? await templateValues(scope, template, row.contact, row.lead, row.campaign)
+    : {};
   const file = input.libraryDocumentId
     ? await library?.loadForSendInScope(actor, scope, {
         libraryDocumentId: input.libraryDocumentId,
@@ -868,7 +888,9 @@ async function guard(
     : undefined;
   if (input.libraryDocumentId && !file) throw failure("DOCUMENT_UNAVAILABLE");
   const text = template
-    ? renderTemplate(template, row.contact, row.campaign)
+    ? boundedWhatsappText(
+        renderLoanTemplateText(template.body, "BODY", variables),
+      )
     : boundedWhatsappText(
         file && !input.text?.trim()
           ? file.document.fileName
@@ -890,7 +912,7 @@ async function guard(
     recipient: crmPhone(row.contact.phone),
     text,
     template,
-    variables: { name: row.contact.name, loan_type: row.campaign.product },
+    variables,
     ...file,
   };
 }
@@ -1039,16 +1061,34 @@ async function readTemplate(
     throw failure("TEMPLATE_NOT_READY");
   return rows.rows[0].payload;
 }
-function renderTemplate(
+async function templateValues(
+  scope: TenantScope,
   template: LoanWorkspaceData["templates"][number],
   contact: LoanWorkspaceData["contacts"][number],
+  lead: LoanWorkspaceData["applications"][number],
   campaign: Campaign,
-): string {
-  const text = template.body
-    .replace(/\{\{\s*name\s*\}\}/g, contact.name)
-    .replace(/\{\{\s*loan_type\s*\}\}/g, campaign.product);
-  if (/\{\{|\}\}/.test(text)) throw failure("TEMPLATE_VARIABLE_UNSUPPORTED");
-  return boundedWhatsappText(text);
+): Promise<Record<string, string>> {
+  const deliveryError = validateLoanTemplateDelivery(template);
+  if (deliveryError) throw failure("TEMPLATE_DELIVERY_NOT_READY");
+  const advisor = template.variableMappings?.some(
+    (mapping) => mapping.source === "advisor.name",
+  )
+    ? await sql<{
+        name: string;
+      }>`SELECT COALESCE(binding.display_name,principal.display_name) AS name FROM loan.staff_lead_assignments assignment JOIN iam.principals principal ON principal.principal_id=assignment.principal_id JOIN iam.workspace_memberships membership ON membership.workspace_id=assignment.workspace_id AND membership.principal_id=assignment.principal_id LEFT JOIN loan.staff_bindings binding ON binding.workspace_id=assignment.workspace_id AND binding.principal_id=assignment.principal_id WHERE assignment.workspace_id=${scope.workspaceId}::uuid AND assignment.lead_id=${lead.id} AND membership.status='ACTIVE'`.execute(
+        tenantDatabase(scope),
+      )
+    : undefined;
+  try {
+    return resolveLoanTemplateValues(template, {
+      contact,
+      application: lead,
+      campaign,
+      ...(advisor?.rows[0]?.name ? { advisorName: advisor.rows[0].name } : {}),
+    });
+  } catch {
+    throw failure("TEMPLATE_VARIABLE_MISSING");
+  }
 }
 async function persistSent(
   scope: TenantScope,
@@ -1175,7 +1215,12 @@ function failure(
     code: `LOAN_OUTBOUND_${code}`,
     category,
     retryable,
-    safeMessage: "The local WhatsApp outbound command could not be completed.",
+    safeMessage:
+      code === "TEMPLATE_VARIABLE_MISSING"
+        ? "A required template field is missing. Check the variable mappings and this lead's information."
+        : code === "TEMPLATE_DELIVERY_NOT_READY"
+          ? "Complete the template's delivery settings, including the media URL for a media header, before sending."
+          : "The local WhatsApp outbound command could not be completed.",
   });
 }
 

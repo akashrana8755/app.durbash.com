@@ -8,7 +8,7 @@ import {
   type TenantScope,
   type TenantUnitOfWork,
 } from "@durbash/shared";
-import type { LoanMessage } from "@durbash/contracts";
+import { renderLoanTemplateText, type LoanMessage } from "@durbash/contracts";
 import type {
   LoanPrivateFileStore,
   LoanMediaProvider,
@@ -504,13 +504,10 @@ export class PostgresLoanSimulatorService implements LoanSimulatorHttpService {
         return { providerMessageId: `simulator:${randomUUID()}` };
       },
       sendTemplate: async (input) => {
-        const rendered = input.template.body.replace(
-          /\{\{\s*([^{}]+?)\s*\}\}/gu,
-          (_match, name: string) => {
-            if (name !== "name" && name !== "loan_type")
-              throw failure("LOAN_SIMULATOR_TEMPLATE_INVALID", "VALIDATION");
-            return input.variables[name];
-          },
+        const rendered = renderLoanTemplateText(
+          input.template.body,
+          "BODY",
+          input.variables,
         );
         boundedWhatsappText(rendered);
         await recipient(input.accountId, input.recipient);

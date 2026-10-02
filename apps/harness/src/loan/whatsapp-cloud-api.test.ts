@@ -11,6 +11,10 @@ import {
   saveWhatsappCloudSettings,
   sendWhatsappCloudTest,
   validateWhatsappCloudSettings,
+  parseWhatsappCloudTemplate,
+  submitWhatsappCloudTemplate,
+  refreshWhatsappCloudTemplates,
+  uploadWhatsappCloudTemplateSample,
   type WhatsappCloudSettings,
 } from "./whatsapp-cloud-api";
 
@@ -325,5 +329,161 @@ describe("Owner WhatsApp Cloud settings transport", () => {
     await expect(validateWhatsappCloudSettings(1)).rejects.toThrow(
       "could not be read",
     );
+  });
+});
+
+describe("template lifecycle transport", () => {
+  it.each([
+    [
+      "TEMPLATE_NAME_CONFLICT",
+      409,
+      "Meta already has this template name. Use another name.",
+    ],
+    [
+      "TEMPLATE_SUBMISSION_REJECTED",
+      422,
+      "Meta rejected the submission. Review the template fields.",
+    ],
+  ])(
+    "preserves actionable safeMessage for %s",
+    async (code, status, message) => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValue(
+            Response.json({ error: { code, message } }, { status }),
+          ),
+      );
+      await expect(
+        submitWhatsappCloudTemplate("saved-template"),
+      ).rejects.toThrow(message);
+    },
+  );
+
+  const providerTemplate = {
+    id: "123",
+    name: "welcome",
+    language: "en",
+    category: "MARKETING",
+    body: "Hello {{1}}",
+    parameters: ["1"],
+  };
+  it("preserves rich content and strips unrecognized provider fields", () => {
+    const rich = {
+      ...providerTemplate,
+      header: {
+        format: "DOCUMENT",
+        mediaUrl: "https://example.com/file.pdf",
+        filename: "guide.pdf",
+      },
+      footer: "Durbash",
+      buttons: [
+        { type: "URL", text: "Apply", url: "https://example.com/{{1}}" },
+      ],
+    };
+    expect(
+      parseWhatsappCloudTemplate({
+        ...rich,
+        accessToken: "private",
+        header: { ...rich.header, accessToken: "private" },
+      }),
+    ).toEqual(rich);
+    expect(() =>
+      parseWhatsappCloudTemplate({ ...rich, header: { format: "EXECUTABLE" } }),
+    ).toThrow("could not be read");
+  });
+  it("submits only persisted IDs, refreshes explicitly and uploads samples separately", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ templateId: "saved-template", updated: 1 }),
+      )
+      .mockResolvedValueOnce(Response.json({ updated: 2 }))
+      .mockResolvedValueOnce(
+        Response.json({ handle: "sample-handle", accessToken: "private" }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    expect(await submitWhatsappCloudTemplate("saved-template")).toEqual({
+      templateId: "saved-template",
+      updated: 1,
+    });
+    expect(await refreshWhatsappCloudTemplates()).toEqual({ updated: 2 });
+    expect(
+      await uploadWhatsappCloudTemplateSample({
+        fileName: "sample.pdf",
+        mimeType: "application/pdf",
+        base64: "eA==",
+      }),
+    ).toEqual({ handle: "sample-handle" });
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/loan-whatsapp-cloud/templates/submit",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ templateId: "saved-template" }),
+        headers: { "Content-Type": "application/json", "X-Durbash-CSRF": "1" },
+      }),
+    );
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/loan-whatsapp-cloud/templates/refresh",
+      expect.objectContaining({ method: "POST", body: "{}" }),
+    );
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it("shows known sanitized validation failures without echoing arbitrary provider errors", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json(
+            {
+              error: {
+                code: "LOAN_TEMPLATE_VALIDATION_FAILED",
+                message: "Add a sample for every variable.",
+              },
+            },
+            { status: 422 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          Response.json(
+            {
+              error: {
+                code: "UNKNOWN_PROVIDER_ERROR",
+                message: "secret-access-token",
+              },
+            },
+            { status: 422 },
+          ),
+        ),
+    );
+    await expect(submitWhatsappCloudTemplate("saved")).rejects.toThrow(
+      "Add a sample for every variable.",
+    );
+    await expect(submitWhatsappCloudTemplate("saved")).rejects.not.toThrow(
+      "secret-access-token",
+    );
+  });
+  it("rejects malformed lifecycle response counts and empty sample handles", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ updated: -1 }))
+        .mockResolvedValueOnce(Response.json({ handle: "" })),
+    );
+    await expect(refreshWhatsappCloudTemplates()).rejects.toThrow(
+      "could not be read",
+    );
+    await expect(
+      uploadWhatsappCloudTemplateSample({
+        fileName: "s.pdf",
+        mimeType: "application/pdf",
+        base64: "eA==",
+      }),
+    ).rejects.toThrow("could not be read");
   });
 });

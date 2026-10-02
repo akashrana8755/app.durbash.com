@@ -43,7 +43,10 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
     activate = vi.fn(),
     deactivate = vi.fn(),
     revealVerifyToken = vi.fn(),
-    templates = vi.fn();
+    templates = vi.fn(),
+    submitTemplate = vi.fn(),
+    refreshTemplates = vi.fn(),
+    uploadTemplateSample = vi.fn();
   beforeEach(() => {
     vi.resetAllMocks();
     get.mockResolvedValue({ revision: 0, tokenLast4: null });
@@ -57,6 +60,9 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
       revision: 1,
     });
     templates.mockResolvedValue({ templates: [] });
+    submitTemplate.mockResolvedValue({ templateId: "draft-1", updated: 1 });
+    refreshTemplates.mockResolvedValue({ updated: 2 });
+    uploadTemplateSample.mockResolvedValue({ handle: "sample-handle" });
     app = Fastify({ connectionTimeout: 50, keepAliveTimeout: 5000 });
     app.setValidatorCompiler(TypeBoxValidatorCompiler);
     app.decorateRequest("actor", null);
@@ -74,6 +80,9 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
         deactivate,
         revealVerifyToken,
         templates,
+        submitTemplate,
+        refreshTemplates,
+        uploadTemplateSample,
         importTemplate: vi.fn(),
         resolveForRuntime: vi.fn(),
         resolveForWebhook: vi.fn(),
@@ -97,6 +106,13 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
       ["GET", "", undefined],
       ["GET", "/templates", undefined],
       ["POST", "/templates/import", { revision: 1, templateId: "12345" }],
+      ["POST", "/templates/submit", { templateId: "draft-1" }],
+      ["POST", "/templates/refresh", {}],
+      [
+        "POST",
+        "/templates/sample",
+        { fileName: "sample.pdf", mimeType: "application/pdf", base64: "cGRm" },
+      ],
       ["PUT", "", candidate],
       [
         "POST",
@@ -128,6 +144,61 @@ describe("WhatsApp Cloud owner control-plane routes", () => {
     expect(get).not.toHaveBeenCalled();
     expect(revealVerifyToken).not.toHaveBeenCalled();
     expect(sendTest).not.toHaveBeenCalled();
+  });
+  it("forwards lifecycle operations through the authenticated Owner context", async () => {
+    const headers = { authorization: "owner" };
+    for (const [path, payload, expected] of [
+      [
+        "submit",
+        { templateId: "draft-1" },
+        { templateId: "draft-1", updated: 1 },
+      ],
+      ["refresh", {}, { updated: 2 }],
+      [
+        "sample",
+        { fileName: "sample.pdf", mimeType: "application/pdf", base64: "cGRm" },
+        { handle: "sample-handle" },
+      ],
+    ] as const) {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/loan-whatsapp-cloud/templates/${path}`,
+        headers,
+        payload,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.json()).toEqual(expected);
+    }
+    expect(submitTemplate).toHaveBeenCalledWith(actor, {
+      templateId: "draft-1",
+    });
+    expect(refreshTemplates).toHaveBeenCalledWith(actor, {});
+    expect(uploadTemplateSample).toHaveBeenCalledWith(actor, {
+      fileName: "sample.pdf",
+      mimeType: "application/pdf",
+      base64: "cGRm",
+    });
+    for (const payload of [
+      {
+        fileName: "../private.pdf",
+        mimeType: "application/pdf",
+        base64: "cGRm",
+      },
+      { fileName: "sample.html", mimeType: "text/html", base64: "cGRm" },
+    ]) {
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/v1/loan-whatsapp-cloud/templates/sample",
+            headers,
+            payload,
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+    expect(uploadTemplateSample).toHaveBeenCalledTimes(1);
   });
   it("uses actor context and never caches settings or the explicit token reveal", async () => {
     const headers = { authorization: "owner" };

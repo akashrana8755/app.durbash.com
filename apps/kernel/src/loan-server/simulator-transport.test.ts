@@ -45,7 +45,14 @@ describe("hosted simulator transport isolation", () => {
     });
     await transport.sendTemplate!({
       ...identity,
-      template: { name: "sample", language: "English", body: "Hello {{name}}" },
+      template: {
+        id: "sample",
+        name: "sample",
+        language: "English",
+        body: "Hello {{name}}",
+        category: "Marketing",
+        status: "Approved",
+      },
       variables: { name: "Test", loan_type: "Home" },
     });
     await transport.download({

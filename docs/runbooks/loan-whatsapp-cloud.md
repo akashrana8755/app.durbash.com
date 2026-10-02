@@ -16,15 +16,16 @@ separate actions. Activation does not launch a campaign.
    app, token permissions, account and phone ownership. No message is sent.
 3. Configure a public HTTPS origin on the server, then copy the displayed callback
    URL and reveal/copy its verify token into Meta. Subscribe the app to the WABA
-   and to the `messages` webhook field. Meta's verification GET must succeed.
+   and to the `messages` and `message_template_status_update` webhook fields.
+   Meta's verification GET must succeed.
    Reload settings to see the verified status. Localhost cannot receive Meta
    callbacks directly; a deliberately configured HTTPS tunnel can be used for
    local testing. The app does not create or expose a tunnel automatically.
 4. Load approved templates. **Add template to workspace** imports supported Meta
    templates into Templates; select them in campaigns and funnel follow-ups.
-   This version supports Marketing/Utility BODY-only templates with static text
-   or named `{{name}}` and `{{loan_type}}` variables. Headers, buttons, numbered
-   variables and other parameter names require additional editor/mapping support.
+   Marketing/Utility templates support text, image, video and document headers,
+   body, footer, quick replies, website and call buttons. Map numbered or named
+   variables to CRM, active-lead, campaign and assigned-advisor fields in Templates.
    Local simulator approval is never accepted as Meta approval.
 5. Optionally choose a static approved template and a specific recipient, then
    click **Send test message**. This sends one real template message; it does not
@@ -75,10 +76,11 @@ Investigate an interrupted request before retrying; a timeout alone is not proof
 of completion. Completed probes from older releases are recognized from their
 durable validation timestamp or audited test completion.
 
-Deployment requires schema **64** before starting the API and worker artifacts.
+Deployment requires schema **65** before starting the API and worker artifacts.
 Migration 0064 adds the immutable, tenant-scoped retirement archive without
 changing any existing connection or campaign. Back up the database and wrapping
-key before migration. An application rollback must also support schema 64; do
+key before migration. Migration 0065 adds durable template submission reservations
+and a template-status inbox. An application rollback must also support schema 65; do
 not delete archived rows or restore old settings as a rollback shortcut after a
 replacement. Production callback/payment/token setup is performed separately
 from deployment and does not authorize campaign outreach.
@@ -120,6 +122,12 @@ paths with access logging disabled; these changes do not deploy automatically.
 - Migration 0061: durable `loan.whatsapp_cloud_inbox` and sanitized
   `loan.whatsapp_cloud_receipts`. Webhooks verify the exact raw-body HMAC, WABA
   and phone ID before committing events and returning success.
+- Migration 0065: `loan.whatsapp_template_submissions` and
+  `loan.whatsapp_template_status_inbox`, both tenant-scoped with RLS. Submission
+  reservations prevent duplicate provider creation after timeout or restart.
+  Authenticated template events commit before webhook acknowledgment; a leased
+  worker fetches canonical status and retries failed processing. Idle ticks make
+  no Meta requests, and there is no periodic Meta status polling.
 - A two-second worker claims inbox events with a database lease, then uses the
   existing admission → documents → context → tools → response pipeline. Retries
   preserve the provider message ID; admissions and send intents deduplicate.
@@ -139,6 +147,45 @@ paths with access logging disabled; these changes do not deploy automatically.
   provide message delivery status without modifying the append-only transcript.
   Campaign launch delivery changes only after a receipt, never just HTTP success.
   Out-of-order receipts cannot downgrade a delivered/read message.
+
+## Create and manage templates
+
+1. In **Templates**, build the message and preview its header, body, footer and
+   buttons. Use lowercase names and a Meta language code (`en`, `hi`, etc.).
+   Body/header variables may be named or numbered; numbered variables start at
+   `{{1}}` in each component. A dynamic website button supports trailing `{{1}}`,
+   including when the message body uses named variables.
+2. Choose a value source and review sample for every variable. Review samples
+   are used only for preview and Meta review. Actual sends resolve the customer's
+   active lead, campaign and assigned staff advisor. Missing required values
+   block sending; no model call or guessed value is used. Fixed values must be
+   entered explicitly. Existing `{{name}}`/`{{loan_type}}` templates keep working.
+3. For a media header, upload a PDF, JPEG/PNG or MP4 sample for review (up to
+   10 MB). Configure the HTTPS media URL separately for actual delivery. A review
+   upload handle is not a customer-delivery media URL; Meta fetches that delivery
+   URL. Both deployment proxies must include the 15 MiB sample-upload route.
+4. **Save draft**, wait for **Saved**, then choose **Submit to Meta** as the Owner.
+   Saving alone never submits. Durbash uses the saved connection's WABA. Pending
+   templates cannot send; approval is granted by Meta. Submitted content remains
+   read-only, while mappings and delivery media remain editable. Create a new
+   draft/name to change submitted message content.
+5. Status events update Approved, Pending, Rejected, Paused, Disabled, Deleted or
+   In appeal, including the provider's review reason and last checked timestamp.
+   **Refresh statuses** (all linked templates) or **Refresh status** (one template)
+   fetches all provider states rather than just Approved. Browser metadata refresh
+   displays saved status changes using the existing workspace refresh mechanism.
+6. Every live send rechecks the canonical approved definition and exact account
+   identity. Status changes do not break existing campaign/funnel references;
+   runtime guards stop sends for templates that are no longer approved. Unsupported
+   provider template types remain unsupported and cannot be silently simplified.
+
+Submission retries after an uncertain provider POST only reconcile by name and
+language; they never issue a second creation POST. A confirmed validation rejection
+or a pre-submission name conflict lets the Owner correct the draft. Unknown outcomes
+remain fenced until Meta's catalog confirms the result. The feature does not enable
+subscriptions in Meta automatically: configure `message_template_status_update`
+for the exact connection's callback when deploying.
+
 - Known local pre-send refusals cancel/suppress the send; uncertain network or
   commit outcomes remain UNKNOWN and require the existing reconciliation flow.
   They are never automatically retried as a new send.

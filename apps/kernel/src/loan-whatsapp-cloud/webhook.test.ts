@@ -62,8 +62,64 @@ function signed(value: unknown) {
   };
 }
 const path = `/webhooks/loan-whatsapp/cloud/${connection.connectionId}`;
+function templateEnvelope(
+  wabaId = connection.wabaId,
+  templateId: string | number = "123456789",
+) {
+  return {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: wabaId,
+        time: 1790337600,
+        changes: [
+          {
+            field: "message_template_status_update",
+            value: {
+              message_template_id: templateId,
+              message_template_name: "home_loan",
+              message_template_language: "en_US",
+              event: "APPROVED",
+              reason: "secret provider detail",
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
 
 describe("Cloud webhook verification", () => {
+  it("authenticates template status events by WABA without requiring message phone metadata", () => {
+    const result = verifyCloudWhatsappWebhook(signed(templateEnvelope()));
+    expect(result.messages).toEqual([]);
+    expect(result.statuses).toEqual([]);
+    expect(result.templateStatuses).toEqual([
+      expect.objectContaining({
+        connectionId: connection.connectionId,
+        wabaId: connection.wabaId,
+        providerTemplateId: "123456789",
+        event: "APPROVED",
+      }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain("secret provider detail");
+    expect(() =>
+      verifyCloudWhatsappWebhook(signed(templateEnvelope("987654320"))),
+    ).toThrow(expect.objectContaining({ statusCode: 400 }));
+    expect(() =>
+      verifyCloudWhatsappWebhook(
+        signed(
+          templateEnvelope(connection.wabaId, Number.MAX_SAFE_INTEGER + 1),
+        ),
+      ),
+    ).toThrow(expect.objectContaining({ statusCode: 400 }));
+    expect(() =>
+      verifyCloudWhatsappWebhook({
+        ...signed(templateEnvelope()),
+        signature: "sha256=" + "0".repeat(64),
+      }),
+    ).toThrow(expect.objectContaining({ statusCode: 401 }));
+  });
   it("verifies exact bytes and remaps the provider phone to a server-controlled account", () => {
     const input = signed(
       JSON.stringify(envelope()).replace("💬", "\\ud83d\\udcac"),
@@ -173,12 +229,52 @@ describe("Cloud webhook HTTP boundary", () => {
       resolveConnection: vi.fn(async () => connection),
       onMessages: vi.fn(async () => {}),
       onStatuses: vi.fn(async () => {}),
+      onTemplateStatuses: vi.fn(async () => {}),
       onVerified: vi.fn(async () => {}),
       ...overrides,
     };
     registerCloudWebhookRoutes(app, dependencies);
     return { app, dependencies };
   }
+  it("acknowledges template updates only after durable event storage", async () => {
+    const { app, dependencies } = appFor();
+    try {
+      const input = signed(templateEnvelope());
+      const response = await app.inject({
+        method: "POST",
+        url: path,
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": input.signature,
+        },
+        payload: input.rawBody,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(dependencies.onTemplateStatuses).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({ providerTemplateId: "123456789" }),
+        ]),
+        connection,
+        expect.any(Object),
+      );
+      vi.mocked(dependencies.onTemplateStatuses).mockRejectedValueOnce(
+        new Error("storage secret"),
+      );
+      const failed = await app.inject({
+        method: "POST",
+        url: path,
+        headers: {
+          "content-type": "application/json",
+          "x-hub-signature-256": input.signature,
+        },
+        payload: input.rawBody,
+      });
+      expect(failed.statusCode).toBe(503);
+      expect(failed.body).not.toContain("storage secret");
+    } finally {
+      await app.close();
+    }
+  });
 
   it("returns the plain challenge only for the configured verify token", async () => {
     const { app, dependencies } = appFor();

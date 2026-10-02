@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseEnv } from "node:util";
 
-export const REQUIRED_SCHEMA = 64;
+export const REQUIRED_SCHEMA = 65;
 export const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const issue = (code, message, level = "error") => ({

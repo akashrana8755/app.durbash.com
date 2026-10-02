@@ -1,4 +1,9 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  validateLoanTemplateDefinition,
+  type LoanMessageTemplate,
+  type LoanTemplateVariableMapping,
+} from "@durbash/contracts";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
 import {
@@ -20,6 +25,7 @@ import type {
   LoanWhatsappCloudSettings,
   LoanWhatsappCloudTestMessage,
   LoanWhatsappCloudTestResult,
+  LoanWhatsappCloudTemplate,
 } from "../loan-whatsapp-cloud/contracts.js";
 import {
   LOAN_WHATSAPP_CLOUD_WEBHOOK_PATH,
@@ -365,6 +371,498 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
       );
     }
   }
+  async uploadTemplateSample(
+    actor: ActorContext,
+    input: { fileName: string; mimeType: string; base64: string },
+  ) {
+    requireOwner(actor);
+    this.requireLive();
+    if (
+      !/^[^/\\\p{Cc}]{1,160}$/u.test(input.fileName) ||
+      !["application/pdf", "image/jpeg", "image/png", "video/mp4"].includes(
+        input.mimeType,
+      ) ||
+      !/^[A-Za-z0-9+/]+={0,2}$/u.test(input.base64) ||
+      input.base64.length > 13_981_016
+    )
+      throw failure(
+        "TEMPLATE_VALIDATION_FAILED",
+        "VALIDATION",
+        "Choose a PDF, JPEG, PNG or MP4 sample up to 10 MB.",
+      );
+    const bytes = Buffer.from(input.base64, "base64");
+    if (
+      !bytes.length ||
+      bytes.length > 10 * 1024 * 1024 ||
+      bytes.toString("base64") !== input.base64
+    )
+      throw failure(
+        "TEMPLATE_VALIDATION_FAILED",
+        "VALIDATION",
+        "Choose a valid sample up to 10 MB.",
+      );
+    const credentials = await this.unitOfWork.withActor(
+      actor,
+      async (scope) => {
+        await fence(scope, actor, true);
+        return this.requireCredentials(scope, await read(scope));
+      },
+    );
+    if (!this.provider.uploadTemplateSample)
+      throw failure(
+        "PROVIDER_UNAVAILABLE",
+        "DEPENDENCY",
+        "Template sample uploads are unavailable.",
+      );
+    try {
+      const result = await this.provider.uploadTemplateSample(credentials, {
+        bytes,
+        mimeType: input.mimeType,
+        fileName: input.fileName,
+      });
+      if (
+        !result.handle ||
+        result.handle.length > 4096 ||
+        /[\p{Cc}]/u.test(result.handle)
+      )
+        throw new Error("Invalid handle");
+      return { handle: result.handle };
+    } catch {
+      throw failure(
+        "PROVIDER_UNAVAILABLE",
+        "DEPENDENCY",
+        "Meta could not upload this template sample. Check the connection and try again.",
+      );
+    }
+  }
+
+  async submitTemplate(actor: ActorContext, input: { templateId: string }) {
+    requireOwner(actor);
+    this.requireLive();
+    if (!this.provider.catalog || !this.provider.submitTemplate)
+      throw failure(
+        "PROVIDER_UNAVAILABLE",
+        "DEPENDENCY",
+        "Template submission is unavailable.",
+      );
+    const snapshot = await this.unitOfWork.withActor(actor, async (scope) => {
+      await lock(scope);
+      await fence(scope, actor, true);
+      const credentials = this.requireCredentials(scope, await read(scope));
+      const template = await readTemplate(scope, input.templateId);
+      if (!template)
+        throw failure(
+          "TEMPLATE_UNAVAILABLE",
+          "VALIDATION",
+          "Save the template before submitting it.",
+        );
+      if (template.meta) {
+        if (!sameBinding(template, credentials))
+          throw failure(
+            "TEMPLATE_CONFIGURATION_CHANGED",
+            "CONFLICT",
+            "This template belongs to another WhatsApp connection.",
+          );
+        return { credentials, template, reserved: false, complete: true };
+      }
+      if (template.status !== "Draft")
+        throw failure(
+          "TEMPLATE_VALIDATION_FAILED",
+          "VALIDATION",
+          "Only a saved draft can be submitted.",
+        );
+      const validation = validateLoanTemplateDefinition(template, {
+        submission: true,
+      });
+      if (validation)
+        throw failure("TEMPLATE_VALIDATION_FAILED", "VALIDATION", validation);
+      const existing = await sql<{
+        template_id: string;
+        definition_hash: string;
+        state: string;
+      }>`SELECT template_id,definition_hash,state FROM loan.whatsapp_template_submissions WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${credentials.connectionId}::uuid AND (template_id=${template.id} OR (name=${template.name} AND language=${template.language})) FOR UPDATE`.execute(
+        tenantDatabase(scope),
+      );
+      if (existing.rows.length) {
+        if (
+          existing.rows.length === 1 &&
+          existing.rows[0]!.template_id === template.id &&
+          existing.rows[0]!.state === "REJECTED"
+        ) {
+          await sql`UPDATE loan.whatsapp_template_submissions SET name=${template.name},language=${template.language},definition_hash=${templateDefinitionHash(template)},state='PREPARING',provider_template_id=NULL,updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${credentials.connectionId}::uuid AND template_id=${template.id}`.execute(
+            tenantDatabase(scope),
+          );
+          return { credentials, template, reserved: true, complete: false };
+        }
+        if (
+          existing.rows.length !== 1 ||
+          existing.rows[0]!.template_id !== template.id ||
+          existing.rows[0]!.definition_hash !== templateDefinitionHash(template)
+        )
+          throw failure(
+            "TEMPLATE_SUBMISSION_PENDING",
+            "CONFLICT",
+            "A previous submission is unresolved. Refresh its status before changing or submitting this template.",
+          );
+        return { credentials, template, reserved: false, complete: false };
+      }
+      await sql`INSERT INTO loan.whatsapp_template_submissions(workspace_id,connection_id,template_id,name,language,definition_hash,state) VALUES(${scope.workspaceId}::uuid,${credentials.connectionId}::uuid,${template.id},${template.name},${template.language},${templateDefinitionHash(template)},'PREPARING')`.execute(
+        tenantDatabase(scope),
+      );
+      await audit(scope, actor, "WHATSAPP_CLOUD_TEMPLATE_SUBMISSION_RESERVED", {
+        templateId: template.id,
+        connectionId: credentials.connectionId,
+      });
+      return { credentials, template, reserved: true, complete: false };
+    });
+    if (snapshot.complete) return { templateId: input.templateId, updated: 0 };
+    let canonical: LoanWhatsappCloudTemplate | undefined;
+    let posted = false;
+    try {
+      // A name/language match may already exist after an interrupted submission.
+      const catalog = await this.provider.catalog(snapshot.credentials);
+      canonical = catalog.find(
+        (t) =>
+          t.name === snapshot.template.name &&
+          t.language === snapshot.template.language,
+      );
+      if (canonical && !sameDefinition(snapshot.template, canonical))
+        throw failure(
+          "TEMPLATE_NAME_CONFLICT",
+          "CONFLICT",
+          "Meta already has this name and language with different content. Use another template name.",
+        );
+      if (!canonical) {
+        const claimed = await this.unitOfWork.withActor(
+          actor,
+          async (scope) => {
+            await lock(scope);
+            await fence(scope, actor, true);
+            this.assertTemplateConnection(
+              scope,
+              snapshot.credentials,
+              this.requireCredentials(scope, await read(scope)),
+            );
+            const current = await readTemplate(scope, input.templateId);
+            if (
+              !current ||
+              templateDefinitionHash(current) !==
+                templateDefinitionHash(snapshot.template)
+            )
+              throw failure(
+                "TEMPLATE_CONFIGURATION_CHANGED",
+                "CONFLICT",
+                "The saved draft changed. Reload before submitting it.",
+              );
+            const claim =
+              await sql`UPDATE loan.whatsapp_template_submissions SET state='SUBMITTING',updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${snapshot.credentials.connectionId}::uuid AND template_id=${input.templateId} AND state='PREPARING' RETURNING template_id`.execute(
+                tenantDatabase(scope),
+              );
+            return claim.rows.length === 1;
+          },
+        );
+        if (claimed) {
+          posted = true;
+          canonical = await this.provider.submitTemplate(
+            snapshot.credentials,
+            snapshot.template,
+          );
+        }
+      }
+      if (!canonical) throw new Error("Unresolved submission");
+      providerTemplatePayload(
+        canonical,
+        snapshot.template.id,
+        snapshot.credentials,
+        snapshot.template,
+      );
+      if (!sameDefinition(snapshot.template, canonical))
+        throw new Error("Provider definition changed");
+    } catch (error) {
+      const nameConflict =
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "TEMPLATE_NAME_CONFLICT";
+      if (!posted && nameConflict)
+        await this.unitOfWork.withActor(actor, async (scope) => {
+          // PREPARING proves no creation request was issued for this reservation.
+          // An UNKNOWN/SUBMITTING attempt must remain fenced even on a name clash.
+          await sql`UPDATE loan.whatsapp_template_submissions SET state='REJECTED',updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${snapshot.credentials.connectionId}::uuid AND template_id=${snapshot.template.id} AND state='PREPARING'`.execute(
+            tenantDatabase(scope),
+          );
+        });
+      const creationRejected =
+        posted &&
+        typeof error === "object" &&
+        error !== null &&
+        "creationRejected" in error &&
+        error.creationRejected === true;
+      if (posted)
+        await this.unitOfWork.withActor(actor, async (scope) => {
+          await sql`UPDATE loan.whatsapp_template_submissions SET state=${creationRejected ? "REJECTED" : "UNKNOWN"},updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${snapshot.credentials.connectionId}::uuid AND template_id=${snapshot.template.id} AND state<>'DONE'`.execute(
+            tenantDatabase(scope),
+          );
+        });
+      if (creationRejected)
+        throw failure(
+          "TEMPLATE_SUBMISSION_REJECTED",
+          "VALIDATION",
+          "Meta rejected this submission. Review the template fields, sample and connection permissions before trying again.",
+        );
+      if (nameConflict) throw error;
+      throw failure(
+        "TEMPLATE_SUBMISSION_PENDING",
+        "DEPENDENCY",
+        "Submission could not be confirmed. Refresh its status; Durbash will reconcile it without submitting a duplicate.",
+      );
+    }
+    const providerTemplate = canonical;
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await lock(scope);
+      await fence(scope, actor, true);
+      const currentCredentials = this.requireCredentials(
+        scope,
+        await read(scope),
+      );
+      this.assertTemplateConnection(
+        scope,
+        snapshot.credentials,
+        currentCredentials,
+      );
+      const current = await readTemplate(scope, input.templateId);
+      if (
+        !current ||
+        templateDefinitionHash(current) !==
+          templateDefinitionHash(snapshot.template) ||
+        (current.meta &&
+          (!sameBinding(current, currentCredentials) ||
+            current.meta.id !== providerTemplate.id))
+      )
+        throw failure(
+          "TEMPLATE_CONFIGURATION_CHANGED",
+          "CONFLICT",
+          "The saved template changed during submission. Refresh to reconcile its status.",
+        );
+      if (current.meta) {
+        // A webhook/manual refresh may have reconciled this same creation while
+        // its HTTP response was still in flight. Keep that newer canonical state.
+        await sql`UPDATE loan.whatsapp_template_submissions SET state='DONE',provider_template_id=${providerTemplate.id},updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${currentCredentials.connectionId}::uuid AND template_id=${current.id}`.execute(
+          tenantDatabase(scope),
+        );
+        return { templateId: current.id, updated: 0 };
+      }
+      const payload = providerTemplatePayload(
+        providerTemplate,
+        current.id,
+        currentCredentials,
+        current,
+        new Date().toISOString(),
+      );
+      await writeTemplate(scope, payload);
+      await sql`UPDATE loan.whatsapp_template_submissions SET state='DONE',provider_template_id=${providerTemplate.id},updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${currentCredentials.connectionId}::uuid AND template_id=${current.id}`.execute(
+        tenantDatabase(scope),
+      );
+      await advanceWorkspaceRevision(scope, actor);
+      await audit(scope, actor, "WHATSAPP_CLOUD_TEMPLATE_SUBMITTED", {
+        templateId: current.id,
+        providerTemplateId: providerTemplate.id,
+        status: payload.status,
+      });
+      return { templateId: current.id, updated: 1 };
+    });
+  }
+
+  async refreshTemplates(actor: ActorContext, input: { templateId?: string }) {
+    requireOwner(actor);
+    return this.refreshTemplateCatalog(actor, input, true);
+  }
+
+  /** Used only by the durable worker after a signed, current-WABA webhook. */
+  async syncTemplateStatus(
+    actor: ActorContext,
+    input: { connectionId: string; wabaId: string; providerTemplateId: string },
+  ) {
+    return this.refreshTemplateCatalog(actor, input, false);
+  }
+
+  private assertTemplateConnection(
+    scope: TenantScope,
+    expected: LoanWhatsappCloudRuntime,
+    current: LoanWhatsappCloudRuntime,
+  ) {
+    if (
+      cloudConfigurationFingerprint(
+        this.requireStorage(),
+        scope.workspaceId,
+        current.connectionId,
+        current,
+      ) !==
+      cloudConfigurationFingerprint(
+        this.requireStorage(),
+        scope.workspaceId,
+        expected.connectionId,
+        expected,
+      )
+    )
+      throw failure(
+        "TEMPLATE_CONFIGURATION_CHANGED",
+        "CONFLICT",
+        "WhatsApp settings changed. Refresh using the current connection.",
+      );
+  }
+
+  private async refreshTemplateCatalog(
+    actor: ActorContext,
+    input: {
+      templateId?: string;
+      connectionId?: string;
+      wabaId?: string;
+      providerTemplateId?: string;
+    },
+    owner: boolean,
+  ) {
+    this.requireLive();
+    if (!this.provider.catalog)
+      throw failure(
+        "PROVIDER_UNAVAILABLE",
+        "DEPENDENCY",
+        "Template status refresh is unavailable.",
+      );
+    const snapshot = await this.unitOfWork.withActor(actor, async (scope) => {
+      await fence(scope, actor, owner);
+      const credentials = this.requireCredentials(scope, await read(scope));
+      if (
+        input.connectionId &&
+        (credentials.connectionId !== input.connectionId ||
+          credentials.wabaId !== input.wabaId)
+      )
+        throw failure(
+          "TEMPLATE_CONFIGURATION_CHANGED",
+          "CONFLICT",
+          "The template event belongs to a retired connection.",
+        );
+      const rows = await sql<{
+        payload: LoanMessageTemplate;
+      }>`SELECT payload FROM loan.templates WHERE workspace_id=${scope.workspaceId}::uuid ${input.templateId ? sql`AND id=${input.templateId}` : sql``}`.execute(
+        tenantDatabase(scope),
+      );
+      const reservations = await sql<{
+        template_id: string;
+        name: string;
+        language: string;
+        definition_hash: string;
+      }>`SELECT template_id,name,language,definition_hash FROM loan.whatsapp_template_submissions WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${credentials.connectionId}::uuid`.execute(
+        tenantDatabase(scope),
+      );
+      return {
+        credentials,
+        templates: rows.rows.map((r) => r.payload),
+        reservations: reservations.rows,
+      };
+    });
+    if (input.templateId && !snapshot.templates.length)
+      throw failure(
+        "TEMPLATE_UNAVAILABLE",
+        "VALIDATION",
+        "The selected template no longer exists.",
+      );
+    let catalog: readonly LoanWhatsappCloudTemplate[];
+    try {
+      catalog = await this.provider.catalog(snapshot.credentials);
+    } catch {
+      throw failure(
+        "PROVIDER_UNAVAILABLE",
+        "DEPENDENCY",
+        "Meta template statuses could not be loaded. Check the WhatsApp connection.",
+      );
+    }
+    return this.unitOfWork.withActor(actor, async (scope) => {
+      await lock(scope);
+      await fence(scope, actor, owner);
+      const credentials = this.requireCredentials(scope, await read(scope));
+      this.assertTemplateConnection(scope, snapshot.credentials, credentials);
+      let updated = 0;
+      for (const old of snapshot.templates) {
+        const current = await readTemplate(scope, old.id);
+        if (
+          !current ||
+          templateDefinitionHash(current) !== templateDefinitionHash(old) ||
+          JSON.stringify(current.meta) !== JSON.stringify(old.meta)
+        )
+          continue;
+        const reservation = snapshot.reservations.find(
+          (r) =>
+            r.template_id === current.id &&
+            r.definition_hash === templateDefinitionHash(current),
+        );
+        let canonical: LoanWhatsappCloudTemplate | undefined;
+        if (sameBinding(current, credentials))
+          canonical = catalog.find((t) => t.id === current.meta!.id);
+        else if (!current.meta)
+          canonical = catalog.find(
+            (t) => current.id === `meta_${t.id}` && sameDefinition(current, t),
+          );
+        if (!canonical && !current.meta && reservation)
+          canonical = catalog.find(
+            (t) =>
+              t.name === reservation.name &&
+              t.language === reservation.language &&
+              sameDefinition(current, t),
+          );
+        if (
+          input.providerTemplateId &&
+          (canonical?.id ?? current.meta?.id) !== input.providerTemplateId
+        )
+          continue;
+        if (!canonical && !sameBinding(current, credentials)) continue;
+        // A known provider ID with unsupported components is not a deletion.
+        if (canonical?.supported === false) continue;
+        const payload = canonical
+          ? providerTemplatePayload(canonical, current.id, credentials, current)
+          : {
+              ...current,
+              status: "Deleted" as const,
+              meta: {
+                id: current.meta!.id,
+                wabaId: current.meta!.wabaId,
+                connectionId: current.meta!.connectionId,
+                ...(current.meta!.submittedAt
+                  ? { submittedAt: current.meta!.submittedAt }
+                  : {}),
+                lastCheckedAt: new Date().toISOString(),
+              },
+            };
+        await writeTemplate(scope, payload);
+        if (reservation && canonical)
+          await sql`UPDATE loan.whatsapp_template_submissions SET state='DONE',provider_template_id=${canonical.id},updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND connection_id=${credentials.connectionId}::uuid AND template_id=${current.id}`.execute(
+            tenantDatabase(scope),
+          );
+        updated++;
+      }
+      if (updated) {
+        await advanceWorkspaceRevision(scope, actor);
+        await audit(
+          scope,
+          actor,
+          owner
+            ? "WHATSAPP_CLOUD_TEMPLATES_REFRESHED"
+            : "WHATSAPP_CLOUD_TEMPLATE_STATUS_SYNCED",
+          {
+            updated,
+            connectionId: credentials.connectionId,
+            ...(input.providerTemplateId
+              ? { providerTemplateId: input.providerTemplateId }
+              : {}),
+          },
+        );
+      }
+      return {
+        ...(input.templateId ? { templateId: input.templateId } : {}),
+        updated,
+      };
+    });
+  }
   async importTemplate(
     actor: ActorContext,
     input: LoanWhatsappCloudRevision & { readonly templateId: string },
@@ -395,27 +893,20 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
       );
     }
     const template = templates?.find((value) => value.id === input.templateId);
-    const names = template
-      ? [...template.body.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/gu)].map(
-          (match) => match[1]!,
-        )
-      : [];
     if (
       !template ||
+      template.supported === false ||
       !/^[a-z0-9_]{1,512}$/u.test(template.name) ||
       !/^[a-z]{2,3}(?:_[A-Z]{2})?$/u.test(template.language) ||
       !["MARKETING", "UTILITY"].includes(template.category.toUpperCase()) ||
       !template.body.trim() ||
       template.body.length > 20_000 ||
-      template.parameters.some(
-        (name) => !["name", "loan_type"].includes(name),
-      ) ||
-      names.some((name) => !["name", "loan_type"].includes(name))
+      (template.status !== undefined && template.status !== "Approved")
     )
       throw failure(
         "TEMPLATE_UNSUPPORTED",
         "VALIDATION",
-        "Choose an approved body template with no parameters or only name and loan_type parameters.",
+        "Choose an approved Marketing or Utility template with supported components.",
       );
     const templateId = `meta_${template.id}`;
     return this.unitOfWork.withActor(actor, async (scope) => {
@@ -443,17 +934,19 @@ export class PostgresLoanWhatsappCloudService implements LoanWhatsappCloudServic
           "CONFLICT",
           "WhatsApp settings changed. Reload and try again.",
         );
-      const payload = {
-        id: templateId,
-        name: template.name,
-        language: template.language,
-        category:
-          template.category.toUpperCase() === "MARKETING"
-            ? "Marketing"
-            : "Utility",
-        status: "Approved",
-        body: template.body,
-      };
+      const existing = await readTemplate(scope, templateId);
+      if (existing?.meta && !sameBinding(existing, current))
+        throw failure(
+          "TEMPLATE_CONFIGURATION_CHANGED",
+          "CONFLICT",
+          "This template is linked to another WhatsApp connection.",
+        );
+      const payload = providerTemplatePayload(
+        template,
+        templateId,
+        current,
+        existing ?? undefined,
+      );
       await sql`INSERT INTO loan.templates(workspace_id,id,position,payload) VALUES(${scope.workspaceId}::uuid,${templateId},(SELECT COALESCE(MAX(position),-1)+1 FROM loan.templates WHERE workspace_id=${scope.workspaceId}::uuid),${JSON.stringify(payload)}::jsonb) ON CONFLICT(workspace_id,id) DO UPDATE SET payload=excluded.payload`.execute(
         tenantDatabase(scope),
       );
@@ -798,6 +1291,187 @@ async function read(scope: TenantScope): Promise<SettingsRow | null> {
       tenantDatabase(scope),
     );
   return result.rows[0] ?? null;
+}
+async function readTemplate(
+  scope: TenantScope,
+  id: string,
+): Promise<LoanMessageTemplate | null> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(id))
+    throw failure(
+      "TEMPLATE_UNAVAILABLE",
+      "VALIDATION",
+      "Choose a saved template.",
+    );
+  const result = await sql<{
+    payload: LoanMessageTemplate;
+  }>`SELECT payload FROM loan.templates WHERE workspace_id=${scope.workspaceId}::uuid AND id=${id}`.execute(
+    tenantDatabase(scope),
+  );
+  return result.rows[0]?.payload ?? null;
+}
+async function writeTemplate(
+  scope: TenantScope,
+  template: LoanMessageTemplate,
+) {
+  await sql`UPDATE loan.templates SET payload=${JSON.stringify(template)}::jsonb WHERE workspace_id=${scope.workspaceId}::uuid AND id=${template.id}`.execute(
+    tenantDatabase(scope),
+  );
+}
+function canonicalTemplateDefinition(
+  template:
+    | Pick<
+        LoanMessageTemplate,
+        | "name"
+        | "language"
+        | "category"
+        | "body"
+        | "header"
+        | "footer"
+        | "buttons"
+      >
+    | LoanWhatsappCloudTemplate,
+) {
+  return {
+    name: template.name,
+    language: template.language,
+    category: template.category.toUpperCase(),
+    body: template.body,
+    header: template.header
+      ? {
+          format: template.header.format,
+          ...(template.header.format === "TEXT"
+            ? { text: template.header.text }
+            : {}),
+        }
+      : null,
+    footer: template.footer || null,
+    buttons: (template.buttons ?? []).map((b) => ({
+      type: b.type,
+      text: b.text,
+      ...(b.url ? { url: b.url } : {}),
+      ...(b.phoneNumber ? { phoneNumber: b.phoneNumber } : {}),
+    })),
+  };
+}
+function templateDefinitionHash(template: LoanMessageTemplate) {
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalTemplateDefinition(template)))
+    .digest("hex");
+}
+function sameDefinition(
+  saved: LoanMessageTemplate,
+  provider: LoanWhatsappCloudTemplate,
+) {
+  return (
+    JSON.stringify(canonicalTemplateDefinition(saved)) ===
+    JSON.stringify(canonicalTemplateDefinition(provider))
+  );
+}
+function sameBinding(
+  template: LoanMessageTemplate,
+  credentials: LoanWhatsappCloudRuntime,
+) {
+  return (
+    template.meta?.connectionId === credentials.connectionId &&
+    template.meta.wabaId === credentials.wabaId
+  );
+}
+function providerTemplatePayload(
+  provider: LoanWhatsappCloudTemplate,
+  id: string,
+  credentials: LoanWhatsappCloudRuntime,
+  saved?: LoanMessageTemplate,
+  submittedAt?: string,
+): LoanMessageTemplate {
+  if (
+    provider.supported === false ||
+    !validMetaId(provider.id) ||
+    !/^[a-z0-9_]{1,512}$/u.test(provider.name) ||
+    !/^[a-z]{2,3}(?:_[A-Z]{2})?$/u.test(provider.language) ||
+    !["MARKETING", "UTILITY"].includes(provider.category.toUpperCase())
+  )
+    throw failure(
+      "TEMPLATE_UNSUPPORTED",
+      "VALIDATION",
+      "Meta returned an unsupported template definition.",
+    );
+  const variableMappings =
+    saved?.variableMappings ??
+    provider.parameters.flatMap<LoanTemplateVariableMapping>((parameter) => {
+      if (parameter === "name")
+        return [
+          {
+            component: "BODY" as const,
+            parameter,
+            source: "contact.name" as const,
+            sample: "Sample Customer",
+          },
+        ];
+      if (parameter === "loan_type")
+        return [
+          {
+            component: "BODY" as const,
+            parameter,
+            source: "campaign.product" as const,
+            sample: "Personal loan",
+          },
+        ];
+      return [];
+    });
+  const payload: LoanMessageTemplate = {
+    id,
+    name: provider.name,
+    language: provider.language,
+    category:
+      provider.category.toUpperCase() === "MARKETING" ? "Marketing" : "Utility",
+    status: provider.status ?? "Approved",
+    body: provider.body,
+    ...(provider.header
+      ? {
+          header: {
+            ...provider.header,
+            ...(saved?.header?.format === provider.header.format &&
+            saved.header.mediaUrl
+              ? { mediaUrl: saved.header.mediaUrl }
+              : {}),
+            ...(saved?.header?.format === provider.header.format &&
+            saved.header.filename
+              ? { filename: saved.header.filename }
+              : {}),
+            ...(saved?.header?.format === provider.header.format &&
+            saved.header.exampleHandle &&
+            !provider.header.exampleHandle
+              ? { exampleHandle: saved.header.exampleHandle }
+              : {}),
+          },
+        }
+      : {}),
+    ...(provider.footer ? { footer: provider.footer } : {}),
+    ...(provider.buttons?.length ? { buttons: [...provider.buttons] } : {}),
+    ...(saved?.variableMappings !== undefined || variableMappings.length
+      ? { variableMappings }
+      : {}),
+    meta: {
+      id: provider.id,
+      wabaId: credentials.wabaId,
+      connectionId: credentials.connectionId,
+      lastCheckedAt: new Date().toISOString(),
+      ...(submittedAt || saved?.meta?.submittedAt
+        ? { submittedAt: submittedAt ?? saved!.meta!.submittedAt }
+        : {}),
+      ...(provider.rejectionReason
+        ? { rejectionReason: provider.rejectionReason.slice(0, 1000) }
+        : {}),
+    },
+  };
+  const validation = validateLoanTemplateDefinition(payload);
+  if (validation)
+    throw failure(
+      "TEMPLATE_UNSUPPORTED",
+      "VALIDATION",
+      "Meta returned an unsupported template definition.",
+    );
+  return payload;
 }
 async function lock(scope: TenantScope): Promise<void> {
   await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(

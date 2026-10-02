@@ -30,6 +30,13 @@ export interface CloudWhatsappStatus {
   readonly errorCodes: readonly number[];
   readonly payloadHash: string;
 }
+export interface CloudTemplateStatusEvent {
+  readonly connectionId: string;
+  readonly wabaId: string;
+  readonly providerTemplateId: string;
+  readonly event: string;
+  readonly payloadHash: string;
+}
 
 function invalid(): never {
   throw new WhapWebhookError(
@@ -72,7 +79,11 @@ export function verifyCloudWhatsappWebhook(input: {
     CloudWebhookConnection,
     "connectionId" | "phoneNumberId" | "wabaId" | "appSecret"
   >;
-}): { messages: VerifiedWhatsappMessage[]; statuses: CloudWhatsappStatus[] } {
+}): {
+  messages: VerifiedWhatsappMessage[];
+  statuses: CloudWhatsappStatus[];
+  templateStatuses: CloudTemplateStatusEvent[];
+} {
   const { connection } = input;
   if (
     !connectionId(connection.connectionId) ||
@@ -93,6 +104,7 @@ export function verifyCloudWhatsappWebhook(input: {
     ) as unknown,
   );
   const statuses: CloudWhatsappStatus[] = [];
+  const templateStatuses: CloudTemplateStatusEvent[] = [];
   const accountId = `meta:${connection.connectionId}`;
   let changeCount = 0;
   for (const entryValue of boundedArray(payload["entry"])) {
@@ -101,6 +113,34 @@ export function verifyCloudWhatsappWebhook(input: {
     for (const changeValue of boundedArray(entry["changes"])) {
       if (++changeCount > MAX_WHATSAPP_WEBHOOK_MESSAGES) return invalid();
       const change = record(changeValue);
+      if (change["field"] === "message_template_status_update") {
+        const value = record(change["value"]);
+        const rawId = value["message_template_id"];
+        const id =
+          typeof rawId === "string"
+            ? rawId
+            : typeof rawId === "number" && Number.isSafeInteger(rawId)
+              ? String(rawId)
+              : "";
+        const event = value["event"];
+        if (
+          !/^[1-9][0-9]{0,31}$/u.test(id) ||
+          typeof event !== "string" ||
+          !/^[A-Z_]{1,64}$/u.test(event)
+        )
+          return invalid();
+        const fields = {
+          connectionId: connection.connectionId,
+          wabaId: connection.wabaId,
+          providerTemplateId: id,
+          event,
+        };
+        templateStatuses.push({
+          ...fields,
+          payloadHash: hash({ ...fields, time: entry["time"] ?? null, value }),
+        });
+        continue;
+      }
       if (change["field"] !== "messages") continue;
       const value = record(change["value"]);
       if (
@@ -173,6 +213,7 @@ export function verifyCloudWhatsappWebhook(input: {
       return { ...fields, payloadHash: hash(fields) };
     }),
     statuses,
+    templateStatuses,
   };
 }
 
@@ -195,6 +236,11 @@ export function registerCloudWebhookRoutes(
     ): Promise<void>;
     onStatuses(
       statuses: readonly CloudWhatsappStatus[],
+      connection: CloudWebhookConnection,
+      context: CloudWebhookContext,
+    ): Promise<void>;
+    onTemplateStatuses?(
+      events: readonly CloudTemplateStatusEvent[],
       connection: CloudWebhookConnection,
       context: CloudWebhookContext,
     ): Promise<void>;
@@ -300,6 +346,16 @@ export function registerCloudWebhookRoutes(
             await dependencies.onMessages(result.messages, connection, context);
           if (result.statuses.length)
             await dependencies.onStatuses(result.statuses, connection, context);
+          if (result.templateStatuses.length) {
+            // A 2xx must never silently lose a lifecycle event when sync is absent.
+            if (!dependencies.onTemplateStatuses)
+              throw new Error("Template sync unavailable");
+            await dependencies.onTemplateStatuses(
+              result.templateStatuses,
+              connection,
+              context,
+            );
+          }
           return { received: true };
         } catch (error) {
           if (error instanceof WhapWebhookError)

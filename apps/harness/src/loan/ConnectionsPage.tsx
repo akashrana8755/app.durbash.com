@@ -351,7 +351,11 @@ function WhatsappCloudConnection() {
     (template) => template.id === templateId,
   );
   const testTemplates = templates?.filter(
-    (template) => !template.parameters.length,
+    (template) =>
+      !template.parameters.length &&
+      !template.header &&
+      !template.footer &&
+      !template.buttons?.length,
   );
   const selectedTestTemplate = testTemplates?.find(
     (template) => template.id === testTemplateId,
@@ -366,12 +370,7 @@ function WhatsappCloudConnection() {
     savedReady &&
     credentialsValid &&
     selectedTemplate &&
-    ["MARKETING", "UTILITY"].includes(
-      selectedTemplate.category.toUpperCase(),
-    ) &&
-    selectedTemplate.parameters.every((parameter) =>
-      ["name", "loan_type"].includes(parameter),
-    ),
+    ["MARKETING", "UTILITY"].includes(selectedTemplate.category.toUpperCase()),
   );
   const newCampaigns = campaignIds.filter(
     (id) => !settings?.campaignIds.includes(id),
@@ -1086,8 +1085,8 @@ function WhatsappCloudConnection() {
                   </div>
                   {selectedTemplate && !canImportTemplate && savedReady && (
                     <p className="ln-cloud-help">
-                      Campaign templates must be Marketing or Utility and use
-                      only the name and loan_type variables, or no variables.
+                      Campaign templates must be Marketing or Utility. After
+                      importing, map any variables in Templates.
                     </p>
                   )}
                 </>
@@ -1105,9 +1104,9 @@ function WhatsappCloudConnection() {
             >
               <h4 id="cloud-test-heading">Send a test message (optional)</h4>
               <p className="ln-cloud-help">
-                Choose a template without variables and a recipient. Each click
-                sends one real WhatsApp message. You can repeat the test when
-                needed; importing a template does not send a message.
+                Choose a body-only template without variables and a recipient.
+                Each click sends one real WhatsApp message. You can repeat the
+                test when needed; importing a template does not send a message.
               </p>
               <fieldset disabled={!savedReady || !credentialsValid}>
                 {Boolean(testTemplates?.length) && (

@@ -14,6 +14,11 @@ import { ApplicationLifecycle } from "./ApplicationLifecycle";
 import { useWorkspaceActions } from "./WorkspaceActions";
 import { templateStatusLabel } from "./template-status";
 import {
+  renderLoanTemplateText,
+  resolveLoanTemplateValues,
+  validateLoanTemplateDelivery,
+} from "@durbash/contracts";
+import {
   ConversationDocumentCard,
   LibraryAttachmentPicker,
 } from "./LibraryAttachments";
@@ -119,14 +124,40 @@ function ConversationPanel({
   const selectedTemplate = data.templates.find(
     (template) => template.id === templateId && template.status === "Approved",
   );
-  const templateText = pendingMessage.current?.templateId
-    ? pendingMessage.current.text
-    : (selectedTemplate?.body
-        .replace(/\{\{\s*name\s*\}\}/g, contact.name)
-        .replace(
-          /\{\{\s*loan_type\s*\}\}/g,
-          campaigns[0]?.product ?? application?.product ?? "loan",
-        ) ?? "");
+  let templateText = "",
+    templateMappingError = "";
+  if (pendingMessage.current?.templateId)
+    templateText = pendingMessage.current.text;
+  else if (selectedTemplate) {
+    const assignment = staff?.assignments.find(
+      (item) => item.leadId === application?.id,
+    );
+    const member = staff?.members.find(
+      (item) =>
+        item.principalId === assignment?.principalId &&
+        item.status === "ACTIVE",
+    );
+    try {
+      const deliveryError = validateLoanTemplateDelivery(selectedTemplate);
+      if (deliveryError) throw new Error(deliveryError);
+      const values = resolveLoanTemplateValues(selectedTemplate, {
+        contact,
+        application,
+        campaign: campaigns[0],
+        advisorName: member?.displayName,
+      });
+      templateText = renderLoanTemplateText(
+        selectedTemplate.body,
+        "BODY",
+        values,
+      );
+    } catch (error) {
+      templateMappingError =
+        error instanceof Error
+          ? error.message
+          : "Complete the template mappings before sending.";
+    }
+  }
   const needsTemplate =
     mode === "reply" &&
     !attachedDocument &&
@@ -631,6 +662,11 @@ function ConversationPanel({
                 </label>
                 {templateText && (
                   <p className="ln-template-preview">{templateText}</p>
+                )}
+                {templateMappingError && (
+                  <p className="ln-manage-error" role="alert">
+                    {templateMappingError}
+                  </p>
                 )}
               </>
             ) : (

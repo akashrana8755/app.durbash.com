@@ -1,4 +1,5 @@
 import type { ActorContext } from "@durbash/shared";
+import type { LoanMessageTemplate } from "@durbash/contracts";
 import type {
   LoanContextIdentity,
   LoanContextPackage,
@@ -54,8 +55,8 @@ export interface LoanResponseSender {
   sendTemplate?(input: {
     accountId: string;
     recipient: string;
-    template: { name: string; language: string; body: string };
-    variables: { name: string; loan_type: string };
+    template: LoanMessageTemplate;
+    variables: Record<string, string>;
   }): Promise<{ providerMessageId: string }>;
   /** Any error is conservatively ambiguous unless delivery is externally reconciled. */
   sendText(input: {

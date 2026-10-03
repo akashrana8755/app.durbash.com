@@ -1,3 +1,4 @@
+import { templateLanguageLabel } from "./template-language";
 import { useStaff, LeadAssignmentPicker } from "./Staff";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -654,7 +655,8 @@ function ConversationPanel({
                       .filter((template) => template.status === "Approved")
                       .map((template) => (
                         <option key={template.id} value={template.id}>
-                          {template.name} · {template.language} ·{" "}
+                          {template.name} ·{" "}
+                          {templateLanguageLabel(template.language)} ·{" "}
                           {templateStatusLabel(template)}
                         </option>
                       ))}

@@ -26,6 +26,10 @@ import { campaignLaunchSummary } from "./outbound-api";
 import { useCampaignLaunch } from "./useCampaignLaunch";
 import { useStaff } from "./Staff";
 import { templateStatusLabel } from "./template-status";
+import {
+  supportsTemplateLanguage,
+  templateLanguageLabel,
+} from "./template-language";
 import { loanPageHref, useLoanLocation } from "./navigation";
 import {
   CampaignConfiguration,
@@ -996,8 +1000,12 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
       (!selectedTemplate || selectedTemplate.status !== "Approved")
     )
       return "Select a ready message template.";
-    if (target === 3 && agent && !agent.languages.includes(language))
-      return `${agent.name} does not support ${language}. Choose a supported template language or a different agent.`;
+    if (
+      target === 3 &&
+      agent &&
+      !supportsTemplateLanguage(agent.languages, language)
+    )
+      return `${agent.name} does not support ${templateLanguageLabel(language)}. Choose a supported template language or a different agent.`;
     if (
       target === 3 &&
       scheduleMode === "scheduled" &&
@@ -1553,7 +1561,9 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
                       }}
                     >
                       {languages.map((item) => (
-                        <option key={item}>{item}</option>
+                        <option key={item} value={item}>
+                          {templateLanguageLabel(item)}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -1685,7 +1695,7 @@ function CampaignWizard({ data, onClose, onSave }: WizardProps) {
                 <ReviewItem
                   label="WhatsApp template"
                   value={selectedTemplate?.name ?? "—"}
-                  detail={`${language} · ${selectedTemplate ? templateStatusLabel(selectedTemplate) : "Ready template"}`}
+                  detail={`${templateLanguageLabel(language)} · ${selectedTemplate ? templateStatusLabel(selectedTemplate) : "Ready template"}`}
                 />
                 <ReviewItem
                   label="Schedule preference"

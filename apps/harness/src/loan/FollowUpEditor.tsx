@@ -1,3 +1,4 @@
+import { templateLanguageLabel } from "./template-language";
 import { useEffect, useRef, useState } from "react";
 import type {
   ApplicationStage,
@@ -386,7 +387,9 @@ export function FollowUpEditor({
                             }}
                           >
                             {languages.map((language) => (
-                              <option key={language}>{language}</option>
+                              <option key={language} value={language}>
+                                {templateLanguageLabel(language)}
+                              </option>
                             ))}
                           </select>
                         </label>
@@ -524,7 +527,12 @@ export function FollowUpEditor({
                 <img src="/durbash-icon.png" width="34" height="34" alt="" />
                 <div>
                   <strong>Durbash</strong>
-                  <small>WhatsApp · {previewStep?.language}</small>
+                  <small>
+                    WhatsApp ·{" "}
+                    {previewStep
+                      ? templateLanguageLabel(previewStep.language)
+                      : ""}
+                  </small>
                 </div>
               </div>
               <div className="ln-followup-chat-body">

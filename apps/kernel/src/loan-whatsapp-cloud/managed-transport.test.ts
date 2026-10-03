@@ -298,6 +298,41 @@ describe("managed WhatsApp runtime policy", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves an exact en_US selection when another English locale is approved", async () => {
+    const { transport, fetcher } = setup({ recent: false });
+    fetcher
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [{ ...template, id: "1133", language: "en_GB" }, template],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(response());
+    await expect(
+      transport.sendTemplate!({
+        ...templateSend,
+        template: {
+          ...templateSend.template,
+          language: "en_US",
+          meta: {
+            id: template.id,
+            connectionId: cloud.connectionId,
+            wabaId: cloud.wabaId,
+            lastCheckedAt: "2026-10-01T00:00:00Z",
+          },
+        },
+      }),
+    ).resolves.toEqual({ providerMessageId: "wamid.response" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1]?.[1]?.method).toBe("POST");
+    expect(
+      JSON.parse(fetcher.mock.calls[1]?.[1]?.body as string),
+    ).toMatchObject({
+      template: { name: template.name, language: { code: "en_US" } },
+    });
+  });
+
   it("sends an approved media header and dynamic URL with the saved provider identity", async () => {
     const { transport, fetcher } = setup({ recent: false });
     const richTemplate = {

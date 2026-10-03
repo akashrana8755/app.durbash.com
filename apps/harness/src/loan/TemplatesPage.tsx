@@ -8,6 +8,10 @@ import { useStaff } from "./Staff";
 import { useLoanLocation } from "./navigation";
 import { isSimulatorTemplate, templateStatusLabel } from "./template-status";
 import {
+  templateLanguageLabel,
+  templateLanguageOptions as languages,
+} from "./template-language";
+import {
   refreshWhatsappCloudTemplates,
   submitWhatsappCloudTemplate,
   uploadWhatsappCloudTemplateSample,
@@ -24,20 +28,6 @@ import {
 } from "./template-editor";
 import "./template-editor.css";
 
-const languages = [
-  ["en", "English"],
-  ["en_US", "English (US)"],
-  ["en_GB", "English (UK)"],
-  ["hi", "Hindi"],
-  ["mr", "Marathi"],
-  ["ta", "Tamil"],
-  ["te", "Telugu"],
-  ["kn", "Kannada"],
-  ["bn", "Bengali"],
-  ["gu", "Gujarati"],
-  ["ml", "Malayalam"],
-  ["pa", "Punjabi"],
-];
 const dateLabel = (value: string) =>
   new Intl.DateTimeFormat("en-IN", {
     dateStyle: "medium",
@@ -441,7 +431,9 @@ export function TemplatesPage({
         >
           <option>All languages</option>
           {availableLanguages.map((value) => (
-            <option key={value}>{value}</option>
+            <option key={value} value={value}>
+              {templateLanguageLabel(value)}
+            </option>
           ))}
         </select>
         <span className="ln-muted">{templates.length} templates</span>
@@ -468,7 +460,7 @@ export function TemplatesPage({
               </div>
               <p>{template.body}</p>
               <small>
-                {template.language} · {template.category}
+                {templateLanguageLabel(template.language)} · {template.category}
                 {template.header
                   ? ` · ${template.header.format.toLowerCase()} header`
                   : ""}
@@ -505,7 +497,7 @@ export function TemplatesPage({
                       ? editable
                         ? "Build your message and review the preview before saving."
                         : "Template content stays as approved by Meta. Map variables and add delivery media here."
-                      : `${current.language} · ${current.category}`}
+                      : `${templateLanguageLabel(current.language)} · ${current.category}`}
                   </p>
                 </div>
                 <Badge tone={statusTone(current.status)}>
@@ -551,12 +543,12 @@ export function TemplatesPage({
                                 ([value]) => value === draft.language,
                               ) && (
                                 <option value={draft.language}>
-                                  {draft.language}
+                                  {templateLanguageLabel(draft.language)}
                                 </option>
                               )}
-                              {languages.map(([value, label]) => (
+                              {languages.map(([value]) => (
                                 <option key={value} value={value}>
-                                  {label} · {value}
+                                  {templateLanguageLabel(value)}
                                 </option>
                               ))}
                             </select>
@@ -999,7 +991,7 @@ export function TemplatesPage({
                         </div>
                         <div>
                           <dt>Language</dt>
-                          <dd>{current.language}</dd>
+                          <dd>{templateLanguageLabel(current.language)}</dd>
                         </div>
                         <div>
                           <dt>Category</dt>

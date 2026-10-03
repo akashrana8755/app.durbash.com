@@ -1,3 +1,4 @@
+import { templateLanguageLabel } from "./template-language";
 import { useEffect, useRef, useState } from "react";
 import { useStaff } from "./Staff";
 import { useWorkspaceActions } from "./WorkspaceActions";
@@ -1043,7 +1044,8 @@ function WhatsappCloudConnection() {
                         <option value="">Choose an approved template</option>
                         {templates.map((template) => (
                           <option key={template.id} value={template.id}>
-                            {template.name} · {template.language}
+                            {template.name} ·{" "}
+                            {templateLanguageLabel(template.language)}
                             {template.parameters.length
                               ? " · has variables"
                               : ""}
@@ -1126,7 +1128,8 @@ function WhatsappCloudConnection() {
                           </option>
                           {testTemplates?.map((template) => (
                             <option key={template.id} value={template.id}>
-                              {template.name} · {template.language}
+                              {template.name} ·{" "}
+                              {templateLanguageLabel(template.language)}
                             </option>
                           ))}
                         </select>

@@ -1,3 +1,4 @@
+import { templateLanguageLabel } from "./template-language";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { Campaign, LoanData } from "./types";
 import { Badge, Icon } from "./ui";
@@ -232,7 +233,7 @@ export function CampaignConfiguration({
           action={template ? "Open template" : "Browse templates"}
         >
           {template
-            ? `${template.language} · ${templateStatusLabel(template)}`
+            ? `${templateLanguageLabel(template.language)} · ${templateStatusLabel(template)}`
             : "Select the campaign’s first message."}
         </SetupCard>
         <LinkedDatabases key={campaign.id} campaign={campaign} />

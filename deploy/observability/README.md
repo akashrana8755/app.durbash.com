@@ -1,18 +1,23 @@
 # Optional Durbash observability deployment
 
-These files prepare a private OpenTelemetry collector, Tempo, Prometheus and
-Grafana stack, plus independent public readiness monitoring. The Contabo overlay
-also includes Alertmanager with the selected operational email route. These
-services are not started by the base application deployment or local LaunchAgents.
-Configuration alone does not establish running services or notification delivery.
+The production OpenTelemetry Collector, Tempo, Prometheus, Grafana and private
+Alertmanager stack was activated on 4 October 2026. Scrapes, trace ingestion,
+private Grafana access and an SMTP alert/resolution test passed; mailbox delivery
+was not independently verified. See the
+[deployment evidence](../contabo/releases/20261004-observability-deployed.md) for
+the app release, monitoring revision record and remaining limits.
+
+These services are not started by a base-only application deployment or local
+LaunchAgents. Configuration alone does not establish running services or
+notification delivery.
 See the [loan observability runbook](../../docs/runbooks/loan-observability.md)
 for Owner diagnostics, actual usage semantics and privacy/retention limits.
 
-Local schema-67 diagnostics and a real Whap/OpenAI response were accepted on
-4 October 2026; see the runbook's evidence. These stack configurations have been
-parsed, but collector/scrape/ingestion startup was not tested without a Docker
-daemon. The monitoring containers and separate-host uptime probe remain pending
-activation; local application acceptance does not establish them as running.
+Local schema-67 diagnostics and a real Whap/OpenAI response were also accepted on
+4 October 2026; see the runbook's separate local evidence. Local Whap, provider,
+staff settings and application data were preserved. Independent external uptime
+remains pending: the UptimeRobot account still requires sign-in, and no monitor
+has been activated.
 
 ## Components and boundaries
 
@@ -155,6 +160,13 @@ the active configuration directory; set the variable to that absolute path and
 retain the previous target for recovery. Secret paths remain stable across source
 releases. Bind mounts refuse missing host paths rather than creating directories.
 
+For the recorded production activation, this setting points to the independently
+frozen monitoring bundle's `deploy/observability` directory. The actual active
+path is the selected value in the protected deployment environment, and its
+revision is recorded in `/opt/durbash-loan/monitoring-config-commit.txt`. Consult
+those operator records; the default source path above is an installation example.
+Updating monitoring configuration does not change the application image or schema.
+
 Keep `COMPOSE_FILE` in the protected `.env` after activation so subsequent default
 Compose commands include the overlay. On Linux, its path separator is `:`.
 Validate from the stack directory without printing secrets:
@@ -195,6 +207,14 @@ must deny `/internal/metrics` and detailed readiness, while routing
 `/health/public` to the API. Verify authenticated scrapes for all three processes;
 an HTTP 200 SPA fallback is not a metric endpoint. Keep the token out of curl
 arguments, process listings, terminal output and screenshots.
+
+The operator's macOS LaunchAgent `com.durbash.grafana-tunnel` now maintains that
+loopback tunnel to the production host. Its Grafana credentials are stored
+privately in
+`~/Library/Application Support/DurbashLocal/monitoring/grafana-credentials.json`
+with file mode 0600 and parent mode 0700. Do not copy that file into a release or
+source control. The provisioned dashboard refresh is 30 seconds; the earlier
+15-second value was unsupported by Grafana's refresh dropdown.
 
 ## Independent public uptime setup — pending
 

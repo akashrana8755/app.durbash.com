@@ -1,11 +1,17 @@
 # Loan messaging diagnostics and observability
 
-This release prepares loan-specific diagnostics at schema 67. Implementing the
-code and configuration does not activate a collector, deploy production or
-establish independent uptime monitoring. The Contabo overlay now prepares private
-Alertmanager routing to `alert@durbash.com`; record startup and actual notification
-delivery separately when performed. The existing Contabo host monitor and its
-previous SMTP acceptance remain separate from the new observability stack.
+Schema-67 diagnostics and the production Collector, Tempo, Prometheus, Grafana
+and private Alertmanager stack were activated on 4 October 2026. All three scrape
+targets, trace ingestion, private Grafana access and an SMTP alert/resolution test
+passed. SMTP acceptance was observed; mailbox delivery was not independently
+verified. See the
+[production evidence](../../deploy/contabo/releases/20261004-observability-deployed.md)
+for the immutable application release and final monitoring revision record.
+
+Independent external uptime remains pending because the UptimeRobot account still
+requires sign-in. The existing Contabo host monitor and its prior SMTP acceptance
+remain separate from the new observability stack. Adding configuration alone does
+not deploy these services or establish delivered notifications.
 
 ## What is enabled by default
 
@@ -259,6 +265,38 @@ seven observability SQL integration tests, two staff integration tests and the
 database catalog audit passed. Stack configuration parsing was validated, but no
 Docker daemon was available for collector/Grafana scrape/ingestion acceptance.
 At this local acceptance, the optional monitoring stack and independent uptime
-were unactivated. Subsequent production monitoring startup and email delivery
-must be recorded in a separate release acceptance; the local test does not prove
-either. UptimeRobot sign-in remains pending.
+were unactivated. The subsequent production activation is recorded below and in
+the deployment evidence; the local test does not prove production behavior.
+
+## Production acceptance — 4 October 2026
+
+The application release `e0b122676d0e1c4ad7d4411d3437dfb847488abc`, image tag
+`20261004-observability-e0b1226`, was activated at 22:36:43 UTC with schema 67.
+Monitoring configuration is frozen separately; the installed final revision is
+recorded in `/opt/durbash-loan/monitoring-config-commit.txt`.
+
+Production verification established all three Prometheus scrape targets up,
+metrics authentication returning 401/200 as expected, two Grafana data sources and
+the provisioned dashboard, working loopback port 3300 access, and an OTLP verification
+trace in Tempo. The provisioned Grafana refresh is 30 seconds. The persistent
+operator tunnel uses LaunchAgent `com.durbash.grafana-tunnel`; credentials remain
+in the protected local monitoring directory, outside source control.
+
+`/health/public` returned HTTP 200 with ready JSON using browser and UptimeRobot
+user agents. Public `/internal/` and production Whap paths returned 404;
+unauthenticated Owner diagnostics returned 401. The main website and mail service
+remained available. A default Python urllib user agent received a Cloudflare 403;
+no Cloudflare configuration was changed. This does not establish an active
+UptimeRobot monitor.
+
+The five monitoring services showed no OOM/restart events and consumed about
+434.4 MiB combined at the recorded check. This is a point-in-time observation,
+not a capacity guarantee. The existing host-monitor timer remained active.
+SMTP accepted the test alert to `alert@durbash.com`, and a resolution was submitted;
+the recipient inbox was not independently checked.
+
+A database dump, private-file/catalog recovery snapshot and SHA256 evidence were
+captured under the release's `before-upgrade` directory, and the database RLS
+catalog audit passed. Production business counts were unchanged. Local Whap,
+provider/staff settings and application data were untouched. No Git push was
+performed. UptimeRobot sign-in and external monitor activation remain outstanding.

@@ -121,9 +121,11 @@ mounted individually read-only for container readability. Keep `.env` at mode 06
 
 The overlay adds private Alertmanager `v0.34.1`, with verified STARTTLS email via
 `mail.durbash.com:587` using `alert@durbash.com` as login, sender and recipient.
-Only Alertmanager joins the extra notification-egress network. Grafana and
-Collector remain on host loopback ports 3300 and 4318; use an authorized SSH tunnel for
-Grafana rather than adding a public domain. The operational helper intentionally
+Only Alertmanager joins the extra notification-egress network. Grafana joins a
+separate `grafana-access` bridge to support its loopback `127.0.0.1:3300` binding;
+use an authorized SSH tunnel rather than adding a public domain. Production
+Collector, Tempo and Prometheus remain internal with no published ports. API and
+workers export to `collector:4318` over the internal network. The operational helper intentionally
 checks the base application's expected services, so separately verify all
 monitoring services, scrapes, traces and alert/recovery delivery. UptimeRobot is
 selected for independent uptime, with sign-in and activation still pending.

@@ -75,9 +75,21 @@ bridge for notification egress. Verify a harmless alert and recovery through thi
 route before recording notification acceptance. The standalone local stack has
 no email routing.
 
-Grafana and Collector publish only loopback ports 3300 and 4318. Use an authorized
-SSH tunnel to port 3300 and the private `durbash-owner` Grafana login. A public
-Grafana domain is unnecessary. Tempo, Prometheus and Alertmanager remain private.
+The Contabo overlay maps `mail.durbash.com` to Docker's `host-gateway` for
+Alertmanager because the host's local DNS otherwise returns container loopback
+`127.0.1.1`. This changes only the SMTP network destination: the mail hostname,
+TLS server name and STARTTLS certificate verification remain unchanged. A TCP
+connection check is not proof of SMTP authentication or delivered alerts; record
+the notification smoke test separately.
+
+Grafana joins a dedicated `grafana-access` bridge to permit Docker's loopback
+publication on `127.0.0.1:3300`; an internal-only network cannot publish that port.
+Use an authorized SSH tunnel and the private `durbash-owner` Grafana login. A
+public Grafana domain is unnecessary. Production Collector, Tempo and Prometheus
+remain internal, without published ports. Application processes export traces to
+`collector:4318` over the internal network. The standalone local stack retains
+Collector's loopback port 4318 publication. Alertmanager has no published port and uses
+only its separate notification-egress bridge for SMTP.
 See the [deployment setup](../../deploy/observability/README.md) for the exact
 environment paths and lifecycle commands.
 

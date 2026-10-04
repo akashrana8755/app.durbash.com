@@ -13,6 +13,8 @@ services:
     extends:
       file: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/compose.yaml
       service: collector
+    # Production applications export over the private service network.
+    ports: !reset []
     volumes:
       - type: bind
         source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/collector.yaml
@@ -51,6 +53,9 @@ services:
         bind: { create_host_path: false }
   alertmanager:
     image: prom/alertmanager:v0.34.1
+    # This host resolves its mail hostname to loopback. Containers must reach
+    # the existing host SMTP listener while keeping TLS hostname verification.
+    extra_hosts: ["mail.durbash.com:host-gateway"]
     command:
       - --config.file=/etc/alertmanager/alertmanager.yaml
       - --storage.path=/alertmanager
@@ -69,7 +74,7 @@ services:
         read_only: true
         bind: { create_host_path: false }
       - alertmanager_data:/alertmanager
-    # Only this service joins an additional network for outbound SMTP.
+    # Dedicated outbound network for SMTP; no host ports are published.
     networks: [monitoring, notification-egress]
     read_only: true
     cap_drop: [ALL]
@@ -86,6 +91,8 @@ services:
     environment:
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    # Docker needs a non-internal bridge for the loopback-only host publication.
+    networks: [monitoring, grafana-access]
     volumes:
       - type: bind
         source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/grafana/provisioning
@@ -100,6 +107,7 @@ services:
 networks:
   monitoring: { internal: true }
   notification-egress: {}
+  grafana-access: {}
 volumes:
   tempo_data: {}
   prometheus_data: {}

@@ -16,20 +16,22 @@ activation; local application acceptance does not establish them as running.
 
 ## Components and boundaries
 
-| Component          | Configuration                                    | Access and retention                                                                                             |
-| ------------------ | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| Collector          | `collector.yaml`                                 | OTLP HTTP 4318, published only on host loopback; bounded queue/memory and export retries.                        |
-| Tempo              | `tempo.yaml`                                     | Private Docker network; trace blocks retained for 336 hours, with persistent volume.                             |
-| Prometheus         | `prometheus.yaml` or `prometheus.contabo.yaml`   | Private Docker network; scrape/evaluate every 15 seconds, retain 14 days or up to 1 GB.                          |
-| Grafana            | `grafana/provisioning`, `grafana/dashboards`     | Host loopback port 3300; `durbash-owner` admin, required private password; anonymous access and signup disabled. |
-| Alertmanager       | Contabo overlay and `alertmanager.yaml`          | Private port 9093 with no host publication; persistent notification state retained for 120 hours.                |
-| Independent uptime | `external-uptime.mjs` and supplied systemd units | Another host/network; every minute, three consecutive failures before down notification.                         |
+| Component          | Configuration                                    | Access and retention                                                                                               |
+| ------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| Collector          | `collector.yaml`                                 | Production OTLP HTTP 4318 stays on the internal network; standalone local stack publishes host loopback port 4318. |
+| Tempo              | `tempo.yaml`                                     | Private Docker network; trace blocks retained for 336 hours, with persistent volume.                               |
+| Prometheus         | `prometheus.yaml` or `prometheus.contabo.yaml`   | Private Docker network; scrape/evaluate every 15 seconds, retain 14 days or up to 1 GB.                            |
+| Grafana            | `grafana/provisioning`, `grafana/dashboards`     | Host loopback port 3300; `durbash-owner` admin, required private password; anonymous access and signup disabled.   |
+| Alertmanager       | Contabo overlay and `alertmanager.yaml`          | Private port 9093 with no host publication; persistent notification state retained for 120 hours.                  |
+| Independent uptime | `external-uptime.mjs` and supplied systemd units | Another host/network; every minute, three consecutive failures before down notification.                           |
 
 Provisioned Grafana data sources point to Prometheus and Tempo on the private
 network. The templates have persistent volumes and process memory/log bounds;
 budget host capacity before activation. The Collector receives manual traces
 only. It is not a transcript/log aggregation or automatic HTTP/body capture
-service. Tempo, Prometheus and Alertmanager have no published host ports.
+service. Production Collector, Tempo, Prometheus and Alertmanager have no
+published host ports. Application processes export directly to the Collector's
+internal service address.
 
 The `alerts.yaml` rules detect an unreachable API/worker scrape, a message queue
 waiting over five minutes, failed messages, uncertain delivery and repeated
@@ -42,6 +44,14 @@ group interval and four-hour repeat interval. Verify actual alert and recovery
 delivery during activation. The local stack has no Alertmanager service or email
 route. The existing Contabo [host monitor/SMTP setup](../contabo/monitoring.md)
 remains an independent mechanism.
+
+On this Contabo host, local DNS can resolve `mail.durbash.com` to `127.0.1.1`
+inside a container. The production Alertmanager overlay maps that exact mail
+hostname to Docker's `host-gateway` so port 587 reaches the host's mail service.
+The SMTP hostname and TLS server name remain `mail.durbash.com`; STARTTLS
+certificate verification remains enabled. Successful TCP connectivity alone does
+not establish authentication or alert delivery; record the email smoke test
+separately.
 
 ## Protected configuration
 
@@ -164,10 +174,15 @@ preserve old images, credentials and private files. Follow the
 an ad hoc restart. Adding this overlay is an additional deployment decision and
 does not authorize campaign launch.
 
-The production monitoring network is internal. Only Alertmanager joins an
-additional `notification-egress` bridge for outbound SMTP. Grafana and Collector
-remain bound to host loopback ports 3300 and 4318. No public Grafana domain or DNS
-change is needed. Reach Grafana through an authorized SSH tunnel, for example:
+The production monitoring network is internal. Only Alertmanager joins the
+additional `notification-egress` bridge for outbound SMTP. Grafana also joins a
+separate `grafana-access` bridge so Docker can publish its host loopback port
+3300; Docker does not publish ports from an internal-only network. Its host
+binding remains `127.0.0.1:3300`, without a public listener. Collector has no
+production host port: API and workers export to `collector:4318` over the internal
+network. The standalone local stack still publishes Collector on loopback port 4318.
+No public Grafana domain or DNS change is needed. Reach Grafana through an
+authorized SSH tunnel, for example:
 
 ```sh
 ssh -N -L 3300:127.0.0.1:3300 operator@169.58.149.126

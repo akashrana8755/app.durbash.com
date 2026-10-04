@@ -194,7 +194,10 @@ Production monitoring configuration uses the absolute
 Alertmanager uses `mail.durbash.com:587` with verified STARTTLS and
 `alert@durbash.com` as authentication account, sender and recipient. It has no
 public port; only its notification-egress bridge permits outbound SMTP. Grafana
-access uses an SSH tunnel to host loopback port 3300. Record successful alert and
+joins a separate `grafana-access` bridge for Docker's `127.0.0.1:3300` publication
+and access through an SSH tunnel. Production Collector, Tempo and Prometheus have
+no published ports; applications export traces to the internal Collector address.
+Record successful alert and
 recovery delivery separately from the existing host-hook acceptance.
 
 ## Local verification

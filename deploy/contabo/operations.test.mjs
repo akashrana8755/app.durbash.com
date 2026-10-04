@@ -256,6 +256,43 @@ test("both production proxies forward only bounded messaging recovery routes", (
   }
 });
 
+test("both production proxies forward private messaging metrics through an exact GET-only route", () => {
+  const route = "location = /api/v1/loan-messaging/metrics {";
+  for (const name of ["mailcow-app.conf", "web.conf"]) {
+    const configuration = readFileSync(
+      fileURLToPath(new URL(`./${name}`, import.meta.url)),
+      "utf8",
+    );
+    assert.equal(
+      configuration.split(route).length,
+      2,
+      `${name}: exact metrics route`,
+    );
+    const body = configuration.split(route)[1].split("\n  }")[0];
+    assert.match(body, /access_log off;/u);
+    assert.match(body, /limit_except GET \{ deny all; \}/u);
+    assert.match(body, /proxy_read_timeout (?:25|30)s;/u);
+    assert.match(body, /proxy_connect_timeout 5s;/u);
+    assert.match(body, /proxy_pass /u);
+    if (name === "web.conf") {
+      assert.match(body, /proxy_pass http:\/\/api:3000;/u);
+      assert.match(body, /proxy_set_header X-Forwarded-Proto https;/u);
+      assert.match(body, /proxy_hide_header Cache-Control;/u);
+      assert.match(configuration, /add_header Cache-Control no-store always;/u);
+    } else {
+      assert.match(
+        body,
+        /limit_req zone=durbash_loan_requests burst=40 nodelay;/u,
+      );
+      assert.match(body, /limit_req_status 429;/u);
+      assert.match(
+        body,
+        /include \/etc\/nginx\/conf\.d\/durbash-proxy-headers\.inc;/u,
+      );
+    }
+  }
+});
+
 test("deployment schema matches the current messaging worker runtime", () => {
   const runtime = readFileSync(
     fileURLToPath(

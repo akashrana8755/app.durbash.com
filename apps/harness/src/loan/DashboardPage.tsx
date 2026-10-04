@@ -5,6 +5,11 @@ import { useWorkspaceActions } from "./WorkspaceActions";
 import { buildDashboardModel } from "./dashboard-model";
 import { applicationOutcome, closureOutcomes } from "./application-lifecycle";
 import { loanPageHref, useLoanLocation } from "./navigation";
+import { MessagingActivity } from "./MessagingActivity";
+import {
+  dashboardFilterHref,
+  messagingPeriod,
+} from "./messaging-metrics-filters";
 import { compactINR, formatINR, type WorkspacePageProps } from "./types";
 import "./DashboardPage.css";
 
@@ -14,7 +19,9 @@ export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
   const advisor = staff?.session.user.role === "ADVISOR";
   const { params } = useLoanLocation();
   const campaignId = params.get("campaign") ?? "";
+  const messagePeriod = messagingPeriod(params.get("messagingPeriod"));
   const [refreshing, setRefreshing] = useState(false);
+  const [metricsRefreshVersion, setMetricsRefreshVersion] = useState(0);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -71,8 +78,11 @@ export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
   async function refresh() {
     if (!workspace || refreshing) return;
     setRefreshing(true);
+    setMetricsRefreshVersion((value) => value + 1);
     try {
       await workspace.refreshMetadata();
+    } catch {
+      // The workspace connection reports metadata refresh failures.
     } finally {
       setRefreshing(false);
     }
@@ -95,9 +105,10 @@ export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
                 aria-label="Filter dashboard by campaign"
                 value={scope}
                 onChange={(event) => {
-                  window.location.hash = loanPageHref(
-                    "Dashboard",
-                    event.target.value ? { campaign: event.target.value } : {},
+                  window.location.hash = dashboardFilterHref(
+                    params,
+                    "campaign",
+                    event.target.value,
                   );
                 }}
               >
@@ -107,6 +118,25 @@ export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
                     {campaign.name}
                   </option>
                 ))}
+              </select>
+            </label>
+            <label className="db-period-control">
+              Message period · IST
+              <select
+                aria-label="Filter message activity by date"
+                aria-describedby="dashboard-message-period-note"
+                value={messagePeriod}
+                onChange={(event) => {
+                  window.location.hash = dashboardFilterHref(
+                    params,
+                    "messagingPeriod",
+                    event.target.value,
+                  );
+                }}
+              >
+                <option value="today">Today</option>
+                <option value="7d">Last 7 days</option>
+                <option value="30d">Last 30 days</option>
               </select>
             </label>
             {workspace && (
@@ -128,6 +158,10 @@ export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
           </div>
         }
       />
+      <p className="db-period-note" id="dashboard-message-period-note">
+        The date filter applies to messaging activity. Pipeline and campaign
+        summaries show their current state.
+      </p>
       <div className="db-metrics" aria-label="Portfolio KPIs">
         <article className="ln-panel db-metric">
           <span>
@@ -175,6 +209,12 @@ export function DashboardPage({ data, onNavigate }: WorkspacePageProps) {
           <p>{model.disbursedApplications.length} marked disbursed</p>
         </article>
       </div>
+
+      <MessagingActivity
+        campaignId={scope}
+        period={messagePeriod}
+        refreshVersion={metricsRefreshVersion}
+      />
 
       <section className="db-brief" aria-labelledby="dashboard-summary-title">
         <header>

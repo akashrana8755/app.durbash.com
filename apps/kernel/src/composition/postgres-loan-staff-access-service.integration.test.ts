@@ -131,6 +131,23 @@ describe("staff lead isolation", () => {
       (await access.listAssignments(advisor)).assignments.map((a) => a.leadId),
     ).toEqual(["lead-a"]);
   });
+  it("permits assigned-lead metrics reads while retaining owner recovery restrictions", async () => {
+    await expect(
+      access.authorizeRequest(advisor, {
+        route: "/api/v1/loan-messaging/metrics",
+        method: "GET",
+      }),
+    ).resolves.toBeUndefined();
+    for (const request of [
+      { method: "POST", route: "/api/v1/loan-messaging/metrics" },
+      { method: "GET", route: "/api/v1/loan-messaging/health" },
+      { method: "GET", route: "/api/v1/loan-messaging/failures" },
+      { method: "POST", route: "/api/v1/loan-messaging/retry" },
+    ])
+      await expect(
+        access.authorizeRequest(advisor, request),
+      ).rejects.toMatchObject({ code: "LOAN_STAFF_FORBIDDEN" });
+  });
   it("denies bulk replacement/import, cross-advisor patch, assignments, arbitrary message injection and unsupported routes", async () => {
     const snapshot = await workspaceService.load(advisor);
     await expect(async () =>

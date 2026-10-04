@@ -171,3 +171,19 @@ does not establish real AI reply throughput.
 
 These are local observations. Production was not deployed or load-tested, and
 the volume test did not call OpenAI or deliver real WhatsApp messages.
+
+### Dashboard validation on 4 October 2026
+
+- Kernel unit tests: 1,230 passed; harness tests: 363 passed. The metrics service
+  passed 12 database tests, including channel, campaign and workspace isolation,
+  current advisor permissions, receipt folding and current queue counts. Staff
+  HTTP and access tests also passed.
+- A disposable history contained 2,500 campaign sends, 2,500 AI replies, 5,000
+  incoming messages and 500 read receipts. Under stale statistics, the final SQL
+  plan used single-pass joins and executed in 39 ms for the Owner and 14 ms for
+  an advisor. The transaction's planner preference was restored afterward.
+  This measures report aggregation, not production messaging throughput.
+- The signed-in local Dashboard showed three sent and three received Whap
+  messages, one reached lead and one replied lead. Campaign, channel and all
+  three date filters were checked, along with the mobile chart. Whap delivery
+  and failure confirmations were correctly shown as unavailable.

@@ -42,6 +42,15 @@
   font: inherit;
   font-size: 12px;
 }
+.db-controls .db-period-control select {
+  width: 138px;
+}
+.db-period-note {
+  margin: -10px 0 0;
+  color: #90919a;
+  font-size: 10px;
+  line-height: 1.6;
+}
 .db-refresh {
   display: inline-flex;
   align-items: center;
@@ -503,6 +512,9 @@
     flex: 1;
   }
   .db-controls select {
+    width: 100%;
+  }
+  .db-controls .db-period-control select {
     width: 100%;
   }
   .db-brief-grid {

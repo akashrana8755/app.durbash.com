@@ -381,6 +381,17 @@ describe("staff sign-in through the actual loan HTTP runtime", () => {
         })
       ).statusCode,
     ).toBe(200);
+    const advisorMetrics = await app.http.inject({
+      method: "GET",
+      url: "/api/v1/loan-messaging/metrics?period=7d&channel=whatsapp-cloud",
+      headers: { cookie: advisorCookie },
+    });
+    expect(advisorMetrics.statusCode).toBe(200);
+    expect(advisorMetrics.json()).toMatchObject({
+      channel: "whatsapp-cloud",
+      simulated: false,
+      totals: { sent: 0, received: 0, leadsReached: 0, leadsReplied: 0 },
+    });
     expect(
       (
         await app.http.inject({
@@ -427,6 +438,15 @@ describe("staff sign-in through the actual loan HTTP runtime", () => {
         await app.http.inject({
           method: "GET",
           url: "/api/v1/loan-workspace",
+          headers: { cookie: advisorCookie },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.http.inject({
+          method: "GET",
+          url: "/api/v1/loan-messaging/metrics",
           headers: { cookie: advisorCookie },
         })
       ).statusCode,

@@ -91,6 +91,7 @@ import {
 } from "./worker-config.js";
 import { listenForLoanWork } from "./queue-notifications.js";
 import { PostgresLoanProviderBudget } from "../composition/postgres-loan-provider-budget.js";
+import { PostgresLoanMessagingMetricsService } from "../composition/postgres-loan-messaging-metrics-service.js";
 import {
   createBudgetedOpenAiFetch,
   withLoanSendBudget,
@@ -508,6 +509,11 @@ export async function createLoanApplication(
       whatsapp || (simulatorService && !options.whatsappCloud?.allowLive)
         ? "whap"
         : "whatsapp-cloud";
+    const messagingMetricsService = new PostgresLoanMessagingMetricsService(
+      unitOfWork,
+      outboundChannel,
+      clock,
+    );
     const http = await createLoanHttpServer({
       ...(staffService && staffRepository && staffAccessService
         ? { staffService, staffRepository, staffAccessService }
@@ -568,6 +574,7 @@ export async function createLoanApplication(
           }
         : {}),
       outboundChannel,
+      messagingMetricsService,
       ...(simulatorService ? { simulatorService } : {}),
       contextService,
       whatsappService,

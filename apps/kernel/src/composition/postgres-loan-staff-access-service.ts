@@ -158,6 +158,7 @@ export class PostgresLoanStaffAccessService {
       "POST /api/v1/loan-workspace/messages",
       "GET /api/v1/loan-workspace/advisor-queue",
       "GET /api/v1/loan-workspace/human-reply-queue",
+      "GET /api/v1/loan-messaging/metrics",
       "GET /api/v1/loan-workspace/outbound/capabilities",
       "POST /api/v1/loan-workspace/outbound/advisor",
       "GET /api/v1/loan-workspace/outbound/:commandId",

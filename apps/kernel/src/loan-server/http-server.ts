@@ -73,6 +73,7 @@ import { registerLoanWhatsappCloudRoutes } from "../loan-whatsapp-cloud/routes.j
 import type { LoanWhatsappCloudService } from "../loan-whatsapp-cloud/contracts.js";
 import { registerCloudWebhookRoutes } from "../loan-whatsapp-cloud/webhook.js";
 import { registerLoanMessagingQueueRoutes } from "../loan-whatsapp/queue-routes.js";
+import { registerLoanMessagingMetricsRoutes } from "../loan-messaging/metrics-routes.js";
 
 interface Dependencies {
   readonly simulatorService?: Parameters<
@@ -86,6 +87,9 @@ interface Dependencies {
   readonly whatsappCloudService?: LoanWhatsappCloudService;
   readonly cloudWebhook?: Parameters<typeof registerCloudWebhookRoutes>[1];
   readonly outboundChannel?: "whap" | "whatsapp-cloud";
+  readonly messagingMetricsService?: Parameters<
+    typeof registerLoanMessagingMetricsRoutes
+  >[1]["service"];
   readonly resolveActor: ResolveActor;
   readonly service: LoanWorkspaceHttpService;
   readonly knowledgeCurationService?: KnowledgeCurationHttpService;
@@ -390,6 +394,11 @@ export async function createLoanHttpServer(
     registerLoanMessagingQueueRoutes(app, {
       service: dependencies.inboundQueue,
       limits: dependencies.workerLimits,
+      authenticate,
+    });
+  if (dependencies.messagingMetricsService)
+    registerLoanMessagingMetricsRoutes(app, {
+      service: dependencies.messagingMetricsService,
       authenticate,
     });
   if (dependencies.cloudWebhook)

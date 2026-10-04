@@ -84,6 +84,17 @@ import {
   createManagedLoanDocumentExtractor,
   createManagedLoanResponseModel,
 } from "../loan-ai-provider/runtime.js";
+import { LoanJobWorker } from "./job-worker.js";
+import {
+  loadLoanWorkerConfig,
+  type LoanWorkerConfig,
+} from "./worker-config.js";
+import { listenForLoanWork } from "./queue-notifications.js";
+import { PostgresLoanProviderBudget } from "../composition/postgres-loan-provider-budget.js";
+import {
+  createBudgetedOpenAiFetch,
+  withLoanSendBudget,
+} from "./provider-limits.js";
 
 export async function createLoanApplication(
   config: LoanServerConfig,
@@ -97,8 +108,14 @@ export async function createLoanApplication(
     aiProvider?: LoanAiProviderConfig;
     whatsappCloud?: LoanWhatsappCloudConfig;
     simulator?: boolean;
+    workers?: LoanWorkerConfig;
   } = {},
 ) {
+  const workers = options.workers ?? loadLoanWorkerConfig({});
+  const runMessaging =
+    workers.role === "combined" || workers.role === "messaging-worker";
+  const runDocuments =
+    workers.role === "combined" || workers.role === "document-worker";
   if (Boolean(config.staffEnabled) !== Boolean(options.staff))
     throw new Error(
       "Staff authentication configuration must be explicitly complete",
@@ -225,9 +242,13 @@ export async function createLoanApplication(
         : undefined;
     const cloudConnection = async () =>
       cloudService?.resolveForRuntime(await automationActor());
-    const cloudInbox = cloudService
-      ? new PostgresLoanCloudInbox(unitOfWork)
-      : undefined;
+    const cloudInbox =
+      cloudService || whatsapp
+        ? new PostgresLoanCloudInbox(unitOfWork, {
+            admit: (scope, actor, message) =>
+              whatsappService.admitInScope(scope, actor, message),
+          })
+        : undefined;
     const templateStatusInbox = cloudService
       ? new PostgresLoanTemplateStatusInbox(unitOfWork)
       : undefined;
@@ -264,12 +285,20 @@ export async function createLoanApplication(
       : whatsapp
         ? createWhapAdapter(whatsapp)
         : undefined;
-    const messagingSender = simulatorService
+    const rawMessagingSender = simulatorService
       ? withHostedSimulatorTransport(
           simulatorService.transport(automationActor),
           baseMessagingSender as typeof baseMessagingSender & LoanMediaProvider,
         )
       : baseMessagingSender;
+    const providerBudget = new PostgresLoanProviderBudget(
+      unitOfWork,
+      automationActor,
+    );
+    const providerFetch = createBudgetedOpenAiFetch(providerBudget, workers);
+    const messagingSender = rawMessagingSender
+      ? withLoanSendBudget(rawMessagingSender, providerBudget, workers)
+      : undefined;
     const resolveAiCredentials = async () =>
       aiProviderService!.resolveForRuntime(
         await resolveLoanAutomationActor(
@@ -390,6 +419,7 @@ export async function createLoanApplication(
             documentFileStore,
             createLoanDocumentExtractor(
               options.extraction.managedOpenai ? {} : options.extraction,
+              { fetch: providerFetch },
             ),
             clock,
             aiProviderService &&
@@ -400,6 +430,7 @@ export async function createLoanApplication(
                       await aiProviderService.resolveForRuntime(actor),
                       options.extraction!.managedOpenai?.timeoutMs ??
                         options.extraction!.openai!.timeoutMs,
+                      { fetch: providerFetch },
                     ),
                 }
               : {},
@@ -424,8 +455,11 @@ export async function createLoanApplication(
                 ? createManagedLoanResponseModel(
                     resolveAiCredentials,
                     options.response.timeoutMs,
+                    { fetch: providerFetch },
                   )
-                : createLoanResponseModel(options.response)),
+                : createLoanResponseModel(options.response, {
+                    fetch: providerFetch,
+                  })),
             messagingSender,
             clock,
             ids,
@@ -470,6 +504,10 @@ export async function createLoanApplication(
             },
             documentService,
           );
+    const outboundChannel =
+      whatsapp || (simulatorService && !options.whatsappCloud?.allowLive)
+        ? "whap"
+        : "whatsapp-cloud";
     const http = await createLoanHttpServer({
       ...(staffService && staffRepository && staffAccessService
         ? { staffService, staffRepository, staffAccessService }
@@ -529,10 +567,7 @@ export async function createLoanApplication(
             },
           }
         : {}),
-      outboundChannel:
-        whatsapp || (simulatorService && !options.whatsappCloud?.allowLive)
-          ? "whap"
-          : "whatsapp-cloud",
+      outboundChannel,
       ...(simulatorService ? { simulatorService } : {}),
       contextService,
       whatsappService,
@@ -550,6 +585,10 @@ export async function createLoanApplication(
             whatsapp: {
               handler: whatsappHandler,
               webhookSecret: whatsapp.webhookSecret,
+              enqueue: async (messages: readonly VerifiedWhatsappMessage[]) => {
+                await cloudInbox!.enqueue(await automationActor(), messages);
+                inboundWorker?.wake();
+              },
             },
           }),
       service: workspaceService,
@@ -561,6 +600,9 @@ export async function createLoanApplication(
         unitOfWork,
         clock,
       ),
+      ...(cloudInbox
+        ? { inboundQueue: cloudInbox, workerLimits: workers }
+        : {}),
       knowledgeCurationService: new PostgresKnowledgeCurationService(
         unitOfWork,
         new PostgresIdempotencyStore(),
@@ -586,27 +628,30 @@ export async function createLoanApplication(
     });
     lifecycle.markReady();
     let launchRun: Promise<void> | undefined;
-    const launchTimer = outboundService
-      ? setInterval(() => {
-          if (launchRun || !lifecycle.readiness().acceptingRequests) return;
-          launchRun = (async () => {
-            await outboundService.tickLaunches(await automationActor());
-          })()
-            .catch(() =>
-              http.log.warn(
-                { code: "LOAN_LAUNCH_TICK_FAILED" },
-                "Campaign launch processing will retry",
-              ),
-            )
-            .finally(() => {
-              launchRun = undefined;
-            });
-        }, 2000)
-      : undefined;
+    const launchTimer =
+      outboundService && runMessaging
+        ? setInterval(() => {
+            if (launchRun || !lifecycle.readiness().acceptingRequests) return;
+            launchRun = (async () => {
+              await outboundService.tickLaunches(await automationActor(), {
+                limit: workers.launchBatchSize,
+              });
+            })()
+              .catch(() =>
+                http.log.warn(
+                  { code: "LOAN_LAUNCH_TICK_FAILED" },
+                  "Campaign launch processing will retry",
+                ),
+              )
+              .finally(() => {
+                launchRun = undefined;
+              });
+          }, 2000)
+        : undefined;
     launchTimer?.unref();
     let followUpRun: Promise<void> | undefined;
     const followUpTimer =
-      followUpService === undefined
+      followUpService === undefined || !runMessaging
         ? undefined
         : setInterval(() => {
             if (
@@ -637,7 +682,7 @@ export async function createLoanApplication(
     followUpTimer?.unref();
     let extractionRun: Promise<void> | undefined;
     const extractionTimer =
-      documentExtractionService === undefined
+      documentExtractionService === undefined || !runDocuments
         ? undefined
         : setInterval(() => {
             if (
@@ -666,29 +711,93 @@ export async function createLoanApplication(
               });
           }, 5_000);
     extractionTimer?.unref();
-    let cloudRun: Promise<void> | undefined;
-    const cloudTimer =
-      cloudInbox && whatsappHandler && config.automationPrincipalId
+    const inboundWorker =
+      cloudInbox && whatsappHandler && runMessaging
+        ? new LoanJobWorker({
+            concurrency: workers.responseConcurrency,
+            pollMs: workers.pollMs,
+            runOne: async () =>
+              lifecycle.readiness().acceptingRequests &&
+              (await cloudInbox.tick(await automationActor(), whatsappHandler))
+                .claimed,
+            onError: () =>
+              http.log.warn(
+                { code: "LOAN_INBOUND_WORKER_FAILED" },
+                "Queued processing will retry",
+              ),
+          })
+        : undefined;
+    inboundWorker?.start();
+    const closeNotifications = inboundWorker
+      ? await listenForLoanWork(
+          config.databaseUrl,
+          config.workspaceId,
+          () => inboundWorker.wake(),
+          () =>
+            http.log.warn(
+              { code: "LOAN_QUEUE_NOTIFICATIONS_UNAVAILABLE" },
+              "Queue polling remains active",
+            ),
+        )
+      : undefined;
+    let receiptRun: Promise<void> | undefined;
+    const receiptTimer =
+      cloudInbox && runMessaging
         ? setInterval(() => {
-            if (cloudRun || !lifecycle.readiness().acceptingRequests) return;
-            cloudRun = (async () => {
-              await cloudInbox.tick(await automationActor(), whatsappHandler);
-            })()
-              .catch(() => {
+            if (receiptRun || !lifecycle.readiness().acceptingRequests) return;
+            receiptRun = automationActor()
+              .then((actor) => cloudInbox.applyReceipts(actor))
+              .catch(() =>
                 http.log.warn(
-                  { code: "WHATSAPP_CLOUD_WORKER_FAILED" },
-                  "WhatsApp processing will retry",
-                );
-              })
+                  { code: "LOAN_RECEIPT_WORKER_FAILED" },
+                  "Delivery receipts will retry",
+                ),
+              )
               .finally(() => {
-                cloudRun = undefined;
+                receiptRun = undefined;
               });
           }, 2000)
         : undefined;
-    cloudTimer?.unref();
+    receiptTimer?.unref();
+    let metricsRun: Promise<void> | undefined;
+    const metricsTimer =
+      cloudInbox && runMessaging
+        ? setInterval(() => {
+            if (metricsRun || !lifecycle.readiness().acceptingRequests) return;
+            metricsRun = automationActor()
+              .then((actor) => cloudInbox.readMetrics(actor))
+              .then((queue) => {
+                const fields = {
+                  event_name: "loan.messaging.queue",
+                  ...queue,
+                  worker: inboundWorker?.snapshot(),
+                };
+                if (
+                  queue.deadLetter ||
+                  queue.unknown ||
+                  queue.oldestPendingAgeSeconds > 60
+                )
+                  http.log.warn(fields, "Message processing needs attention");
+                else http.log.info(fields, "Message queue health");
+              })
+              .catch(() =>
+                http.log.warn(
+                  { code: "LOAN_QUEUE_METRICS_FAILED" },
+                  "Queue health could not be read",
+                ),
+              )
+              .finally(() => {
+                metricsRun = undefined;
+              });
+          }, 30000)
+        : undefined;
+    metricsTimer?.unref();
     let templateStatusRun: Promise<void> | undefined;
     const templateStatusTimer =
-      templateStatusInbox && cloudService && config.automationPrincipalId
+      templateStatusInbox &&
+      cloudService &&
+      config.automationPrincipalId &&
+      runMessaging
         ? setInterval(() => {
             if (templateStatusRun || !lifecycle.readiness().acceptingRequests)
               return;
@@ -712,7 +821,7 @@ export async function createLoanApplication(
     templateStatusTimer?.unref();
     let simulatorRun: Promise<void> | undefined;
     const simulatorTimer =
-      simulatorService && whatsappHandler
+      simulatorService && whatsappHandler && runMessaging
         ? setInterval(() => {
             if (simulatorRun || !lifecycle.readiness().acceptingRequests)
               return;
@@ -743,7 +852,8 @@ export async function createLoanApplication(
           if (launchTimer !== undefined) clearInterval(launchTimer);
           if (followUpTimer !== undefined) clearInterval(followUpTimer);
           if (extractionTimer !== undefined) clearInterval(extractionTimer);
-          if (cloudTimer !== undefined) clearInterval(cloudTimer);
+          if (receiptTimer !== undefined) clearInterval(receiptTimer);
+          if (metricsTimer !== undefined) clearInterval(metricsTimer);
           if (templateStatusTimer !== undefined)
             clearInterval(templateStatusTimer);
           if (simulatorTimer !== undefined) clearInterval(simulatorTimer);
@@ -752,7 +862,10 @@ export async function createLoanApplication(
             await launchRun;
             await followUpRun;
             await extractionRun;
-            await cloudRun;
+            await inboundWorker?.close();
+            await closeNotifications?.();
+            await receiptRun;
+            await metricsRun;
             await templateStatusRun;
             await simulatorRun;
           } finally {

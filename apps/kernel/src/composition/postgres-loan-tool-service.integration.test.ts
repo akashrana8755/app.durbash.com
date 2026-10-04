@@ -34,6 +34,7 @@ import { loadTestConfig } from "../testing/test-environment.js";
 import { PostgresLoanContextService } from "./postgres-loan-context-service.js";
 import { PostgresLoanToolService } from "./postgres-loan-tool-service.js";
 import { PostgresLoanWorkspaceService } from "./postgres-loan-workspace-service.js";
+import { readLoanContextDependencies } from "./postgres-loan-context-dependencies.js";
 
 const config = loadTestConfig();
 const principal = principalId(randomUUID());
@@ -846,12 +847,9 @@ describe("PostgreSQL admitted loan tool execution", () => {
       "Conversation assigned to AI assistant for follow-ups.",
     );
     const before = await readRecords(fixture);
-    const result = await execute(fixture, prepared);
-    expect(result.results[0]).toMatchObject({
-      status: "REJECTED",
-      code: "HANDOFF_EVIDENCE_BEFORE_AI_RESUME",
+    await expect(execute(fixture, prepared)).rejects.toMatchObject({
+      code: "LOAN_CONTEXT_SOURCE_CHANGED",
     });
-    expect(result.handoffMessageId).toBeUndefined();
     expect(await readRecords(fixture)).toEqual(before);
   });
 
@@ -1247,17 +1245,15 @@ describe("PostgreSQL admitted loan tool execution", () => {
       `UPDATE loan.lead_attachments SET lead_id='lead-other',campaign_id='campaign-other' WHERE workspace_id=$1 AND attachment_id=$2`,
       [fixture.actor.workspaceId, attachment],
     );
-    const result = await execute(fixture, prepared);
-    expect(result.results[0]).toMatchObject({
-      status: "REJECTED",
-      code: "DOCUMENT_EVIDENCE_INVALID",
+    await expect(execute(fixture, prepared)).rejects.toMatchObject({
+      code: "LOAN_CONTEXT_SOURCE_CHANGED",
     });
     expect((await readRecords(fixture)).lead.documents[0]?.received).toBe(
       false,
     );
   });
 
-  it("fences bad or expired leases, stale CRM revisions and switched campaign bindings", async () => {
+  it("fences bad or expired leases, relevant CRM edits and switched campaign bindings", async () => {
     for (const mode of [
       "bad-token",
       "expired",
@@ -1276,7 +1272,7 @@ describe("PostgreSQL admitted loan tool execution", () => {
         );
       if (mode === "revision")
         await admin.query(
-          `UPDATE loan.workspaces SET revision=revision+1 WHERE workspace_id=$1`,
+          `UPDATE loan.contacts SET payload=jsonb_set(payload,'{name}','"Changed by advisor"'::jsonb) WHERE workspace_id=$1 AND id='contact-1'`,
           [fixture.actor.workspaceId],
         );
       if (mode === "campaign")
@@ -1295,6 +1291,64 @@ describe("PostgreSQL admitted loan tool execution", () => {
       expect((await readRecords(fixture)).contact.city).toBe("Pune");
     }
   });
+
+  it("applies tools despite unrelated workspace revisions and attests its own CRM/provenance changes", async () => {
+    const fixture = await createFixture();
+    const prepared = await prepare(fixture, [
+      action("update_contact_details", { fields: { city: "Mumbai" } }),
+    ]);
+    await admin.query(
+      `UPDATE loan.applications SET payload=jsonb_set(payload,'{amount}','900000'::jsonb) WHERE workspace_id=$1 AND id='lead-other'`,
+      [fixture.actor.workspaceId],
+    );
+    await admin.query(
+      `UPDATE loan.campaigns SET payload=jsonb_set(payload,'{leads,0,replied}','true'::jsonb) WHERE workspace_id=$1`,
+      [fixture.actor.workspaceId],
+    );
+    await admin.query(
+      `UPDATE loan.workspaces SET revision=revision+1 WHERE workspace_id=$1`,
+      [fixture.actor.workspaceId],
+    );
+    const result = await execute(fixture, prepared);
+    expect(result.results[0]?.status).toBe("APPLIED");
+    const current = await unitOfWork.withActor(fixture.actor, (scope) =>
+      readLoanContextDependencies(scope, fixture.actor, fixture.identity),
+    );
+    expect(result.dependencyFingerprint).toBe(current.fingerprint);
+    expect(result.dependencyFingerprint).not.toBe(
+      prepared.context.sources.dependencyFingerprint,
+    );
+    expect(await execute(fixture, prepared)).toEqual(result);
+  });
+
+  it.each([
+    ["applications", "lead-current", "amount", "950000"],
+    [
+      "campaigns",
+      "campaign-current",
+      "objective",
+      '"Changed campaign instructions"',
+    ],
+    ["agents", "agent-current", "role", '"Changed agent instructions"'],
+    ["funnels", "funnel-current", "name", '"Changed funnel configuration"'],
+  ])(
+    "rejects a relevant %s change even without a workspace revision bump",
+    async (table, id, field, value) => {
+      const fixture = await createFixture();
+      const prepared = await prepare(fixture, [
+        action("update_contact_details", { fields: { city: "Mumbai" } }),
+      ]);
+      // Identifiers come exclusively from the fixed test cases above.
+      await admin.query(
+        `UPDATE loan.${table} SET payload=jsonb_set(payload,ARRAY[$3]::text[],$4::jsonb) WHERE workspace_id=$1 AND id=$2`,
+        [fixture.actor.workspaceId, id, field, value],
+      );
+      await expect(execute(fixture, prepared)).rejects.toMatchObject({
+        code: "LOAN_CONTEXT_SOURCE_CHANGED",
+      });
+      expect((await readRecords(fixture)).contact.city).toBe("Pune");
+    },
+  );
 
   it("isolates tool audit and execution rows to the tenant and rejects cross-tenant execution", async () => {
     const fixture = await createFixture();

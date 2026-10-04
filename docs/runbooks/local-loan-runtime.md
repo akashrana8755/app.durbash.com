@@ -1,7 +1,8 @@
 # Persistent local Durbash runtime on macOS
 
-The local portal uses `scripts/local-loan-runtime.mjs` to manage five per-user
-LaunchAgents: backend, knowledge worker, frontend, Whap UI and upstream Whap.
+The local portal uses `scripts/local-loan-runtime.mjs` to manage seven per-user
+LaunchAgents: backend, messaging worker, document worker, knowledge worker,
+frontend, Whap UI and upstream Whap.
 Launchd restarts exited services and starts them when the user logs in.
 Listeners remain on loopback; this does not deploy or expose the app publicly.
 
@@ -31,6 +32,13 @@ The local launcher always selects Whap and forces
 inherited or saved configuration. No Meta credentials are needed for local
 development. Production uses its separate Cloud API configuration and services;
 see [Cloud API setup](loan-whatsapp-cloud.md).
+
+The backend accepts and saves messages on port 3319. The messaging worker on
+3320 processes up to four different customers concurrently; the document worker
+on 3321 handles extraction independently. All listeners are loopback-only. See
+[ordered messaging workers](loan-message-workers.md) for queue ordering, provider
+budgets, recovery and the Owner's **Settings → Messaging** monitor. Native Whap
+now uses the same durable ordered inbox as production WhatsApp.
 
 Keep the same application code in both environments. Database contents,
 credentials, files and channel settings remain separate. After synchronizing

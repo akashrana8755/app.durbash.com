@@ -25,6 +25,11 @@ import { PostgresLoanResponseService } from "../composition/postgres-loan-respon
 import { PostgresLoanLibraryService } from "../composition/postgres-loan-library-service.js";
 import type { LoanPrivateFileStore } from "../loan-documents/contracts.js";
 import { PostgresLoanToolService } from "../composition/postgres-loan-tool-service.js";
+import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
+import { providerThrottled } from "../composition/postgres-loan-provider-budget.js";
+import { LoanWhatsappIncomingHandler } from "../loan-whatsapp/incoming-handler.js";
+import { LoanJobWorker } from "../loan-server/job-worker.js";
+import type { VerifiedWhatsappMessage } from "../loan-whatsapp/webhook.js";
 import { createLoanApplication } from "../loan-server/application.js";
 import { loadLocalLoanWhatsappServerConfig } from "../loan-whatsapp/local-server-config.js";
 import { createWhapAdapter } from "../loan-whatsapp/whap-adapter.js";
@@ -144,6 +149,15 @@ function runtime(
     ),
   };
   const sender = {
+    ...(options.sender?.beforeDispatch
+      ? {
+          beforeDispatch: (
+            input: Parameters<
+              NonNullable<LoanResponseSender["beforeDispatch"]>
+            >[0],
+          ) => options.sender!.beforeDispatch!(input),
+        }
+      : {}),
     sendText: vi.fn(
       async (...args: Parameters<LoanResponseSender["sendText"]>) =>
         options.sender
@@ -373,6 +387,501 @@ describe("AI library document delivery", () => {
 });
 
 describe("durable loan response runtime", () => {
+  it("runs four customer pipelines concurrently with isolated CRM, summaries and ordered messages", async () => {
+    const actor = await fixture();
+    const snapshot = await workspace.load(actor);
+    const baseContact = snapshot.data.contacts[0]!;
+    const baseLead = snapshot.data.applications[0]!;
+    const baseCampaign = snapshot.data.campaigns[0]!;
+    const customers = Array.from({ length: 4 }, (_, index) => ({
+      id: `parallel-customer-${index}`,
+      leadId: `parallel-lead-${index}`,
+      phone: `91900000000${index}`,
+      city: `City ${index}`,
+      index,
+    }));
+    snapshot.data.contacts = customers.map((customer) => ({
+      ...baseContact,
+      id: customer.id,
+      phone: customer.phone,
+      name: customer.id,
+    }));
+    snapshot.data.applications = customers.map((customer) => ({
+      ...baseLead,
+      id: customer.leadId,
+      contactId: customer.id,
+    }));
+    snapshot.data.campaigns = [
+      {
+        ...baseCampaign,
+        leads: customers.map((customer) => ({
+          contactId: customer.id,
+          applicationId: customer.leadId,
+          delivery: "Pending",
+          replied: false,
+        })),
+      },
+    ];
+    await workspace.save(actor, {
+      expectedRevision: snapshot.revision,
+      data: snapshot.data,
+    });
+    for (const customer of customers)
+      await whatsapp.activate(actor, {
+        activationId: randomUUID(),
+        contactId: customer.id,
+        campaignId: baseCampaign.id,
+        leadId: customer.leadId,
+        expectedBindingVersion: "0",
+      });
+    const messages: VerifiedWhatsappMessage[] = customers.map((customer) => {
+      const providerMessageId = randomUUID();
+      return {
+        accountId: "whap-account",
+        providerMessageId,
+        sender: customer.phone,
+        text: `turn1 city=${customer.city}; amount=${1_000_000 + customer.index * 1000}`,
+        occurredAt: new Date().toISOString(),
+        payloadHash: createHash("sha256")
+          .update(providerMessageId)
+          .digest("hex"),
+      };
+    });
+    for (const turn of [2, 3]) {
+      const providerMessageId = randomUUID();
+      messages.push({
+        ...messages[0]!,
+        providerMessageId,
+        text: `turn${turn} city=City 0; amount=${1_000_000 + turn * 10}`,
+        payloadHash: createHash("sha256")
+          .update(providerMessageId)
+          .digest("hex"),
+      });
+    }
+    const queue = new PostgresLoanCloudInbox(uow, {
+      retryBaseMs: 100,
+      retryMaxMs: 1000,
+      random: () => 0,
+    });
+    await queue.enqueue(actor, messages);
+    const enteredContacts = new Set<string>();
+    const roundOrder = new Map<string, string[]>();
+    const sent: { recipient: string; text: string }[] = [];
+    let ready!: () => void;
+    let release!: () => void;
+    let delivered!: () => void;
+    const allReady = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const allDelivered = new Promise<void>((resolve) => {
+      delivered = resolve;
+    });
+    const response = new PostgresLoanResponseService(
+      uow,
+      context,
+      new PostgresLoanToolService(uow, clock, ids),
+      {
+        async generate(c, continuation) {
+          const body = JSON.parse(
+            c.llmRequest.messages.find((message) => message.role === "user")!
+              .content,
+          ) as { currentInput: { text: string } };
+          const text = body.currentInput.text;
+          const turn = /^turn(\d+)/u.exec(text)![1]!;
+          const city = /city=([^;]+)/u.exec(text)![1]!;
+          const amount = Number(/amount=(\d+)/u.exec(text)![1]);
+          const rounds = roundOrder.get(c.identity.contactId) ?? [];
+          rounds.push(`${turn}:${continuation ? 2 : 1}`);
+          roundOrder.set(c.identity.contactId, rounds);
+          if (!continuation && !enteredContacts.has(c.identity.contactId)) {
+            enteredContacts.add(c.identity.contactId);
+            if (enteredContacts.size === 4) ready();
+            await gate;
+          }
+          const evidenceMessageIds = [...c.trace.includedMessageIds];
+          return {
+            ...output(c),
+            replyDraft: {
+              text: `${c.identity.contactId}:turn${turn}:${amount}`,
+              language: "en",
+              evidenceRefs: [c.identity.inboundMessageId],
+            },
+            proposedActions: continuation
+              ? []
+              : [
+                  {
+                    id: "city",
+                    tool: "update_contact_details",
+                    arguments: { fields: { city } },
+                    evidenceMessageIds: [c.identity.inboundMessageId],
+                    evidenceAttachmentIds: [],
+                  },
+                  {
+                    id: "amount",
+                    tool: "update_lead_details",
+                    arguments: { fields: { amount } },
+                    evidenceMessageIds: [c.identity.inboundMessageId],
+                    evidenceAttachmentIds: [],
+                  },
+                  {
+                    id: "summary",
+                    tool: "save_conversation_summary",
+                    arguments: {
+                      throughPosition: c.identity.admittedThroughPosition,
+                      segments: [
+                        {
+                          scope: "LEAD",
+                          text: `${c.identity.contactId} lives in ${city} and requests ${amount}.`,
+                          evidenceMessageIds,
+                        },
+                      ],
+                    },
+                    evidenceMessageIds,
+                    evidenceAttachmentIds: [],
+                  },
+                ],
+          };
+        },
+      },
+      {
+        async sendText(input) {
+          sent.push({ recipient: input.recipient, text: input.text });
+          if (sent.length === 6) delivered();
+          return { providerMessageId: randomUUID() };
+        },
+      },
+      clock,
+      ids,
+    );
+    const handler = new LoanWhatsappIncomingHandler(
+      whatsapp,
+      response,
+      async (_accountId, nextRequest, nextTrace) => ({
+        ...actor,
+        requestId: nextRequest,
+        traceId: nextTrace,
+      }),
+    );
+    const worker = new LoanJobWorker({
+      concurrency: 4,
+      pollMs: 100,
+      runOne: async () => (await queue.tick(actor, handler)).claimed,
+    });
+    const deadline = (wait: Promise<void>) =>
+      Promise.race([
+        wait,
+        new Promise<never>((_resolve, reject) => {
+          const timeout = setTimeout(
+            () => reject(new Error("Concurrent pipeline did not complete")),
+            10_000,
+          );
+          timeout.unref();
+        }),
+      ]);
+    worker.start();
+    try {
+      await deadline(allReady);
+      expect(enteredContacts.size).toBe(4);
+      expect((await queue.readMetrics(actor)).processing).toBe(4);
+      expect(sent).toHaveLength(0);
+      release();
+      await deadline(allDelivered);
+    } finally {
+      release();
+      await worker.close();
+    }
+    const saved = await workspace.load(actor);
+    for (const customer of customers) {
+      expect(
+        saved.data.contacts.find((contact) => contact.id === customer.id)?.city,
+      ).toBe(customer.city);
+      expect(
+        saved.data.applications.find((lead) => lead.id === customer.leadId)
+          ?.amount,
+      ).toBe(
+        customer.index === 0 ? 1_000_030 : 1_000_000 + customer.index * 1000,
+      );
+      const versions = await admin.query<{
+        version: number;
+        segments: unknown;
+      }>(
+        "SELECT version,segments FROM loan.context_summaries WHERE workspace_id=$1 AND contact_id=$2 ORDER BY version DESC LIMIT 1",
+        [actor.workspaceId, customer.id],
+      );
+      expect(versions.rows[0]!.version).toBe(customer.index === 0 ? 3 : 1);
+      expect(JSON.stringify(versions.rows[0]!.segments)).toContain(customer.id);
+      expect(
+        sent
+          .filter((item) => item.recipient === customer.phone)
+          .every((item) => item.text.startsWith(`${customer.id}:`)),
+      ).toBe(true);
+    }
+    expect(roundOrder.get(customers[0]!.id)).toEqual([
+      "1:1",
+      "1:2",
+      "2:1",
+      "2:2",
+      "3:1",
+      "3:2",
+    ]);
+    expect(
+      sent
+        .filter((item) => item.recipient === customers[0]!.phone)
+        .map((item) => item.text),
+    ).toEqual([
+      "parallel-customer-0:turn1:1000000",
+      "parallel-customer-0:turn2:1000020",
+      "parallel-customer-0:turn3:1000030",
+    ]);
+    const turns = await admin.query<{ status: string }>(
+      "SELECT status FROM loan.response_turns WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(turns.rows).toHaveLength(6);
+    expect(turns.rows.every((row) => row.status === "SENT")).toBe(true);
+    expect(await queue.readMetrics(actor)).toMatchObject({
+      pending: 0,
+      processing: 0,
+      deadLetter: 0,
+      unknown: 0,
+    });
+  });
+  it("commits dispatch before provider I/O and permits workspace edits while delivery is in flight", async () => {
+    const actor = await active();
+    const identity = await incoming(actor);
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const r = runtime({
+      sender: {
+        sendText: async () => {
+          started();
+          await gate;
+          return { providerMessageId: "wamid.short-transaction" };
+        },
+      },
+    });
+    const running = r.service.build(actor, identity);
+    await entered;
+    try {
+      const boundary = await admin.query<{ started: boolean; status: string }>(
+        "SELECT send_started_at IS NOT NULL AND dispatch_token IS NOT NULL AS started,status FROM loan.response_outbox WHERE workspace_id=$1",
+        [actor.workspaceId],
+      );
+      expect(boundary.rows[0]).toEqual({ started: true, status: "SENDING" });
+      const snapshot = await workspace.load(actor);
+      snapshot.data.contacts[0]!.city = "Mumbai";
+      await workspace.save(actor, {
+        expectedRevision: snapshot.revision,
+        data: snapshot.data,
+      });
+      await workspace.appendMessage(actor, {
+        id: randomUUID(),
+        contactId: "customer",
+        text: "Conversation assigned to advisor",
+        direction: "note",
+        sender: "Advisor",
+        at: new Date().toISOString(),
+      });
+      await expect(r.service.build(actor, identity)).rejects.toMatchObject({
+        code: "LOAN_RESPONSE_BUSY",
+      });
+    } finally {
+      release();
+    }
+    expect((await running).responseStatus).toBe("SENT");
+    expect((await r.service.build(actor, identity)).responseStatus).toBe(
+      "SENT",
+    );
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+    const later = await incoming(actor, "Are you there?");
+    const admission = await admin.query(
+      "SELECT status,reason FROM loan.whatsapp_admissions WHERE workspace_id=$1 AND admission_id=$2",
+      [actor.workspaceId, later.admissionId],
+    );
+    expect(admission.rows[0]).toEqual({
+      status: "SUPPRESSED",
+      reason: "HUMAN_TAKEOVER",
+    });
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+  });
+  it("suppresses a takeover committed while waiting for provider capacity before dispatch", async () => {
+    const actor = await active();
+    const identity = await incoming(actor);
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const r = runtime({
+      sender: {
+        beforeDispatch: async () => {
+          started();
+          await gate;
+        },
+        sendText: async () => ({ providerMessageId: "must-not-send" }),
+      },
+    });
+    const running = r.service.build(actor, identity);
+    await entered;
+    try {
+      await workspace.appendMessage(actor, {
+        id: randomUUID(),
+        contactId: "customer",
+        text: "Conversation assigned to advisor",
+        direction: "note",
+        sender: "Advisor",
+        at: new Date().toISOString(),
+      });
+    } finally {
+      release();
+    }
+    expect((await running).responseStatus).toBe("SUPPRESSED");
+    expect(r.sender.sendText).not.toHaveBeenCalled();
+    const state = await admin.query(
+      "SELECT status,send_started_at FROM loan.response_outbox WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(state.rows[0]).toEqual({
+      status: "CANCELLED",
+      send_started_at: null,
+    });
+  });
+  it("reuses cached model and tools after capacity refusal without marking delivery unknown", async () => {
+    const actor = await active();
+    const identity = await incoming(actor);
+    const throttle = providerThrottled(725);
+    const capacity = vi
+      .fn()
+      .mockRejectedValueOnce(throttle)
+      .mockResolvedValue(undefined);
+    const r = runtime({
+      sender: {
+        beforeDispatch: capacity,
+        sendText: async () => ({ providerMessageId: "wamid.after-budget" }),
+      },
+    });
+    await expect(r.service.build(actor, identity)).rejects.toBe(throttle);
+    expect(throttle).toMatchObject({
+      providerAttempted: false,
+      details: { retryAfterMs: 725 },
+    });
+    const state = await admin.query(
+      "SELECT status,send_started_at FROM loan.response_outbox WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(state.rows[0]).toEqual({ status: "SENDING", send_started_at: null });
+    expect(r.sender.sendText).not.toHaveBeenCalled();
+    expect((await r.service.build(actor, identity)).responseStatus).toBe(
+      "SENT",
+    );
+    expect(r.model.generate).toHaveBeenCalledTimes(1);
+    expect(r.tools.execute).toHaveBeenCalledTimes(1);
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+  });
+  it("cancels an unstarted capacity-refused intent when the relevant CRM snapshot changes", async () => {
+    const actor = await active();
+    const identity = await incoming(actor);
+    const realTools = new PostgresLoanToolService(uow, clock, ids);
+    const r = runtime({
+      tools: realTools,
+      sender: {
+        beforeDispatch: async () => {
+          throw applicationFailure({
+            code: "LOAN_PROVIDER_THROTTLED",
+            category: "DEPENDENCY",
+            retryable: true,
+            safeMessage: "Capacity unavailable",
+          });
+        },
+        sendText: async () => ({ providerMessageId: "must-not-send" }),
+      },
+    });
+    await expect(r.service.build(actor, identity)).rejects.toMatchObject({
+      code: "LOAN_PROVIDER_THROTTLED",
+    });
+    const snapshot = await workspace.load(actor);
+    snapshot.data.contacts[0]!.city = "Mumbai";
+    await workspace.save(actor, {
+      expectedRevision: snapshot.revision,
+      data: snapshot.data,
+    });
+    expect(await r.service.build(actor, identity)).toMatchObject({
+      responseStatus: "SUPPRESSED",
+      reason: "SOURCE_CHANGED_AFTER_ACTIONS",
+    });
+    const outbox = await admin.query(
+      "SELECT status,send_started_at FROM loan.response_outbox WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(outbox.rows[0]).toEqual({
+      status: "CANCELLED",
+      send_started_at: null,
+    });
+    expect(r.sender.sendText).not.toHaveBeenCalled();
+  });
+  it("fences a late completion after owner cancellation of an ambiguous dispatch", async () => {
+    const actor = await active();
+    const identity = await incoming(actor);
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const r = runtime({
+      sender: {
+        sendText: async () => {
+          started();
+          await gate;
+          return { providerMessageId: "wamid.late" };
+        },
+      },
+    });
+    const running = r.service.build(actor, identity);
+    await entered;
+    try {
+      const rows = await admin.query<{ turn_id: string }>(
+        "UPDATE loan.response_turns SET status='UNKNOWN',lease_until=clock_timestamp()-interval '1 second' WHERE workspace_id=$1 RETURNING turn_id",
+        [actor.workspaceId],
+      );
+      await admin.query(
+        "UPDATE loan.response_outbox SET status='UNKNOWN' WHERE workspace_id=$1",
+        [actor.workspaceId],
+      );
+      await r.service.reconcile(actor, {
+        turnId: rows.rows[0]!.turn_id,
+        reconciliationId: randomUUID(),
+        outcome: "CANCELLED",
+        reason: "Verified cancellation for dispatch recovery test",
+      });
+    } finally {
+      release();
+    }
+    expect((await running).responseStatus).toBe("SUPPRESSED");
+    expect((await r.service.build(actor, identity)).responseStatus).toBe(
+      "SUPPRESSED",
+    );
+    const messages = await admin.query(
+      "SELECT 1 FROM loan.messages WHERE workspace_id=$1 AND direction='outbound'",
+      [actor.workspaceId],
+    );
+    expect(messages.rows).toHaveLength(0);
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+  });
   it.each(["known", "unknown", "native"] as const)(
     "persists only safe processing failure codes and remains retryable: %s",
     async (kind) => {

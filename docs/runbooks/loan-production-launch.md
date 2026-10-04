@@ -7,7 +7,7 @@ release; do not run production changes until the owner approves deployment.
 ## Release gates
 
 1. Capture the complete source in Git and record the release commit/image tags.
-   Build and test that commit with schema 65. Keep old images and configuration.
+   Build and test that commit with schema 66. Keep old images and configuration.
 2. Pass the deployment offline preflight and `docker compose config --quiet`.
    Configure production staff identity, distinct service principals, stable
    provider encryption keys, and writable private storage with mode 0700.
@@ -22,7 +22,7 @@ release; do not run production changes until the owner approves deployment.
 4. Configure monitoring and an alert destination, then deliberately exercise a
    safe failing probe and confirm the alert reaches the operator. A local log or
    unconfigured hook does not satisfy delivery verification.
-5. After deployment approval, update API, web, ingress and outstanding migrations
+5. After deployment approval, update API, messaging/document workers, web, ingress and outstanding migrations
    together. Run the current deployment preflight against the running stack.
 6. Complete production Auth0 and provider acceptance below. Meta verification is
    deferred and may follow application deployment; keep Cloud transport, live
@@ -70,7 +70,7 @@ Use fictional records and consenting recipients under a new live-test campaign.
 
 | Area          | Required evidence                                                                                                                                                                           |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment    | API JSON readiness, schema 65, correct release tags, new public routes; no HTML 404; main website/mail login unchanged                                                                      |
+| Deployment    | API/worker JSON readiness, schema 66, correct release tags, bounded Messaging routes; no HTML 404; main website/mail login unchanged                                                        |
 | Staff         | Owner signs in; invites Manager/two Advisors; assignment isolation, direct document/API denial, MFA, logout and suspension work; shared token rejected                                      |
 | AI            | Saved production model settings pass a synthetic test; one bounded response and OCR extraction succeed; provider quota/usage controls checked                                               |
 | Meta          | Credentials validated, HTTPS webhook verified/subscribed, approved templates imported; real inbound, reply and delivered/read receipts                                                      |

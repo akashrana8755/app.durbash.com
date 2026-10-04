@@ -109,6 +109,7 @@ type Row = {
   reason: string | null;
   created_at: Date;
   sent_at: Date | null;
+  send_started_at: Date | null;
 };
 type State = {
   contact: LoanWorkspaceData["contacts"][number];
@@ -361,10 +362,15 @@ export class PostgresLoanOutboundService {
           async (scope) => {
             await assertActor(scope, actor);
             const row = await read(scope, commandId, true);
-            return row ? result(await expire(scope, row)) : undefined;
+            return row ? await expire(scope, row) : undefined;
           },
         );
-        if (previous) outcome = previous;
+        if (previous?.status === "SENDING" && !previous.send_started_at) {
+          const requester = await this.unitOfWork.withActor(actor, (scope) =>
+            launchRequester(scope, actor, origin),
+          );
+          outcome = await this.send(requester, previous.request_json);
+        } else if (previous) outcome = result(previous);
         else {
           const requester = await this.unitOfWork.withActor(actor, (scope) =>
             launchRequester(scope, actor, origin),
@@ -453,11 +459,12 @@ export class PostgresLoanOutboundService {
               ? "COMPLETE"
               : "PARTIAL"
             : "QUEUED";
-        await sql`UPDATE loan.outbound_launch_jobs SET state=${state},results=${JSON.stringify(results)}::jsonb,lease_token=NULL,lease_until=NULL,available_at=clock_timestamp()+${terminal ? 0 : 30}*interval '1 second',last_error_code=${errorCode},updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${launch.command_id}::uuid AND lease_token=${lease}::uuid`.execute(
+        await sql`UPDATE loan.outbound_launch_jobs SET state=${state},results=${JSON.stringify(results)}::jsonb,lease_token=NULL,lease_until=NULL,available_at=clock_timestamp()+${terminal ? 0 : errorCode === "LOAN_PROVIDER_THROTTLED" ? 1 : 30}*interval '1 second',last_error_code=${errorCode},updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${launch.command_id}::uuid AND lease_token=${lease}::uuid`.execute(
           tenantDatabase(scope),
         );
       });
       processed++;
+      if (errorCode === "LOAN_PROVIDER_THROTTLED") break;
     }
     return { processed };
   }
@@ -626,7 +633,7 @@ export class PostgresLoanOutboundService {
   ): Promise<LoanOutboundResult> {
     const token = randomUUID();
     const prepared = await this.unitOfWork.withActor(actor, async (scope) => {
-      await lock(scope, input.contactId, input.kind === "LAUNCH");
+      await lock(scope, input.contactId);
       await assertActor(scope, actor);
       await assertStaffLead(scope, actor, input.leadId);
       const old = await read(scope, input.commandId, true);
@@ -638,6 +645,15 @@ export class PostgresLoanOutboundService {
           }) !== loanFollowUpConfigHash({ ...input, document: undefined })
         )
           throw failure("COMMAND_CONFLICT");
+        // Capacity refusal occurred before dispatch; reclaim that unstarted
+        // intent. A committed start is never retried, even after process loss.
+        if (old.status === "SENDING" && !old.send_started_at) {
+          await sql`UPDATE loan.outbound_commands SET processing_token=${token}::uuid
+            WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid AND send_started_at IS NULL`.execute(
+            tenantDatabase(scope),
+          );
+          return { row: (await read(scope, input.commandId))!, fresh: true };
+        }
         return { row: await expire(scope, old), fresh: false };
       }
       if (
@@ -669,15 +685,26 @@ export class PostgresLoanOutboundService {
       return { row: (await read(scope, input.commandId))!, fresh: true };
     });
     if (!prepared.fresh) return result(prepared.row);
+    await this.sender.beforeDispatch?.({
+      accountId: prepared.row.account_id,
+      kind: input.kind,
+      document: !!input.libraryDocumentId,
+    });
     let attempted = false;
     try {
-      return await this.unitOfWork.withActor(actor, async (scope) => {
-        await lock(scope, input.contactId, input.kind === "LAUNCH");
+      const dispatch = await this.unitOfWork.withActor(actor, async (scope) => {
+        // Final control/source checks and send-start commit are short. No
+        // provider request is made while workspace/contact locks are held.
+        await lock(scope, input.contactId);
         await assertActor(scope, actor);
         await assertStaffLead(scope, actor, input.leadId);
         const row = (await read(scope, input.commandId, true))!;
-        if (row.status !== "SENDING" || row.processing_token !== token)
-          return result(row);
+        if (
+          row.status !== "SENDING" ||
+          row.processing_token !== token ||
+          row.send_started_at
+        )
+          return { result: result(row) };
         const target = await guard(
           scope,
           actor,
@@ -697,36 +724,65 @@ export class PostgresLoanOutboundService {
           ) !== loanFollowUpConfigHash(row.request_json.document ?? null)
         )
           throw failure("SOURCE_CHANGED");
-        attempted = true;
-        const sent =
-          target.document && target.bytes
-            ? await this.sender.sendDocument!({
+        if (
+          row.account_id.startsWith("meta:") &&
+          target.template &&
+          !this.sender.sendTemplate
+        )
+          throw failure("TEMPLATE_TRANSPORT_UNAVAILABLE");
+        const marked =
+          await sql`UPDATE loan.outbound_commands SET send_started_at=clock_timestamp()
+          WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid AND status='SENDING'
+            AND processing_token=${token}::uuid AND send_started_at IS NULL RETURNING command_id`.execute(
+            tenantDatabase(scope),
+          );
+        if (!marked.rows.length) throw failure("SOURCE_CHANGED");
+        return { row, target };
+      });
+      if ("result" in dispatch) return dispatch.result;
+      attempted = true;
+      const { row, target } = dispatch;
+      const sent =
+        target.document && target.bytes
+          ? await this.sender.sendDocument!({
+              accountId: row.account_id,
+              recipient: row.recipient,
+              caption: row.request_json.text ?? "",
+              fileName: target.document.fileName,
+              mimeType: target.document.mimeType,
+              bytes: target.bytes,
+            })
+          : row.account_id.startsWith("meta:") && target.template
+            ? await this.sender.sendTemplate!({
                 accountId: row.account_id,
                 recipient: row.recipient,
-                caption: row.request_json.text ?? "",
-                fileName: target.document.fileName,
-                mimeType: target.document.mimeType,
-                bytes: target.bytes,
+                template: target.template,
+                variables: target.variables,
               })
-            : row.account_id.startsWith("meta:") && target.template
-              ? await (() => {
-                  if (!this.sender.sendTemplate)
-                    throw failure("TEMPLATE_TRANSPORT_UNAVAILABLE");
-                  return this.sender.sendTemplate({
-                    accountId: row.account_id,
-                    recipient: row.recipient,
-                    template: target.template,
-                    variables: target.variables,
-                  });
-                })()
-              : await this.sender.sendText({
-                  accountId: row.account_id,
-                  recipient: row.recipient,
-                  text: row.reply_text,
-                });
-        if (!validProviderId(sent.providerMessageId))
-          throw failure("INVALID_PROVIDER_RESULT");
-        await persistSent(scope, row, sent.providerMessageId, this.clock.now());
+            : await this.sender.sendText({
+                accountId: row.account_id,
+                recipient: row.recipient,
+                text: row.reply_text,
+              });
+      if (!validProviderId(sent.providerMessageId))
+        throw failure("INVALID_PROVIDER_RESULT");
+      return await this.unitOfWork.withActor(actor, async (scope) => {
+        // Launch receipt mutates campaign delivery and revision, so acquire the
+        // workspace write lock only for this bounded completion transaction.
+        await lock(scope, input.contactId, input.kind === "LAUNCH");
+        const saved = (await read(scope, input.commandId, true))!;
+        if (
+          saved.status !== "SENDING" ||
+          saved.processing_token !== token ||
+          !saved.send_started_at
+        )
+          return result(saved);
+        await persistSent(
+          scope,
+          saved,
+          sent.providerMessageId,
+          this.clock.now(),
+        );
         await auditStaffAction(scope, actor, "ADVISOR_MESSAGE_SENT", {
           commandId: input.commandId,
           leadId: input.leadId,
@@ -744,13 +800,18 @@ export class PostgresLoanOutboundService {
         attempted = false;
       return this.unitOfWork.withActor(actor, async (scope) => {
         const row = (await read(scope, input.commandId, true))!;
-        if (row.status === "SENDING") {
-          const reason = attempted
-            ? "DELIVERY_UNKNOWN"
-            : typeof error === "object" && error !== null && "code" in error
+        if (row.status === "SENDING" && row.processing_token === token) {
+          const code =
+            typeof error === "object" && error !== null && "code" in error
               ? String(error.code)
               : "PRE_SEND_CHANGED";
-          await sql`UPDATE loan.outbound_commands SET status=${attempted ? "UNKNOWN" : "CANCELLED"},reason=${reason} WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid`.execute(
+          const reason = attempted
+            ? "DELIVERY_UNKNOWN"
+            : /^[A-Z0-9_]{1,100}$/u.test(code)
+              ? code
+              : "PRE_SEND_CHANGED";
+          await sql`UPDATE loan.outbound_commands SET status=${attempted ? "UNKNOWN" : "CANCELLED"},reason=${reason}
+            WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${input.commandId}::uuid AND processing_token=${token}::uuid`.execute(
             tenantDatabase(scope),
           );
         }
@@ -906,7 +967,7 @@ async function guard(
     )
       throw failure("TEMPLATE_REQUIRED");
   }
-  // Keep the actor fence inside the same transaction as the provider attempt.
+  // Actor changes committed before the dispatch boundary suppress sending.
   await assertActor(scope, actor);
   return {
     recipient: crmPhone(row.contact.phone),
@@ -1043,7 +1104,7 @@ async function readLaunchResult(
 }
 async function expire(scope: TenantScope, row: Row): Promise<Row> {
   if (row.status === "SENDING")
-    await sql`UPDATE loan.outbound_commands SET status='UNKNOWN',reason='INTERRUPTED_DELIVERY' WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${row.command_id}::uuid AND created_at<clock_timestamp()-interval '30 seconds'`.execute(
+    await sql`UPDATE loan.outbound_commands SET status='UNKNOWN',reason='INTERRUPTED_DELIVERY' WHERE workspace_id=${scope.workspaceId}::uuid AND command_id=${row.command_id}::uuid AND send_started_at IS NOT NULL AND send_started_at<clock_timestamp()-interval '30 seconds'`.execute(
       tenantDatabase(scope),
     );
   return (await read(scope, row.command_id))!;

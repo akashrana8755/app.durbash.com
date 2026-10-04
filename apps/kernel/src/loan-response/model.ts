@@ -775,6 +775,7 @@ export function loadLoanResponseModelConfig(
 
 export function createLoanResponseModel(
   config: LoanResponseModelConfig,
+  dependencies: { fetch?: typeof globalThis.fetch } = {},
 ): LoanResponseModel {
   if (config.provider === "managed-openai")
     throw new Error(
@@ -782,7 +783,7 @@ export function createLoanResponseModel(
     );
   return config.provider === "local"
     ? new LocalLoanResponseModel()
-    : new OpenAiLoanResponseModel(config);
+    : new OpenAiLoanResponseModel({ ...config, ...dependencies });
 }
 
 /** Explicit local wiring check, not simulated business reasoning. Tests inject
@@ -955,7 +956,8 @@ export class OpenAiLoanResponseModel implements LoanResponseModel {
       if (
         record(error) &&
         typeof error["code"] === "string" &&
-        error["code"].startsWith("LOAN_RESPONSE_MODEL_")
+        (error["code"].startsWith("LOAN_RESPONSE_MODEL_") ||
+          error["code"].startsWith("LOAN_PROVIDER_"))
       )
         throw error;
       throw modelFailure("UNAVAILABLE");

@@ -27,6 +27,8 @@ export interface LoanResponseModel {
 export interface LoanToolExecutionResult {
   readonly results: readonly LoanToolResult[];
   readonly workspaceRevision: string;
+  /** Snapshot of this contact's dependencies after the committed tool batch. */
+  readonly dependencyFingerprint?: string;
   readonly summaryVersion: number | null;
   readonly suppressReply: boolean;
   /** Server-created control note; never supplied by the model. */
@@ -51,6 +53,12 @@ export interface LoanResponseTools {
   ): Promise<LoanToolExecutionResult>;
 }
 export interface LoanResponseSender {
+  /** Reserve provider capacity before the database commits a send-start boundary. */
+  beforeDispatch?(input: {
+    accountId: string;
+    kind: "REPLY" | "LAUNCH" | "FOLLOW_UP" | "ADVISOR";
+    document?: boolean;
+  }): Promise<void>;
   /** Provider templates are resolved against the provider's approved definition. */
   sendTemplate?(input: {
     accountId: string;

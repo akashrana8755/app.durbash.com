@@ -13,7 +13,7 @@ try {
   const shutdown = (): void => {
     if (stopping) return;
     stopping = true;
-    const deadline = setTimeout(() => process.exit(1), 35_000);
+    const deadline = setTimeout(() => process.exit(1), 180_000);
     deadline.unref();
     void application.close().then(
       () => clearTimeout(deadline),

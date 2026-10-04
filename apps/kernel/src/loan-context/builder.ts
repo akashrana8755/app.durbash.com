@@ -522,6 +522,9 @@ export function buildLoanContext(
     reasons: [...reasons],
     sources: {
       workspaceRevision: snapshot.workspaceRevision,
+      ...(snapshot.dependencyFingerprint
+        ? { dependencyFingerprint: snapshot.dependencyFingerprint }
+        : {}),
       sourceFingerprint: snapshot.sourceFingerprint,
       summaryVersion: acceptedSummary?.version ?? null,
       summaryThroughPosition: acceptedSummary?.throughPosition ?? null,

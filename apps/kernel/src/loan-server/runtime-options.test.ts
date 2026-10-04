@@ -103,7 +103,10 @@ describe("production loan runtime configuration", () => {
   });
 
   it("preserves legacy portal mode without starting workers", () => {
-    expect(options(base)).toEqual({});
+    const result = options(base);
+    expect(result.workers?.responseConcurrency).toBe(1);
+    expect(result.response).toBeUndefined();
+    expect(result.extraction).toBeUndefined();
   });
 
   it("retains Cloud response configuration when all its prerequisites are present", () => {

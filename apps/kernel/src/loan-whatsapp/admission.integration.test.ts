@@ -1,7 +1,9 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import Fastify from "fastify";
 import { createLoanApplication } from "../loan-server/application.js";
+import { LoanJobWorker } from "../loan-server/job-worker.js";
+import { loadLoanWorkerConfig } from "../loan-server/worker-config.js";
 import { loadLocalLoanWhatsappServerConfig } from "./local-server-config.js";
 import { createWhapAdapter } from "./whap-adapter.js";
 import { registerLoanWhatsappWebhookRoutes } from "./routes.js";
@@ -29,6 +31,8 @@ import { PostgresLoanWorkspaceService } from "../composition/postgres-loan-works
 import { PostgresLoanContextService } from "../composition/postgres-loan-context-service.js";
 import { PostgresLoanContextKnowledgeProvider } from "../composition/postgres-loan-context-knowledge.js";
 import { PostgresLoanWhatsappService } from "../composition/postgres-loan-whatsapp-service.js";
+import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
+import { providerThrottled } from "../composition/postgres-loan-provider-budget.js";
 import { LoanWhatsappIncomingHandler } from "./incoming-handler.js";
 import type { VerifiedWhatsappMessage } from "./webhook.js";
 import type { LoanWhatsappAdmittedIdentity } from "./contracts.js";
@@ -294,6 +298,31 @@ describe("durable WhatsApp admission and single active participation", () => {
       }
     },
   );
+  it("preserves a provider retry delay through incoming-handler failure and allows a later retry", async () => {
+    const actor = await fixture();
+    await service.activate(actor, activation("campaign-a", "0"));
+    const refusal = providerThrottled(725);
+    const build = vi.fn(async () => ({ disposition: "READY" }));
+    build.mockRejectedValueOnce(refusal);
+    const handler = new LoanWhatsappIncomingHandler(
+      service,
+      { build },
+      async () => actor,
+    );
+    const incoming = message();
+    await expect(
+      handler.receive(incoming, actor.requestId, actor.traceId),
+    ).rejects.toBe(refusal);
+    expect(refusal.details).toEqual({ retryAfterMs: 725 });
+    await expect(
+      handler.receive(incoming, actor.requestId, actor.traceId),
+    ).resolves.toMatchObject({ status: "COMPLETED" });
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(
+      (await workspace.listMessages(actor, { contactId: "customer" })).messages,
+    ).toHaveLength(1);
+  });
+
   it("requires explicit activation; historical campaigns never select themselves", async () => {
     const actor = await fixture();
     const before = await workspace.load(actor);
@@ -311,6 +340,289 @@ describe("durable WhatsApp admission and single active participation", () => {
     expect(
       after.data.campaigns.every((campaign) => !campaign.leads[0]!.replied),
     ).toBe(true);
+  });
+
+  it("rolls back scoped admission and transcript with the enclosing receipt transaction", async () => {
+    const actor = await fixture();
+    await service.activate(actor, activation("campaign-a", "0"));
+    const before = await workspace.load(actor);
+    const incoming = message();
+    await expect(
+      uow.withActor(actor, async (scope) => {
+        const admitted = await service.admitInScope(scope, actor, incoming);
+        expect(admitted.status).toBe("ADMITTED");
+        throw new Error("receipt insertion failed");
+      }),
+    ).rejects.toThrow("receipt insertion failed");
+    expect(
+      (await workspace.listMessages(actor, { contactId: "customer" })).messages,
+    ).toEqual([]);
+    expect(
+      (
+        await admin.query(
+          "SELECT 1 FROM loan.whatsapp_admissions WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(await workspace.load(actor)).toEqual(before);
+  });
+
+  it("makes every queued receipt visible before processing, including while an earlier model call is held", async () => {
+    const actor = await fixture();
+    await service.activate(actor, activation("campaign-a", "0"));
+    const inbox = new PostgresLoanCloudInbox(uow, {
+      admit: (scope, current, input) =>
+        service.admitInScope(scope, current, input),
+    });
+    const first = message(),
+      second = message(randomUUID(), "Here are more details");
+    await inbox.enqueue(actor, [first]);
+    expect(
+      (
+        await workspace.listMessages(actor, { contactId: "customer" })
+      ).messages.map((entry) => entry.text),
+    ).toEqual([first.text]);
+    let entered!: () => void;
+    let release!: () => void;
+    const modelEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const modelReleased = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const build = vi.fn(async () => {
+      entered();
+      await modelReleased;
+      return { disposition: "READY" };
+    });
+    const handler = new LoanWhatsappIncomingHandler(
+      service,
+      { build },
+      async () => actor,
+    );
+    const pending = inbox.tick(actor, handler);
+    await modelEntered;
+    try {
+      await inbox.enqueue(actor, [second]);
+      await inbox.enqueue(actor, [second]);
+      const saved = await workspace.listMessages(actor, {
+        contactId: "customer",
+      });
+      expect(saved.messages.map((entry) => entry.text).sort()).toEqual(
+        [first.text, second.text].sort(),
+      );
+      expect(build).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await pending;
+    }
+    await inbox.tick(actor, handler);
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(
+      (await workspace.listMessages(actor, { contactId: "customer" })).messages,
+    ).toHaveLength(2);
+  });
+
+  it("retains unknown senders for review without an admission or duplicate retry work", async () => {
+    const actor = await fixture();
+    await service.activate(actor, activation("campaign-a", "0"));
+    const before = await workspace.load(actor);
+    const inbox = new PostgresLoanCloudInbox(uow, {
+      admit: (scope, current, input) =>
+        service.admitInScope(scope, current, input),
+    });
+    const incoming = { ...message(), sender: "918888888888" };
+    await inbox.enqueue(actor, [incoming]);
+    await inbox.enqueue(actor, [incoming]);
+    expect(
+      (
+        await admin.query(
+          "SELECT state,attempts,last_error_code FROM loan.whatsapp_cloud_inbox WHERE workspace_id=$1 AND provider_message_id=$2",
+          [actor.workspaceId, incoming.providerMessageId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        state: "DEAD_LETTER",
+        attempts: 0,
+        last_error_code: "LOAN_WHATSAPP_SENDER_UNRESOLVED",
+      },
+    ]);
+    expect(
+      (
+        await admin.query(
+          "SELECT 1 FROM loan.whatsapp_admissions WHERE workspace_id=$1",
+          [actor.workspaceId],
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(await workspace.load(actor)).toEqual(before);
+    const build = vi.fn(async () => ({ disposition: "READY" }));
+    expect(
+      await inbox.tick(
+        actor,
+        new LoanWhatsappIncomingHandler(service, { build }, async () => actor),
+      ),
+    ).toMatchObject({ claimed: false, completed: false });
+    expect(build).not.toHaveBeenCalled();
+  });
+
+  it("pins campaign identity at receipt rather than moving queued messages to a later campaign", async () => {
+    const actor = await fixture();
+    await service.activate(actor, activation("campaign-a", "0"));
+    const inbox = new PostgresLoanCloudInbox(uow, {
+      admit: (scope, current, input) =>
+        service.admitInScope(scope, current, input),
+    });
+    const incoming = message();
+    await inbox.enqueue(actor, [incoming]);
+    await service.activate(actor, activation("campaign-b", "1"));
+    const build = vi.fn(async () => ({ disposition: "READY" }));
+    await inbox.tick(
+      actor,
+      new LoanWhatsappIncomingHandler(service, { build }, async () => actor),
+    );
+    expect(build).not.toHaveBeenCalled();
+    expect(
+      (
+        await admin.query(
+          "SELECT campaign_id,lead_id,status FROM loan.whatsapp_admissions WHERE workspace_id=$1 AND provider_message_id=$2",
+          [actor.workspaceId, incoming.providerMessageId],
+        )
+      ).rows,
+    ).toEqual([
+      { campaign_id: "campaign-a", lead_id: "lead-a", status: "SUPPRESSED" },
+    ]);
+    expect(
+      (await workspace.listMessages(actor, { contactId: "customer" })).messages,
+    ).toHaveLength(1);
+  });
+
+  it("API and document roles leave messaging queued until a dedicated messaging worker starts", async () => {
+    const actor = await fixture();
+    await service.activate(actor, activation("campaign-a", "0"));
+    const secret = "local-whap-role-test-secret-at-least-32-bytes";
+    const serverConfig = loadLocalLoanWhatsappServerConfig({
+      NODE_ENV: "test",
+      HOST: "127.0.0.1",
+      DATABASE_URL: config.database.url,
+      LOAN_ACCESS_TOKEN_SHA256: createHash("sha256")
+        .update(randomBytes(32))
+        .digest("hex"),
+      LOAN_ACCESS_TOKEN_EXPIRES_AT: new Date(
+        Date.now() + 3600000,
+      ).toISOString(),
+      LOAN_WORKSPACE_ID: actor.workspaceId,
+      LOAN_PRINCIPAL_ID: actor.principalId,
+      LOAN_WHATSAPP_ENABLED: "true",
+      LOAN_WHATSAPP_PROVIDER: "whap",
+      WHAP_BASE_URL: "http://127.0.0.1:3310",
+      WHAP_WEBHOOK_SECRET: secret,
+      WHAP_ACCOUNTS_JSON: JSON.stringify([
+        { accountId: "whap-account", workspaceId: actor.workspaceId },
+      ]),
+    });
+    const id = randomUUID();
+    const payload = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { phone_number_id: "whap-account" },
+                messages: [
+                  {
+                    id,
+                    from: "919999999999",
+                    type: "text",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    text: { body: "Please explain the next step" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const start = vi.spyOn(LoanJobWorker.prototype, "start");
+    try {
+      for (const role of ["api", "document-worker"] as const) {
+        const app = await createLoanApplication(
+          serverConfig.server,
+          serverConfig.whatsapp,
+          {
+            workers: loadLoanWorkerConfig({
+              LOAN_PROCESS_ROLE: role,
+              LOAN_WORKER_POLL_MS: "100",
+            }),
+          },
+        );
+        try {
+          if (role === "api") {
+            const accepted = await app.http.inject({
+              method: "POST",
+              url: "/webhooks/loan-whatsapp/whap",
+              payload,
+              headers: {
+                "content-type": "application/json",
+                "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(payload).digest("hex")}`,
+              },
+            });
+            expect(accepted.statusCode).toBe(200);
+            expect(
+              (await workspace.listMessages(actor, { contactId: "customer" }))
+                .messages,
+            ).toHaveLength(1);
+          }
+          expect(start).not.toHaveBeenCalled();
+          expect(
+            (
+              await admin.query(
+                "SELECT state FROM loan.whatsapp_cloud_inbox WHERE workspace_id=$1 AND provider_message_id=$2",
+                [actor.workspaceId, id],
+              )
+            ).rows,
+          ).toEqual([{ state: "PENDING" }]);
+        } finally {
+          await app.close();
+        }
+      }
+      const worker = await createLoanApplication(
+        serverConfig.server,
+        serverConfig.whatsapp,
+        {
+          workers: loadLoanWorkerConfig({
+            LOAN_PROCESS_ROLE: "messaging-worker",
+            LOAN_WORKER_POLL_MS: "100",
+          }),
+        },
+      );
+      try {
+        expect(start).toHaveBeenCalledTimes(1);
+        await vi.waitFor(
+          async () => {
+            expect(
+              (
+                await admin.query(
+                  "SELECT state FROM loan.whatsapp_cloud_inbox WHERE workspace_id=$1 AND provider_message_id=$2",
+                  [actor.workspaceId, id],
+                )
+              ).rows,
+            ).toEqual([{ state: "DONE" }]);
+          },
+          { timeout: 3000 },
+        );
+      } finally {
+        await worker.close();
+      }
+    } finally {
+      start.mockRestore();
+    }
   });
   it("marks only the admitted campaign lead replied once and fences stale workspace saves", async () => {
     const actor = await fixture();

@@ -27,7 +27,7 @@ Preflight checks the release file set, complete migration chain and current
 runtime schema requirement, production origin, OIDC URLs, separate SERVICE UUIDs,
 feature flag combinations, pinned models, canonical 32-byte wrapping keys,
 database URL-safe passwords, and private storage. The current schema requirement
-is 63. `private-files` must already exist, owned by container UID 1000 with mode
+is 66. `private-files` must already exist, owned by container UID 1000 with mode
 0700; the helper never creates or changes it. Online mode additionally runs a
 bounded read-only database query for schema and least-privilege active SERVICE
 memberships, and tests access to the mounted directory as UID 1000 without writing
@@ -99,13 +99,20 @@ published and no database schema or role is changed. The existing bootstrap role
 is used locally to read aggregate counts across forced-RLS tables within the
 configured workspace.
 
-Checks cover all four required Compose healthchecks, free capacity on the stack
+Checks cover all six required Compose healthchecks, including the separate
+messaging and document workers, free capacity on the stack
 filesystem, and, in application backup mode, backup filesystem capacity, complete
 encrypted backup age and confirmed offsite-copy status;
 Cloud and simulator inboxes, publication/receipt/response/outgoing and campaign-launch queues, due follow-ups, recent failed work,
-unresolved UNKNOWN delivery, and extraction backlog. Cloud/simulator inbox, extraction, and launch age uses original receipt/creation time so retry backoff cannot hide stuck work. Hosted simulator monitoring separately reports pending, retrying and recently received terminal-failed commands. Install the schema-63 monitor only after the database migration; its queries require the new simulator tables. Publication and follow-up counts exclude future scheduled availability; follow-up age starts at its due time. Paused follow-up counts are informational. Recent failures default to a 24-hour lookback; UNKNOWN
+unresolved UNKNOWN delivery, and extraction backlog. Cloud/simulator inbox, extraction, and launch age uses original receipt/creation time so retry backoff cannot hide stuck work. Hosted simulator monitoring separately reports pending, retrying and recently received terminal-failed commands. Install the schema-66 monitor only after the database migration; its queries require the ordered inbox states. Publication and follow-up counts exclude future scheduled availability; follow-up age starts at its due time. Paused follow-up counts are informational. Recent failures default to a 24-hour lookback; UNKNOWN
 outgoing delivery remains actionable until explicitly reconciled. Never resend
 UNKNOWN work automatically. The monitor only reports it.
+
+Inbox `DEAD_LETTER` and `UNKNOWN` states remain actionable without an age or
+lookback cutoff because they block later messages from the same customer.
+Owners use **Settings → Messaging** to retry failed processing or release an
+uncertain event after delivery reconciliation. The monitor reports both
+barriers even when pending queues and outgoing unknown counts are zero.
 
 In application backup mode, a database-only legacy `.dump`, partial bundle, or future-dated marker does not
 count as a completed backup. A v2 bundle requires `COMPLETED.json`, encrypted

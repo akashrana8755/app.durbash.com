@@ -46,7 +46,6 @@ import {
   registerLoanWhatsappBindingRoutes,
   registerLoanWhatsappWebhookRoutes,
 } from "../loan-whatsapp/routes.js";
-import type { LoanWhatsappIncomingHandler } from "../loan-whatsapp/incoming-handler.js";
 import type { PostgresLoanWhatsappService } from "../composition/postgres-loan-whatsapp-service.js";
 import type {
   LoanDocumentHttpService,
@@ -73,6 +72,7 @@ import { registerLoanAiProviderRoutes } from "../loan-ai-provider/routes.js";
 import { registerLoanWhatsappCloudRoutes } from "../loan-whatsapp-cloud/routes.js";
 import type { LoanWhatsappCloudService } from "../loan-whatsapp-cloud/contracts.js";
 import { registerCloudWebhookRoutes } from "../loan-whatsapp-cloud/webhook.js";
+import { registerLoanMessagingQueueRoutes } from "../loan-whatsapp/queue-routes.js";
 
 interface Dependencies {
   readonly simulatorService?: Parameters<
@@ -99,10 +99,13 @@ interface Dependencies {
   readonly advisorQueueService?: AdvisorQueueService;
   readonly followUpsEnabled?: boolean;
   readonly whatsappService?: PostgresLoanWhatsappService;
-  readonly whatsapp?: {
-    readonly handler: LoanWhatsappIncomingHandler;
-    readonly webhookSecret: string;
-  };
+  readonly whatsapp?: Parameters<typeof registerLoanWhatsappWebhookRoutes>[1];
+  readonly inboundQueue?: Parameters<
+    typeof registerLoanMessagingQueueRoutes
+  >[1]["service"];
+  readonly workerLimits?: Parameters<
+    typeof registerLoanMessagingQueueRoutes
+  >[1]["limits"];
   readonly clock: Clock;
   readonly ids: IdGenerator;
   readonly database: DatabaseReadinessProbe;
@@ -171,9 +174,12 @@ export async function createLoanHttpServer(
     genReqId: () => dependencies.ids.next(),
     bodyLimit: LOAN_WORKSPACE_MAX_BYTES,
     requestTimeout: 15_000,
-    // A verified local webhook can run two bounded 60-second model rounds.
-    // Retain the normal short connection timeout for non-Whap deployments.
-    connectionTimeout: dependencies.whatsapp === undefined ? 10_000 : 150_000,
+    // Production and queued Whap acknowledge after a short durable write.
+    // The legacy synchronous adapter remains available to unit test callers.
+    connectionTimeout:
+      dependencies.whatsapp && !dependencies.whatsapp.enqueue
+        ? 150_000
+        : 10_000,
     keepAliveTimeout: 5_000,
     maxRequestsPerSocket: 1000,
     trustProxy: false,
@@ -380,6 +386,12 @@ export async function createLoanHttpServer(
     });
   if (dependencies.whatsapp !== undefined)
     registerLoanWhatsappWebhookRoutes(app, dependencies.whatsapp);
+  if (dependencies.inboundQueue && dependencies.workerLimits)
+    registerLoanMessagingQueueRoutes(app, {
+      service: dependencies.inboundQueue,
+      limits: dependencies.workerLimits,
+      authenticate,
+    });
   if (dependencies.cloudWebhook)
     registerCloudWebhookRoutes(app, dependencies.cloudWebhook);
   if (dependencies.documentService !== undefined)

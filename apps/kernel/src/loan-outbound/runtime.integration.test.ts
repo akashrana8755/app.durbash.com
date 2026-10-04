@@ -10,6 +10,7 @@ import {
   type LoanWorkspaceData,
 } from "@durbash/contracts";
 import {
+  applicationFailure,
   principalId,
   requestId,
   traceId,
@@ -92,8 +93,12 @@ afterAll(async () => {
 });
 function runtime(
   send = async () => ({ providerMessageId: `wamid.${randomUUID()}` }),
+  beforeDispatch?: LoanResponseSender["beforeDispatch"],
 ) {
-  const sender = { sendText: vi.fn(send) };
+  const sender = {
+    sendText: vi.fn(send),
+    ...(beforeDispatch ? { beforeDispatch } : {}),
+  };
   return {
     service: new PostgresLoanOutboundService(
       uow,
@@ -205,6 +210,150 @@ async function activate(
 }
 
 describe("operational local Whap sending", () => {
+  it("holds no database locks during provider I/O and blocks overlapping commands for the same customer", async () => {
+    const actor = await fixture();
+    await activate(actor);
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const r = runtime(async () => {
+      started();
+      await gate;
+      return { providerMessageId: "wamid.outbound-short" };
+    });
+    const input = followUp();
+    const running = r.service.sendFollowUp(actor, input);
+    await entered;
+    try {
+      const state = await admin.query(
+        "SELECT status,send_started_at IS NOT NULL AS started FROM loan.outbound_commands WHERE workspace_id=$1 AND command_id=$2",
+        [actor.workspaceId, input.commandId],
+      );
+      expect(state.rows[0]).toEqual({ status: "SENDING", started: true });
+      const snapshot = await workspace.load(actor);
+      snapshot.data.contacts[0]!.city = "Mumbai";
+      await workspace.save(actor, {
+        expectedRevision: snapshot.revision,
+        data: snapshot.data,
+      });
+      expect((await r.service.sendFollowUp(actor, input)).status).toBe(
+        "SENDING",
+      );
+      await expect(
+        r.service.sendFollowUp(actor, followUp()),
+      ).rejects.toMatchObject({
+        code: "LOAN_OUTBOUND_EARLIER_DELIVERY_PENDING",
+      });
+    } finally {
+      release();
+    }
+    expect((await running).status).toBe("SENT");
+    expect((await r.service.sendFollowUp(actor, input)).status).toBe("SENT");
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+  });
+  it("cancels opt-out committed before the dispatch boundary while provider capacity is pending", async () => {
+    const actor = await fixture();
+    await activate(actor);
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const r = runtime(undefined, async () => {
+      started();
+      await gate;
+    });
+    const input = followUp();
+    const running = r.service.sendFollowUp(actor, input);
+    await entered;
+    try {
+      const snapshot = await workspace.load(actor);
+      snapshot.data.contacts[0]!.consent = "Opted out";
+      await workspace.save(actor, {
+        expectedRevision: snapshot.revision,
+        data: snapshot.data,
+      });
+    } finally {
+      release();
+    }
+    expect(await running).toMatchObject({
+      status: "CANCELLED",
+      reason: "LOAN_OUTBOUND_CONSENT_REQUIRED",
+    });
+    expect(r.sender.sendText).not.toHaveBeenCalled();
+    const state = await admin.query<{ send_started_at: Date | null }>(
+      "SELECT send_started_at FROM loan.outbound_commands WHERE workspace_id=$1 AND command_id=$2",
+      [actor.workspaceId, input.commandId],
+    );
+    expect(state.rows[0]!.send_started_at).toBeNull();
+  });
+  it("retries a capacity-refused launch with its original command and binding", async () => {
+    const actor = await fixture();
+    const throttle = applicationFailure({
+      code: "LOAN_PROVIDER_THROTTLED",
+      category: "DEPENDENCY",
+      retryable: true,
+      safeMessage: "Provider capacity unavailable",
+    });
+    const budget = vi
+      .fn()
+      .mockRejectedValueOnce(throttle)
+      .mockResolvedValue(undefined);
+    const r = runtime(undefined, budget);
+    const input = { commandId: randomUUID(), campaignId: "campaign-a" };
+    await r.service.launch(actor, input);
+    expect(await r.service.tickLaunches(actor, { limit: 10 })).toEqual({
+      processed: 1,
+    });
+    const first = await r.service.getLaunch(actor, input.commandId);
+    expect(first.completed).toBe(0);
+    expect(r.sender.sendText).not.toHaveBeenCalled();
+    const prepared = await admin.query<{
+      command_id: string;
+      status: string;
+      send_started_at: Date | null;
+    }>(
+      "SELECT command_id,status,send_started_at FROM loan.outbound_commands WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(prepared.rows[0]).toMatchObject({
+      status: "SENDING",
+      send_started_at: null,
+    });
+    const binding = await admin.query(
+      "SELECT binding_version::text FROM loan.whatsapp_bindings WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    await admin.query(
+      "UPDATE loan.outbound_launch_jobs SET available_at=clock_timestamp() WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(await r.service.tickLaunches(actor)).toEqual({ processed: 1 });
+    expect((await r.service.getLaunch(actor, input.commandId)).status).toBe(
+      "COMPLETE",
+    );
+    const after = await admin.query(
+      "SELECT binding_version::text FROM loan.whatsapp_bindings WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(after.rows).toEqual(binding.rows);
+    const commands = await admin.query(
+      "SELECT command_id,status FROM loan.outbound_commands WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(commands.rows).toEqual([
+      { command_id: prepared.rows[0]!.command_id, status: "SENT" },
+    ]);
+    expect(r.sender.sendText).toHaveBeenCalledTimes(1);
+  });
   it("refuses to launch an agent graph which cannot produce usable context", async () => {
     const actor = await fixture();
     const { service, sender } = runtime();

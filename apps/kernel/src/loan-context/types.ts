@@ -74,6 +74,8 @@ export interface LoanContextSnapshot {
   readonly identity: LoanContextIdentity;
   readonly workspaceRevision: string;
   readonly sourceFingerprint: string;
+  /** Relevant mutable sources, excluding unrelated workspace changes. */
+  readonly dependencyFingerprint?: string;
   readonly contact: LoanContact;
   readonly lead: LoanLead;
   readonly campaign: LoanCampaign;
@@ -151,6 +153,7 @@ export interface LoanContextPackage {
   readonly sources: {
     readonly workspaceRevision: string;
     readonly sourceFingerprint: string;
+    readonly dependencyFingerprint?: string;
     readonly summaryVersion: number | null;
     readonly summaryThroughPosition: string | null;
     readonly knowledgeFingerprint: string;

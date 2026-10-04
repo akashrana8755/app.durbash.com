@@ -155,6 +155,14 @@ export class LoanWhatsappIncomingHandler {
         "FAILED",
         "CONTEXT_BUILD_FAILED",
       );
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof error.code === "string" &&
+        error.code.startsWith("LOAN_PROVIDER_")
+      )
+        throw error;
       throw applicationFailure({
         code: "LOAN_WHATSAPP_CONTEXT_FAILED",
         category: "DEPENDENCY",

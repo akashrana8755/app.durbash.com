@@ -38,6 +38,8 @@ const metricKeys = [
   "followupUnknown",
   "inboxPending",
   "inboxOldestSeconds",
+  "inboxDeadLetter",
+  "inboxUnknown",
   "admissionFailed",
   "outgoingPending",
   "outgoingOldestSeconds",
@@ -126,6 +128,8 @@ export function monitoringSql(workspaceId, lookbackHours) {
     'followupUnknown',(SELECT count(*) FROM loan.followup_sequences WHERE ${scope} AND status='UNKNOWN'),
     'inboxRetrying',(SELECT count(*) FROM loan.whatsapp_cloud_inbox WHERE ${scope} AND state IN ('PENDING','PROCESSING') AND last_error_code IS NOT NULL),
     'inboxPending',(SELECT n FROM incoming),'inboxOldestSeconds',(SELECT age FROM incoming),
+    'inboxDeadLetter',(SELECT count(*) FROM loan.whatsapp_cloud_inbox WHERE ${scope} AND state='DEAD_LETTER'),
+    'inboxUnknown',(SELECT count(*) FROM loan.whatsapp_cloud_inbox WHERE ${scope} AND state='UNKNOWN'),
     'admissionFailed',(SELECT count(*) FROM loan.whatsapp_admissions WHERE ${scope} AND status='FAILED' AND COALESCE(completed_at,admitted_at)>=${recent}),
     'outgoingPending',(SELECT count(*) FROM outgoing WHERE status='SENDING'),'outgoingOldestSeconds',(SELECT ${oldest("created_at")} FROM outgoing WHERE status='SENDING'),
     'outgoingUnknown',(SELECT count(*) FROM outgoing WHERE status='UNKNOWN'),
@@ -178,6 +182,20 @@ export function evaluateMetrics(metrics, settings) {
       issue(
         "unknown_delivery",
         "Unknown outgoing delivery needs operator reconciliation; never automatically resend.",
+      ),
+    );
+  if (metrics.inboxDeadLetter > 0)
+    issues.push(
+      issue(
+        "inboxDeadLetter",
+        "A customer message exhausted its retry budget and is blocking later messages; review Settings > Messaging.",
+      ),
+    );
+  if (metrics.inboxUnknown > 0)
+    issues.push(
+      issue(
+        "inboxUnknown",
+        "A customer message has uncertain delivery and is blocking later messages; reconcile delivery before releasing it, never automatically resend.",
       ),
     );
   for (const key of [
@@ -275,7 +293,14 @@ export function checkServices(output) {
         .filter(Boolean)
         .map((line) => JSON.parse(line));
   if (!Array.isArray(parsed)) throw new Error("Invalid Compose status");
-  return ["postgres", "api", "knowledge-worker", "web"].flatMap((name) => {
+  return [
+    "postgres",
+    "api",
+    "messaging-worker",
+    "document-worker",
+    "knowledge-worker",
+    "web",
+  ].flatMap((name) => {
     const instances = parsed.filter((entry) => entry.Service === name);
     return instances.length > 0 &&
       instances.every(

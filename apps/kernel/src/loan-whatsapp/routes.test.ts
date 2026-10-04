@@ -70,6 +70,91 @@ function signedHeaders(body: string) {
   };
 }
 
+describe("queued Whap acknowledgment", () => {
+  it("acknowledges only committed storage without waiting for a model turn", async () => {
+    const server = Fastify();
+    server.decorateRequest("durbashRequestId", actor.requestId);
+    server.decorateRequest("durbashTraceId", actor.traceId);
+    let commit!: () => void;
+    const stored = new Promise<void>((resolve) => {
+      commit = resolve;
+    });
+    const enqueue = vi.fn(async () => {
+      await stored;
+    });
+    const receive = vi.fn();
+    registerLoanWhatsappWebhookRoutes(server, {
+      handler: { receive } as unknown as LoanWhatsappIncomingHandler,
+      webhookSecret: secret,
+      enqueue,
+    });
+    await server.ready();
+    try {
+      let acknowledged = false;
+      const pending = server
+        .inject({
+          method: "POST",
+          url: LOAN_WHATSAPP_WEBHOOK_PATH,
+          payload,
+          headers: signedHeaders(payload),
+        })
+        .then((response) => {
+          acknowledged = true;
+          return response;
+        });
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      expect(acknowledged).toBe(false);
+      expect(receive).not.toHaveBeenCalled();
+      commit();
+      const response = await pending;
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ received: 1, queued: true });
+    } finally {
+      commit();
+      await server.close();
+    }
+  });
+  it("does not acknowledge a failed durable write or enqueue invalid signatures", async () => {
+    const server = Fastify();
+    server.decorateRequest("durbashRequestId", actor.requestId);
+    server.decorateRequest("durbashTraceId", actor.traceId);
+    installErrorHandler(server);
+    const enqueue = vi.fn(async () => {
+      throw applicationFailure({
+        code: "QUEUE_STORAGE_UNAVAILABLE",
+        category: "DEPENDENCY",
+        retryable: true,
+        safeMessage: "Storage will retry",
+      });
+    });
+    registerLoanWhatsappWebhookRoutes(server, {
+      handler: { receive: vi.fn() } as unknown as LoanWhatsappIncomingHandler,
+      webhookSecret: secret,
+      enqueue,
+    });
+    await server.ready();
+    try {
+      const unsigned = await server.inject({
+        method: "POST",
+        url: LOAN_WHATSAPP_WEBHOOK_PATH,
+        payload,
+        headers: { "content-type": "application/json" },
+      });
+      expect(unsigned.statusCode).toBe(401);
+      expect(enqueue).not.toHaveBeenCalled();
+      const failed = await server.inject({
+        method: "POST",
+        url: LOAN_WHATSAPP_WEBHOOK_PATH,
+        payload,
+        headers: signedHeaders(payload),
+      });
+      expect(failed.statusCode).toBe(503);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("Whap HTTP routes", () => {
   let app: FastifyInstance;
   let receive: ReturnType<typeof vi.fn<LoanWhatsappIncomingHandler["receive"]>>;

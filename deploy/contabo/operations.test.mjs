@@ -90,6 +90,8 @@ const zeroMetrics = () =>
       "followupUnknown",
       "inboxPending",
       "inboxOldestSeconds",
+      "inboxDeadLetter",
+      "inboxUnknown",
       "admissionFailed",
       "outgoingPending",
       "outgoingOldestSeconds",
@@ -106,7 +108,14 @@ const zeroMetrics = () =>
     ].map((key) => [key, 0]),
   );
 const services = JSON.stringify(
-  ["postgres", "api", "knowledge-worker", "web"].map((Service) => ({
+  [
+    "postgres",
+    "api",
+    "messaging-worker",
+    "document-worker",
+    "knowledge-worker",
+    "web",
+  ].map((Service) => ({
     Service,
     State: "running",
     Health: "healthy",
@@ -227,6 +236,41 @@ test("both production proxies block retired Whap without exposing development en
   );
   assert.ok(compose.includes('LOAN_SIMULATOR_ENABLED: "false"'));
   assert.doesNotMatch(compose, /LOAN_WHATSAPP_ENABLED:/u);
+});
+
+test("both production proxies forward only bounded messaging recovery routes", () => {
+  const route = "location ~ ^/api/v1/loan-messaging/(health|failures|retry)$ {";
+  for (const name of ["mailcow-app.conf", "web.conf"]) {
+    const configuration = readFileSync(
+      fileURLToPath(new URL(`./${name}`, import.meta.url)),
+      "utf8",
+    );
+    assert.ok(configuration.includes(route), `${name}: messaging routes`);
+    const body = configuration.split(route)[1].split("\n  }")[0];
+    assert.match(body, /limit_except GET POST \{ deny all; \}/u);
+    assert.match(body, /client_max_body_size 4k;/u);
+    assert.match(body, /proxy_read_timeout (?:25|30)s;/u);
+    assert.match(body, /proxy_connect_timeout 5s;/u);
+    assert.match(body, /proxy_pass /u);
+    assert.doesNotMatch(configuration, /loan-messaging\(\/\|\$\)/u);
+  }
+});
+
+test("deployment schema matches the current messaging worker runtime", () => {
+  const runtime = readFileSync(
+    fileURLToPath(
+      new URL(
+        "../../apps/kernel/src/composition/schema-version.ts",
+        import.meta.url,
+      ),
+    ),
+    "utf8",
+  );
+  assert.equal(REQUIRED_SCHEMA, 66);
+  assert.match(
+    runtime,
+    new RegExp(`KERNEL_MIGRATION_VERSION = ${REQUIRED_SCHEMA};`, "u"),
+  );
 });
 
 test("disabled optional integrations permit setup but explicit launch gate requires flags and hooks", (t) => {
@@ -507,6 +551,8 @@ test("monitoring queries are scoped aggregates with no customer columns or mutat
   assert.match(query, /loan.followup_sequences/u);
   assert.match(query, /loan.outbound_launch_jobs/u);
   assert.match(query, /loan.simulator_inbox/u);
+  assert.match(query, /'inboxDeadLetter'.*state='DEAD_LETTER'/u);
+  assert.match(query, /'inboxUnknown'.*state='UNKNOWN'/u);
   assert.throws(() => monitoringSql("injection", 24));
   assert.throws(() => monitoringSql(env.DURBASH_WORKSPACE_ID, "24; SELECT"));
   assert.throws(() =>
@@ -536,6 +582,16 @@ test("monitor detects old due work, unknown delivery and recent failures while e
   assert.throws(() =>
     monitorSettings({ DURBASH_MONITOR_MIN_FREE_PERCENT: "0" }),
   );
+});
+
+test("monitor alerts on every terminal inbox barrier without relying on pending or outgoing work", () => {
+  for (const key of ["inboxDeadLetter", "inboxUnknown"]) {
+    const metrics = { ...zeroMetrics(), [key]: 1 };
+    assert.deepEqual(
+      evaluateMetrics(metrics, monitorSettings({})).map((entry) => entry.code),
+      [key],
+    );
+  }
 });
 
 test("monitor detects stalled and failed hosted simulator work independently of Cloud", () => {
@@ -613,7 +669,7 @@ test("only complete v2 encrypted backup bundles count; partial and future marker
 
 test("Compose health requires all services to be running and healthy", () => {
   assert.deepEqual(checkServices(services), []);
-  assert.equal(checkServices("[]").length, 4);
+  assert.equal(checkServices("[]").length, 6);
   assert.equal(
     checkServices(services.replace('"healthy"', '"unhealthy"')).length,
     1,
@@ -626,6 +682,25 @@ test("Compose health requires all services to be running and healthy", () => {
     ),
     [],
   );
+});
+
+test("Compose health detects stopped and missing message and document workers", () => {
+  for (const name of ["messaging-worker", "document-worker"]) {
+    const stopped = JSON.parse(services).map((entry) =>
+      entry.Service === name ? { ...entry, State: "exited" } : entry,
+    );
+    assert.deepEqual(
+      checkServices(JSON.stringify(stopped)).map((entry) => entry.code),
+      [`service_${name}`],
+    );
+    const missing = JSON.parse(services).filter(
+      (entry) => entry.Service !== name,
+    );
+    assert.deepEqual(
+      checkServices(JSON.stringify(missing)).map((entry) => entry.code),
+      [`service_${name}`],
+    );
+  }
 });
 
 test("monitor reports disk, backup and command failure safely with fake dependencies", (t) => {

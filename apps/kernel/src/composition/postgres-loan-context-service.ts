@@ -35,6 +35,10 @@ import type { SaveLoanContextSummary } from "../loan-context/http-service.js";
 import { listForContext } from "./postgres-loan-document-service.js";
 import { readCampaignKnowledgeLinks } from "./postgres-loan-campaign-knowledge-links.js";
 import { listLibraryDocumentsForContext } from "./postgres-loan-library-service.js";
+import {
+  loanCampaignDependencies,
+  readLoanContextDependencies,
+} from "./postgres-loan-context-dependencies.js";
 
 /** Product adapter for the existing loan CRM and append-only transcript. */
 export class PostgresLoanContextService {
@@ -111,7 +115,8 @@ export class PostgresLoanContextService {
     const fingerprint = sha256(
       JSON.stringify({
         identity,
-        sources: built.sources,
+        // Revision remains an editor concurrency token, not a context dependency.
+        sources: { ...built.sources, workspaceRevision: undefined },
         trace: built.trace,
         disposition: built.disposition,
         reasons: built.reasons,
@@ -142,10 +147,17 @@ export class PostgresLoanContextService {
       );
       const saved = await sql<{
         build_id: string;
-      }>`SELECT build_id FROM loan.context_builds
+        sources: LoanContextPackage["sources"];
+      }>`SELECT build_id,sources FROM loan.context_builds
         WHERE workspace_id=${scope.workspaceId}::uuid AND admission_id=${identity.admissionId}::uuid
           AND build_fingerprint=${fingerprint}`.execute(db);
-      return { ...built, buildId: saved.rows[0]!.build_id };
+      // A replay may observe a newer UI revision without changed dependencies.
+      // Return the originally attested sources so the executor sees the same build.
+      return {
+        ...built,
+        buildId: saved.rows[0]!.build_id,
+        sources: saved.rows[0]!.sources,
+      };
     });
   }
 
@@ -448,11 +460,16 @@ async function readSnapshot(
     summary?.throughPosition ?? "-1",
     201,
   );
+  const { fingerprint: dependencyFingerprint } =
+    await readLoanContextDependencies(scope, actor, identity);
   const sourceFingerprint = sha256(
     JSON.stringify({
-      revision,
+      dependencyFingerprint,
       identity,
-      core: row,
+      core: {
+        ...row,
+        campaign: loanCampaignDependencies(row.campaign, identity.contactId),
+      },
       summary,
       attachments,
       availableDocuments,
@@ -470,6 +487,7 @@ async function readSnapshot(
     identity,
     workspaceRevision: revision,
     sourceFingerprint,
+    dependencyFingerprint,
     contact: row.contact,
     lead: row.lead,
     campaign: row.campaign,

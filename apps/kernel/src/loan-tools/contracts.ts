@@ -133,6 +133,8 @@ export interface LoanToolResult {
 }
 
 export interface LoanToolExecutionResult {
+  /** Relevant state after this atomic batch, used to validate continuation and dispatch. */
+  readonly dependencyFingerprint?: string;
   readonly results: readonly LoanToolResult[];
   readonly workspaceRevision: string;
   readonly summaryVersion: number | null;

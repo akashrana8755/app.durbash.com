@@ -14,6 +14,7 @@ import type {
 } from "./contracts.js";
 import type { LoanWhatsappIncomingHandler } from "./incoming-handler.js";
 import { verifyWhatsappWebhook } from "./webhook.js";
+import type { VerifiedWhatsappMessage } from "./webhook.js";
 
 export const LOAN_WHATSAPP_WEBHOOK_PATH = "/webhooks/loan-whatsapp/whap";
 const command = {
@@ -73,7 +74,11 @@ export function registerLoanWhatsappBindingRoutes(
 /** Encapsulated raw-body parser: signature verification sees the exact transmitted bytes. */
 export function registerLoanWhatsappWebhookRoutes(
   app: FastifyInstance,
-  dependencies: { handler: LoanWhatsappIncomingHandler; webhookSecret: string },
+  dependencies: {
+    handler: LoanWhatsappIncomingHandler;
+    webhookSecret: string;
+    enqueue?: (messages: readonly VerifiedWhatsappMessage[]) => Promise<void>;
+  },
 ): void {
   void app.register((webhooks, _options, done) => {
     webhooks.removeContentTypeParser("application/json");
@@ -110,6 +115,10 @@ export function registerLoanWhatsappWebhookRoutes(
           signature: typeof signature === "string" ? signature : undefined,
           secret: dependencies.webhookSecret,
         });
+        if (dependencies.enqueue) {
+          await dependencies.enqueue(messages);
+          return { received: messages.length, queued: true };
+        }
         const results = [];
         for (const message of messages)
           results.push(

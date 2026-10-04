@@ -1,0 +1,154 @@
+.ln-messaging-page {
+  max-width: 1100px;
+}
+.ln-messaging-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.ln-messaging-heading h2 {
+  margin: 0 0 6px;
+}
+.ln-messaging-heading p {
+  margin: 0;
+  font-size: 12px;
+}
+.ln-messaging-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
+  margin: 24px 0 0;
+  padding-top: 24px;
+  border-top: 1px solid #eee8e3;
+}
+.ln-messaging-metrics dt,
+.ln-messaging-limits dt {
+  color: var(--ln-muted);
+  font-size: 12px;
+}
+.ln-messaging-metrics dd {
+  font-size: 30px;
+  font-weight: 650;
+  margin: 8px 0;
+  letter-spacing: -1px;
+}
+.ln-messaging-metrics small {
+  color: var(--ln-muted);
+  font-size: 11px;
+}
+.ln-messaging-limits {
+  margin: 22px 0 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px;
+}
+.ln-messaging-limits dd {
+  margin: 8px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.ln-messaging-table-wrap {
+  overflow-x: auto;
+  margin-top: 22px;
+}
+.ln-messaging-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 12px;
+}
+.ln-messaging-table th {
+  font-weight: 500;
+  color: var(--ln-muted);
+  padding: 12px 14px;
+  background: #faf9f8;
+  white-space: nowrap;
+}
+.ln-messaging-table td {
+  padding: 16px 14px;
+  border-top: 1px solid #eee8e3;
+  vertical-align: middle;
+}
+.ln-messaging-table td small {
+  display: block;
+  color: var(--ln-muted);
+  margin-top: 6px;
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+.ln-messaging-message-id {
+  display: block;
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, monospace;
+}
+.ln-messaging-table .ln-button-secondary {
+  white-space: nowrap;
+}
+.ln-messaging-empty {
+  margin: 22px 0 0;
+  padding: 22px;
+  background: #faf9f8;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.ln-messaging-pagination {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+.ln-messaging-pagination span {
+  margin-right: auto;
+  color: var(--ln-muted);
+  font-size: 12px;
+}
+.ln-messaging-retry {
+  margin-top: 22px;
+  border-top: 1px solid #eee8e3;
+  padding-top: 22px;
+}
+.ln-messaging-retry h3 {
+  font-size: 15px;
+  margin: 0;
+}
+.ln-messaging-retry p {
+  font-size: 12px;
+  line-height: 1.6;
+  max-width: 780px;
+}
+.ln-messaging-retry .ln-field {
+  max-width: 780px;
+}
+.ln-messaging-retry-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+@media (max-width: 800px) {
+  .ln-messaging-metrics,
+  .ln-messaging-limits {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ln-settings-tabs {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 480px) {
+  .ln-messaging-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .ln-messaging-metrics {
+    gap: 20px 12px;
+  }
+  .ln-messaging-retry-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}

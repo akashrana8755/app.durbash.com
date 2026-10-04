@@ -159,99 +159,111 @@ export class PostgresLoanWhatsappService {
     actor: ActorContext,
     message: VerifiedWhatsappMessage,
   ): Promise<LoanWhatsappAdmission> {
-    return this.unitOfWork.withActor(actor, async (scope) => {
-      const db = tenantDatabase(scope);
-      // Admission can change the campaign reply flag (or consent). Acquire the
-      // metadata write fence before contact locks, avoiding a later lock upgrade.
-      await lockWorkspace(scope, true);
-      // Serialize provider retries before resolving mutable customer phone metadata.
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${scope.workspaceId}:${message.accountId}:${message.providerMessageId}`},0))`.execute(
+    return this.unitOfWork.withActor(actor, (scope) =>
+      this.admitInScope(scope, actor, message),
+    );
+  }
+
+  /** Store transcript/identity atomically with an inbox receipt; never runs the model or downloads media. */
+  async admitInScope(
+    scope: TenantScope,
+    actor: ActorContext,
+    message: VerifiedWhatsappMessage,
+  ): Promise<LoanWhatsappAdmission> {
+    if (scope.workspaceId !== actor.workspaceId)
+      throw conflict("LOAN_WHATSAPP_SCOPE_MISMATCH");
+    const db = tenantDatabase(scope);
+    // Admission can change the campaign reply flag (or consent). Acquire the
+    // metadata write fence before contact locks, avoiding a later lock upgrade.
+    await lockWorkspace(scope, true);
+    // Serialize provider retries before resolving mutable customer phone metadata.
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${scope.workspaceId}:${message.accountId}:${message.providerMessageId}`},0))`.execute(
+      db,
+    );
+    const existing =
+      await sql<AdmissionRow>`SELECT *,binding_version::text,admitted_through_position::text FROM loan.whatsapp_admissions
+        WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${message.accountId} AND provider_message_id=${message.providerMessageId}`.execute(
         db,
       );
-      const existing =
-        await sql<AdmissionRow>`SELECT *,binding_version::text,admitted_through_position::text FROM loan.whatsapp_admissions
-        WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${message.accountId} AND provider_message_id=${message.providerMessageId}`.execute(
-          db,
+    if (existing.rows[0]) {
+      if (existing.rows[0].payload_hash !== message.payloadHash)
+        throw conflict("LOAN_WHATSAPP_MESSAGE_CONFLICT");
+      if (
+        message.accountId.startsWith("meta:") ||
+        message.accountId.startsWith("simulator:")
+      )
+        await this.admissionPolicy?.(
+          scope,
+          message,
+          existing.rows[0].campaign_id ?? undefined,
         );
-      if (existing.rows[0]) {
-        if (existing.rows[0].payload_hash !== message.payloadHash)
-          throw conflict("LOAN_WHATSAPP_MESSAGE_CONFLICT");
-        if (
-          message.accountId.startsWith("meta:") ||
-          message.accountId.startsWith("simulator:")
-        )
-          await this.admissionPolicy?.(
-            scope,
-            message,
-            existing.rows[0].campaign_id ?? undefined,
-          );
-        return admission(scope.workspaceId, existing.rows[0], true);
-      }
-      // Indian local numbers are canonicalized explicitly; no caller-supplied contact/tenant selector exists.
-      const contacts = await sql<{
-        id: string;
-        phone: string;
-      }>`SELECT id,phone FROM loan.contacts WHERE workspace_id=${scope.workspaceId}::uuid
+      return admission(scope.workspaceId, existing.rows[0], true);
+    }
+    // Indian local numbers are canonicalized explicitly; no caller-supplied contact/tenant selector exists.
+    const contacts = await sql<{
+      id: string;
+      phone: string;
+    }>`SELECT id,phone FROM loan.contacts WHERE workspace_id=${scope.workspaceId}::uuid
         AND (regexp_replace(phone,'[^0-9]','','g')=${message.sender}
           OR ('91' || regexp_replace(phone,'[^0-9]','','g')=${message.sender} AND length(regexp_replace(phone,'[^0-9]','','g'))=10)) LIMIT 2`.execute(
-        db,
-      );
-      if (contacts.rows.length !== 1)
-        throw conflict("LOAN_WHATSAPP_SENDER_UNRESOLVED");
-      const contactId = contacts.rows[0]!.id;
-      await lockContact(scope, contactId);
-      const current = await readBinding(scope, contactId);
-      const scopeBinding = current?.active ? current : undefined;
-      await this.admissionPolicy?.(scope, message, scopeBinding?.campaign_id);
-      let reason = scopeBinding
-        ? await eligibility(
-            scope,
-            contactId,
-            scopeBinding.campaign_id,
-            scopeBinding.lead_id,
-            scopeBinding.agent_id,
-          )
-        : "NO_ACTIVE_BINDING";
-      if (
-        /^(?:stop|unsubscribe|opt out|do not message me)[.!]?$/i.test(
-          message.text.trim(),
+      db,
+    );
+    if (contacts.rows.length !== 1)
+      throw conflict("LOAN_WHATSAPP_SENDER_UNRESOLVED");
+    const contactId = contacts.rows[0]!.id;
+    await lockContact(scope, contactId);
+    const current = await readBinding(scope, contactId);
+    const scopeBinding = current?.active ? current : undefined;
+    await this.admissionPolicy?.(scope, message, scopeBinding?.campaign_id);
+    let reason = scopeBinding
+      ? await eligibility(
+          scope,
+          contactId,
+          scopeBinding.campaign_id,
+          scopeBinding.lead_id,
+          scopeBinding.agent_id,
         )
-      ) {
-        await sql`UPDATE loan.contacts SET payload=jsonb_set(payload,'{consent}','"Opted out"'::jsonb) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${contactId}`.execute(
-          db,
-        );
-        // This server-owned change participates in the UI optimistic revision fence.
-        await sql`UPDATE loan.workspaces SET revision=revision+1,updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
-          db,
-        );
-        reason = "OPTED_OUT";
-      }
-      const admissionId = randomUUID();
-      const inboundMessageId = randomUUID();
-      const payload = {
-        id: inboundMessageId,
-        contactId,
-        text: message.text,
-        direction: "inbound",
-        sender: message.sender,
-        at: message.occurredAt,
-        channel: message.accountId.startsWith("meta:")
-          ? "whatsapp-cloud"
-          : "whap",
-      };
-      const inserted = await sql<{
-        position: string;
-      }>`INSERT INTO loan.messages (workspace_id,id,payload,occurred_at)
-        VALUES (${scope.workspaceId}::uuid,${inboundMessageId},${JSON.stringify(payload)}::jsonb,${message.occurredAt}::timestamptz) RETURNING position::text`.execute(
+      : "NO_ACTIVE_BINDING";
+    if (
+      /^(?:stop|unsubscribe|opt out|do not message me)[.!]?$/i.test(
+        message.text.trim(),
+      )
+    ) {
+      await sql`UPDATE loan.contacts SET payload=jsonb_set(payload,'{consent}','"Opted out"'::jsonb) WHERE workspace_id=${scope.workspaceId}::uuid AND id=${contactId}`.execute(
         db,
       );
-      const position = inserted.rows[0]!.position;
-      let topicMismatch = false;
-      if (message.quotedProviderMessageId) {
-        const quoted = await sql<{
-          campaign_id: string | null;
-          lead_id: string | null;
-        }>`SELECT campaign_id,lead_id FROM loan.whatsapp_admissions
+      // This server-owned change participates in the UI optimistic revision fence.
+      await sql`UPDATE loan.workspaces SET revision=revision+1,updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid WHERE workspace_id=${scope.workspaceId}::uuid`.execute(
+        db,
+      );
+      reason = "OPTED_OUT";
+    }
+    const admissionId = randomUUID();
+    const inboundMessageId = randomUUID();
+    const payload = {
+      id: inboundMessageId,
+      contactId,
+      text: message.text,
+      direction: "inbound",
+      sender: message.sender,
+      at: message.occurredAt,
+      channel: message.accountId.startsWith("meta:")
+        ? "whatsapp-cloud"
+        : "whap",
+    };
+    const inserted = await sql<{
+      position: string;
+    }>`INSERT INTO loan.messages (workspace_id,id,payload,occurred_at)
+        VALUES (${scope.workspaceId}::uuid,${inboundMessageId},${JSON.stringify(payload)}::jsonb,${message.occurredAt}::timestamptz) RETURNING position::text`.execute(
+      db,
+    );
+    const position = inserted.rows[0]!.position;
+    let topicMismatch = false;
+    if (message.quotedProviderMessageId) {
+      const quoted = await sql<{
+        campaign_id: string | null;
+        lead_id: string | null;
+      }>`SELECT campaign_id,lead_id FROM loan.whatsapp_admissions
           WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${message.accountId} AND contact_id=${contactId} AND provider_message_id=${message.quotedProviderMessageId}
           UNION ALL SELECT t.context_json->'identity'->>'campaignId' AS campaign_id,t.context_json->'identity'->>'leadId' AS lead_id
           FROM loan.response_outbox o JOIN loan.response_turns t USING(workspace_id,turn_id)
@@ -260,43 +272,42 @@ export class PostgresLoanWhatsappService {
           UNION ALL SELECT campaign_id,lead_id FROM loan.outbound_commands
           WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${message.accountId} AND contact_id=${contactId}
             AND provider_message_id=${message.quotedProviderMessageId} AND status='SENT'`.execute(
-          db,
-        );
-        const old = quoted.rows[0];
-        // Unknown quotes also require clarification: absence of attribution is
-        // not evidence that a quoted message belongs to the current campaign.
-        topicMismatch =
-          quoted.rows.length !== 1 ||
-          !old ||
-          old.campaign_id !== scopeBinding?.campaign_id ||
-          old.lead_id !== scopeBinding?.lead_id;
-      }
-      if (message.media !== undefined && scopeBinding !== undefined) {
-        const campaign = await sql<{
-          product: string;
-        }>`SELECT product FROM loan.campaigns WHERE workspace_id=${scope.workspaceId}::uuid AND id=${scopeBinding.campaign_id}`.execute(
-          db,
-        );
-        if (
-          campaign.rows[0] &&
-          hasConflictingLoanTopic(message.text, campaign.rows[0].product)
-        )
-          topicMismatch = true;
-      }
-      const result =
-        await sql<AdmissionRow>`INSERT INTO loan.whatsapp_admissions
+        db,
+      );
+      const old = quoted.rows[0];
+      // Unknown quotes also require clarification: absence of attribution is
+      // not evidence that a quoted message belongs to the current campaign.
+      topicMismatch =
+        quoted.rows.length !== 1 ||
+        !old ||
+        old.campaign_id !== scopeBinding?.campaign_id ||
+        old.lead_id !== scopeBinding?.lead_id;
+    }
+    if (message.media !== undefined && scopeBinding !== undefined) {
+      const campaign = await sql<{
+        product: string;
+      }>`SELECT product FROM loan.campaigns WHERE workspace_id=${scope.workspaceId}::uuid AND id=${scopeBinding.campaign_id}`.execute(
+        db,
+      );
+      if (
+        campaign.rows[0] &&
+        hasConflictingLoanTopic(message.text, campaign.rows[0].product)
+      )
+        topicMismatch = true;
+    }
+    const result = await sql<AdmissionRow>`INSERT INTO loan.whatsapp_admissions
         (workspace_id,admission_id,account_id,provider_message_id,payload_hash,contact_id,inbound_message_id,admitted_through_position,
          campaign_id,lead_id,agent_id,binding_version,status,reason,quoted_provider_message_id,topic_mismatch)
         VALUES (${scope.workspaceId}::uuid,${admissionId}::uuid,${message.accountId},${message.providerMessageId},${message.payloadHash},${contactId},${inboundMessageId},${position}::bigint,
           ${scopeBinding?.campaign_id ?? null},${scopeBinding?.lead_id ?? null},${scopeBinding?.agent_id ?? null},${scopeBinding?.binding_version ?? null}::bigint,
           ${reason ? "SUPPRESSED" : "ADMITTED"},${reason},${message.quotedProviderMessageId ?? null},${topicMismatch})
         RETURNING *,binding_version::text,admitted_through_position::text`.execute(
-          db,
-        );
-      if (!reason && scopeBinding) {
-        // A reply belongs to this admitted participation only. Do not mark an
-        // inactive campaign, another lead for the contact, or a suppressed input.
-        const changed = await sql`UPDATE loan.campaigns
+      db,
+    );
+    if (!reason && scopeBinding) {
+      // A reply belongs to this admitted participation only. Do not mark an
+      // inactive campaign, another lead for the contact, or a suppressed input.
+      const changed = await sql`UPDATE loan.campaigns
           SET payload=jsonb_set(payload,'{leads}',(
             SELECT jsonb_agg(
               CASE WHEN member->>'contactId'=${contactId} AND member->>'applicationId'=${scopeBinding.lead_id}
@@ -308,26 +319,25 @@ export class PostgresLoanWhatsappService {
               WHERE member->>'contactId'=${contactId} AND member->>'applicationId'=${scopeBinding.lead_id}
                 AND member->>'replied' IS DISTINCT FROM 'true')
           RETURNING id`.execute(db);
-        if (changed.rows.length) {
-          await sql`UPDATE loan.workspaces SET revision=revision+1,updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid
+      if (changed.rows.length) {
+        await sql`UPDATE loan.workspaces SET revision=revision+1,updated_at=clock_timestamp(),updated_by_principal_id=${actor.principalId}::uuid
             WHERE workspace_id=${scope.workspaceId}::uuid`.execute(db);
-        }
       }
-      await captureLoanAttachment(
-        scope,
-        {
-          admissionId,
-          contactId,
-          inboundMessageId,
-          campaignId: scopeBinding?.campaign_id ?? null,
-          leadId: scopeBinding?.lead_id ?? null,
-          bindingVersion: scopeBinding?.binding_version ?? null,
-          topicMismatch,
-        },
-        message,
-      );
-      return admission(scope.workspaceId, result.rows[0]!, false);
-    });
+    }
+    await captureLoanAttachment(
+      scope,
+      {
+        admissionId,
+        contactId,
+        inboundMessageId,
+        campaignId: scopeBinding?.campaign_id ?? null,
+        leadId: scopeBinding?.lead_id ?? null,
+        bindingVersion: scopeBinding?.binding_version ?? null,
+        topicMismatch,
+      },
+      message,
+    );
+    return admission(scope.workspaceId, result.rows[0]!, false);
   }
 
   readAdmission(

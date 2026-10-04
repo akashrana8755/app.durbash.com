@@ -32,10 +32,17 @@ services:
       dockerfile: deploy/contabo/Dockerfile
       target: api
     restart: unless-stopped
-    environment:
+    environment: &loan_runtime
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "3000"
+      LOAN_PROCESS_ROLE: api
+      LOAN_RESPONSE_CONCURRENCY: ${LOAN_RESPONSE_CONCURRENCY:-1}
+      LOAN_WORKER_POLL_MS: ${LOAN_WORKER_POLL_MS:-1000}
+      LOAN_LAUNCH_BATCH_SIZE: ${LOAN_LAUNCH_BATCH_SIZE:-10}
+      LOAN_AI_REQUESTS_PER_MINUTE: ${LOAN_AI_REQUESTS_PER_MINUTE:-60}
+      LOAN_AI_TOKENS_PER_MINUTE: ${LOAN_AI_TOKENS_PER_MINUTE:-600000}
+      LOAN_SENDS_PER_SECOND: ${LOAN_SENDS_PER_SECOND:-5}
       DATABASE_URL: postgresql://durbash_app:${DURBASH_APP_PASSWORD}@postgres:5432/${POSTGRES_DB}
       LOAN_WORKSPACE_ID: ${DURBASH_WORKSPACE_ID:?required}
       LOAN_PRINCIPAL_ID: ${DURBASH_PRINCIPAL_ID:?required}
@@ -85,6 +92,74 @@ services:
     mem_limit: 512m
     pids_limit: 100
     stop_grace_period: 45s
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  messaging-worker:
+    image: durbash-loan-api:${RELEASE_TAG:?required}
+    restart: unless-stopped
+    environment:
+      <<: *loan_runtime
+      LOAN_PROCESS_ROLE: messaging-worker
+    volumes:
+      - type: bind
+        source: ./private-files
+        target: /data/loan-private
+        bind: { create_host_path: false }
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [database, identity]
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    pids_limit: 100
+    stop_grace_period: 195s
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  document-worker:
+    image: durbash-loan-api:${RELEASE_TAG:?required}
+    restart: unless-stopped
+    environment:
+      <<: *loan_runtime
+      LOAN_PROCESS_ROLE: document-worker
+    volumes:
+      - type: bind
+        source: ./private-files
+        target: /data/loan-private
+        bind: { create_host_path: false }
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [database, identity]
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 100
+    stop_grace_period: 195s
     healthcheck:
       test:
         [

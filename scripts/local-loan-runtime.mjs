@@ -6,7 +6,15 @@ import { join } from "node:path";
 // Local credentials and file bytes belong in Application Support, never /tmp.
 process.umask(0o077);
 const directory = join(homedir(), "Library/Application Support/DurbashLocal");
-const names = ["whap", "whap-ui", "backend", "knowledge-worker", "frontend"];
+const names = [
+  "whap",
+  "whap-ui",
+  "backend",
+  "messaging-worker",
+  "document-worker",
+  "knowledge-worker",
+  "frontend",
+];
 const domain = `gui/${process.getuid()}`;
 const label = (name) => `com.durbash.local.${name}`;
 const launchctl = (args, stdio = "pipe") =>
@@ -36,7 +44,14 @@ async function runService(name) {
   let cwd = root;
   let args;
   let extra;
-  if (name === "backend" || name === "knowledge-worker") {
+  if (
+    [
+      "backend",
+      "messaging-worker",
+      "document-worker",
+      "knowledge-worker",
+    ].includes(name)
+  ) {
     // This launcher is for simulator development, even if the protected
     // configuration has been copied from an environment that enables Meta.
     extra = {
@@ -44,8 +59,23 @@ async function runService(name) {
       LOAN_WHATSAPP_ENABLED: "true",
       LOAN_WHATSAPP_PROVIDER: "whap",
       LOAN_WHATSAPP_CLOUD_ALLOW_LIVE: "false",
+      LOAN_SIMULATOR_ENABLED: "false",
+      LOAN_PROCESS_ROLE:
+        name === "backend"
+          ? "api"
+          : name === "document-worker"
+            ? "document-worker"
+            : "messaging-worker",
+      LOAN_RESPONSE_CONCURRENCY: env.LOAN_RESPONSE_CONCURRENCY ?? "4",
+      ...(name === "messaging-worker"
+        ? { NODE_ENV: "development", HOST: "127.0.0.1", PORT: "3320" }
+        : name === "document-worker"
+          ? { NODE_ENV: "development", HOST: "127.0.0.1", PORT: "3321" }
+          : name === "backend"
+            ? { NODE_ENV: "development", HOST: "127.0.0.1", PORT: "3319" }
+            : {}),
     };
-    if (name === "backend") {
+    if (name !== "knowledge-worker") {
       try {
         extra.OPENAI_API_KEY = (
           await readFile(join(directory, "openai-api-key.txt"), "utf8")
@@ -63,7 +93,7 @@ async function runService(name) {
     args = [
       "--import",
       "tsx",
-      `apps/kernel/src/entrypoints/${name === "backend" ? "loan-whap-server" : "loan-knowledge-worker"}.ts`,
+      `apps/kernel/src/entrypoints/${name === "knowledge-worker" ? "loan-knowledge-worker" : "loan-whap-server"}.ts`,
     ];
   } else if (name === "whap") {
     command = runtime.bunBinary;
@@ -125,7 +155,7 @@ async function runService(name) {
       if (stopping) return;
       stopping = true;
       child.kill(signal);
-      setTimeout(() => child.kill("SIGKILL"), 40_000).unref();
+      setTimeout(() => child.kill("SIGKILL"), 185_000).unref();
     });
   child.once("error", () => {
     console.error(`Local ${name} failed to start`);
@@ -166,14 +196,34 @@ async function start() {
 <key>ProgramArguments</key><array>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>
 <key>WorkingDirectory</key><string>${xml(directory)}</string>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>45</integer>
+<key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>195</integer>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
 <key>StandardOutPath</key><string>${xml(join(directory, "logs", `${name}.log`))}</string>
 <key>StandardErrorPath</key><string>${xml(join(directory, "logs", `${name}.log`))}</string>
 </dict></plist>\n`;
+    const previous = await readFile(path, "utf8").catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
     await writeFile(path, plist, { mode: 0o600 });
+    let loaded = launchctl(["print", `${domain}/${service}`]).status === 0;
+    // Drain the old configuration before registering new split workers. Updating
+    // the file alone does not change launchd's loaded shutdown deadline or job.
+    const reloadable = [
+      "backend",
+      "messaging-worker",
+      "document-worker",
+      "knowledge-worker",
+    ].includes(name);
+    if (loaded && previous !== plist && reloadable) {
+      if (
+        launchctl(["bootout", `${domain}/${service}`], "inherit").status !== 0
+      )
+        throw new Error(`Could not update ${name}`);
+      loaded = false;
+    }
     if (
-      launchctl(["print", `${domain}/${service}`]).status !== 0 &&
+      !loaded &&
       launchctl(["bootstrap", domain, path], "inherit").status !== 0
     )
       throw new Error(`Could not register ${name}`);
@@ -188,9 +238,21 @@ try {
   if (operation === "service") await runService(name);
   else if (operation === "start") await start();
   else if (operation === "restart" && names.includes(name)) {
+    // kickstart -k kills an in-flight model/send without waiting for its drain.
+    // bootout honours ExitTimeOut and forwards SIGTERM through the launcher.
     if (
-      launchctl(["kickstart", "-k", `${domain}/${label(name)}`], "inherit")
-        .status !== 0
+      launchctl(["bootout", `${domain}/${label(name)}`], "inherit").status !== 0
+    )
+      throw new Error(`Could not restart ${name}`);
+    if (
+      launchctl(
+        [
+          "bootstrap",
+          domain,
+          join(homedir(), "Library/LaunchAgents", `${label(name)}.plist`),
+        ],
+        "inherit",
+      ).status !== 0
     )
       throw new Error(`Could not restart ${name}`);
   } else if (operation === "stop") {

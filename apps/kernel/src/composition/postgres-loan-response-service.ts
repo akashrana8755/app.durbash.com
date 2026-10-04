@@ -19,6 +19,7 @@ import type {
 } from "../loan-tools/contracts.js";
 import type { PostgresLoanLibraryService } from "./postgres-loan-library-service.js";
 import { validatedCustomerDocumentReads } from "../loan-response/document-reads.js";
+import { assertLoanContextDependencies } from "./postgres-loan-context-dependencies.js";
 import { validateLoanTurnOutput } from "../loan-tools/registry.js";
 import type {
   LoanResponseContext,
@@ -55,6 +56,8 @@ interface OutboxRow {
   reply_text: string;
   status: "SENDING" | "SENT" | "UNKNOWN" | "CANCELLED";
   provider_message_id: string | null;
+  dispatch_token: string | null;
+  send_started_at: Date | null;
 }
 const TERMINAL = new Set(["SENT", "SUPPRESSED", "UNKNOWN"]);
 // Exact server-owned codes only. Provider text, arbitrary error.code values,
@@ -153,6 +156,7 @@ export class PostgresLoanResponseService {
             ? {
                 results: [],
                 workspaceRevision: context.sources.workspaceRevision,
+                dependencyFingerprint: context.sources.dependencyFingerprint,
                 summaryVersion: context.sources.summaryVersion,
                 suppressReply: false,
               }
@@ -210,8 +214,11 @@ export class PostgresLoanResponseService {
           // Only our own committed changes can advance this turn's snapshot.
           // A concurrent operator edit must not silently rebase a saved proposal.
           if (
-            refreshed.sources.workspaceRevision !==
-              firstEffects.workspaceRevision ||
+            (firstEffects.dependencyFingerprint
+              ? refreshed.sources.dependencyFingerprint !==
+                firstEffects.dependencyFingerprint
+              : refreshed.sources.workspaceRevision !==
+                firstEffects.workspaceRevision) ||
             refreshed.sources.summaryVersion !== firstEffects.summaryVersion
           )
             throw failure("LOAN_CONTEXT_SOURCE_CHANGED", true);
@@ -312,8 +319,8 @@ export class PostgresLoanResponseService {
       await this.recordProcessingFailure(actor, turn.turn_id, token, error);
       throw error;
     } finally {
-      // No nested units of work: all provider/model work is outside pool transactions,
-      // except the final bounded send while the mutation/binding locks are held.
+      // Provider/model calls never hold a pool transaction. The committed send-start
+      // boundary protects replay even if the process dies before recording delivery.
       await this.release(actor, turn.turn_id, identity.contactId, token);
     }
   }
@@ -362,6 +369,10 @@ export class PostgresLoanResponseService {
   ): Promise<TurnRow> {
     return this.mutate(actor, turnId, token, async (scope) => {
       const db = tenantDatabase(scope);
+      await sql`UPDATE loan.response_outbox SET status='CANCELLED'
+        WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turnId}::uuid AND status='SENDING' AND send_started_at IS NULL`.execute(
+        db,
+      );
       const executed = await sql<{
         present: boolean;
       }>`SELECT EXISTS(SELECT 1 FROM loan.tool_executions WHERE workspace_id=${scope.workspaceId}::uuid AND execution_id=${turnId}::uuid) AS present`.execute(
@@ -576,7 +587,7 @@ export class PostgresLoanResponseService {
         db,
       );
       const outbox = await readOutbox(scope, turnId);
-      if (outbox?.status === "SENDING") {
+      if (outbox?.status === "SENDING" && outbox.send_started_at) {
         await markUnknown(scope, turnId);
         return readTurn(scope, turnId);
       }
@@ -617,6 +628,10 @@ export class PostgresLoanResponseService {
       turn.turn_id,
       token,
       async (scope) => {
+        await sql`UPDATE loan.response_outbox SET status='CANCELLED'
+          WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid AND status='SENDING' AND send_started_at IS NULL`.execute(
+          tenantDatabase(scope),
+        );
         await sql`UPDATE loan.response_turns SET status='SUPPRESSED',reason=${reason},updated_at=clock_timestamp()
         WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
           tenantDatabase(scope),
@@ -665,16 +680,29 @@ export class PostgresLoanResponseService {
       if (!handoffMessageId)
         await this.verifyKnowledgeInScope?.(actor, currentContext(turn), scope);
       await sql`INSERT INTO loan.response_outbox(workspace_id,turn_id,outbound_message_id,account_id,recipient,reply_text,status)
-        VALUES (${scope.workspaceId}::uuid,${turn.turn_id}::uuid,${this.ids.next()},${target.accountId},${target.recipient},${handoffMessageId ? handoffReceiptText(turn) : documentPlan ? documentPlan.caption || documentPlan.fileName : (turn.continuation_output ?? turn.model_output)!.replyDraft.text},'SENDING') ON CONFLICT DO NOTHING`.execute(
+        VALUES (${scope.workspaceId}::uuid,${turn.turn_id}::uuid,${this.ids.next()},${target.accountId},${target.recipient},${handoffMessageId ? handoffReceiptText(turn) : documentPlan ? documentPlan.caption || documentPlan.fileName : (turn.continuation_output ?? turn.model_output)!.replyDraft.text},'SENDING')
+        ON CONFLICT(workspace_id,turn_id) DO UPDATE SET account_id=EXCLUDED.account_id,recipient=EXCLUDED.recipient,reply_text=EXCLUDED.reply_text,status='SENDING'
+          WHERE loan.response_outbox.send_started_at IS NULL AND loan.response_outbox.status IN ('SENDING','CANCELLED')`.execute(
         tenantDatabase(scope),
       );
       return true;
     });
     if (!prepared)
       return this.suppress(actor, turn, token, "PRE_SEND_STATE_CHANGED");
+    const intent = await this.unitOfWork.withActor(actor, (scope) =>
+      readOutbox(scope, turn.turn_id),
+    );
+    if (!intent) throw failure("LOAN_RESPONSE_OUTBOX_CONFLICT", false);
+    await this.sender.beforeDispatch?.({
+      accountId: intent.account_id,
+      kind: "REPLY",
+      document: !!documentPlan,
+    });
     let sendAttempted = false;
     try {
-      return await this.unitOfWork.withActor(actor, async (scope) => {
+      // This transaction is the dispatch boundary. Every control and source gate
+      // is checked while locked, and the boundary commits before provider I/O.
+      const dispatch = await this.unitOfWork.withActor(actor, async (scope) => {
         const target = await guardSend(
           scope,
           actor,
@@ -682,8 +710,8 @@ export class PostgresLoanResponseService {
           token,
           handoffMessageId,
         );
-        const outbox = await readOutbox(scope, turn.turn_id);
-        if (!outbox || outbox.status !== "SENDING")
+        const outbox = await readOutbox(scope, turn.turn_id, true);
+        if (!outbox || outbox.status !== "SENDING" || outbox.send_started_at)
           throw failure("LOAN_RESPONSE_OUTBOX_CONFLICT", false);
         if (
           !target ||
@@ -696,7 +724,7 @@ export class PostgresLoanResponseService {
           await sql`UPDATE loan.response_turns SET status='SUPPRESSED',reason='PRE_SEND_STATE_CHANGED' WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
             tenantDatabase(scope),
           );
-          return result(await readTurn(scope, turn.turn_id));
+          return { result: result(await readTurn(scope, turn.turn_id)) };
         }
         if (!handoffMessageId)
           await this.verifyKnowledgeInScope?.(
@@ -704,7 +732,7 @@ export class PostgresLoanResponseService {
             currentContext(turn),
             scope,
           );
-        let sent: { providerMessageId: string };
+        let bytes: Uint8Array | undefined;
         if (documentPlan) {
           if (!this.library || !this.sender.sendDocument)
             throw failure("LOAN_RESPONSE_DOCUMENT_UNAVAILABLE", false);
@@ -720,28 +748,49 @@ export class PostgresLoanResponseService {
             file.document.byteSize !== documentPlan.byteSize
           )
             throw failure("LOAN_RESPONSE_DOCUMENT_CHANGED", false);
-          sendAttempted = true;
-          sent = await this.sender.sendDocument({
-            accountId: outbox.account_id,
-            recipient: outbox.recipient,
+          bytes = file.bytes;
+        }
+        const marked =
+          await sql`UPDATE loan.response_outbox SET send_started_at=clock_timestamp(),dispatch_token=${token}::uuid
+          WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid AND status='SENDING' AND send_started_at IS NULL RETURNING turn_id`.execute(
+            tenantDatabase(scope),
+          );
+        if (!marked.rows.length)
+          throw failure("LOAN_RESPONSE_OUTBOX_CONFLICT", false);
+        return { outbox, bytes };
+      });
+      if ("result" in dispatch) return dispatch.result;
+      sendAttempted = true;
+      const sent = documentPlan
+        ? await this.sender.sendDocument!({
+            accountId: dispatch.outbox.account_id,
+            recipient: dispatch.outbox.recipient,
             caption: documentPlan.caption,
             fileName: documentPlan.fileName,
             mimeType: documentPlan.mimeType,
-            bytes: file.bytes,
+            bytes: dispatch.bytes!,
+          })
+        : await this.sender.sendText({
+            accountId: dispatch.outbox.account_id,
+            recipient: dispatch.outbox.recipient,
+            text: dispatch.outbox.reply_text,
           });
-        } else {
-          sendAttempted = true;
-          sent = await this.sender.sendText({
-            accountId: outbox.account_id,
-            recipient: outbox.recipient,
-            text: outbox.reply_text,
-          });
-        }
-        if (!validProviderId(sent.providerMessageId))
-          throw failure("LOAN_RESPONSE_INVALID_SEND_RESULT", false);
+      if (!validProviderId(sent.providerMessageId))
+        throw failure("LOAN_RESPONSE_INVALID_SEND_RESULT", false);
+      return await this.unitOfWork.withActor(actor, async (scope) => {
+        const saved = await readTurn(scope, turn.turn_id, true);
+        const outbox = await readOutbox(scope, turn.turn_id, true);
+        // A recovery/reconciliation can fence a late provider completion. Never
+        // overwrite that decision or let the expired worker create another send.
+        if (
+          saved.processing_token !== token ||
+          outbox?.dispatch_token !== token ||
+          outbox.status !== "SENDING"
+        )
+          return result(saved);
         await persistSent(
           scope,
-          turn,
+          saved,
           outbox,
           sent.providerMessageId,
           this.clock.now(),
@@ -749,8 +798,8 @@ export class PostgresLoanResponseService {
         return result(await readTurn(scope, turn.turn_id));
       });
     } catch (error) {
-      // Network timeout, invalid provider output, or commit loss may all mean sent.
-      // Keep the original send intent and require reconciliation instead of replay.
+      // Timeout, process interruption, invalid provider result or commit loss may
+      // all mean sent. The original intent requires reconciliation, never replay.
       if (
         typeof error === "object" &&
         error !== null &&
@@ -759,17 +808,24 @@ export class PostgresLoanResponseService {
       )
         sendAttempted = false;
       return this.unitOfWork.withActor(actor, async (scope) => {
-        const current = await readTurn(scope, turn.turn_id, true);
-        if (current.status !== "SENT") {
-          if (sendAttempted) await markUnknown(scope, turn.turn_id);
-          else {
-            await sql`UPDATE loan.response_outbox SET status='CANCELLED' WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-              tenantDatabase(scope),
-            );
-            await sql`UPDATE loan.response_turns SET status='SUPPRESSED',reason='PRE_SEND_STATE_CHANGED',updated_at=clock_timestamp() WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-              tenantDatabase(scope),
-            );
-          }
+        const saved = await readTurn(scope, turn.turn_id, true);
+        const outbox = await readOutbox(scope, turn.turn_id, true);
+        if (
+          saved.processing_token !== token ||
+          TERMINAL.has(saved.status) ||
+          outbox?.status !== "SENDING" ||
+          (outbox.dispatch_token !== null && outbox.dispatch_token !== token)
+        )
+          return result(saved);
+        if (sendAttempted) await markUnknown(scope, turn.turn_id);
+        else {
+          await sql`UPDATE loan.response_outbox SET status='CANCELLED' WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
+            tenantDatabase(scope),
+          );
+          await sql`UPDATE loan.response_turns SET status='SUPPRESSED',reason='PRE_SEND_STATE_CHANGED',updated_at=clock_timestamp()
+            WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
+            tenantDatabase(scope),
+          );
         }
         return result(await readTurn(scope, turn.turn_id));
       });
@@ -877,7 +933,7 @@ async function guardSend(
     db,
   );
   // Match activation's workspace -> contact -> binding order. Control notes do
-  // not advance workspace revision; hold the contact lock through the send.
+  // not advance workspace revision; fence them through the send-start commit.
   await sql`SELECT id FROM loan.contacts WHERE workspace_id=${scope.workspaceId}::uuid AND id=${identity.contactId} FOR SHARE`.execute(
     db,
   );
@@ -899,7 +955,8 @@ async function guardSend(
     b.lead_id !== identity.leadId ||
     b.agent_id !== identity.agentId ||
     b.binding_version !== identity.bindingVersion ||
-    revisions.rows[0]?.revision !== currentEffects(turn).workspaceRevision
+    (!currentEffects(turn).dependencyFingerprint &&
+      revisions.rows[0]?.revision !== currentEffects(turn).workspaceRevision)
   )
     return null;
   const summary = await sql<{
@@ -962,6 +1019,13 @@ async function guardSend(
   const recipient = row.recipient.replace(/[\s()+.-]/gu, "");
   if (!/^[1-9]\d{7,14}$/u.test(recipient) || recipient !== row.admitted_sender)
     return null;
+  if (currentEffects(turn).dependencyFingerprint)
+    await assertLoanContextDependencies(
+      scope,
+      actor,
+      identity,
+      currentEffects(turn).dependencyFingerprint!,
+    );
   return { accountId: row.account_id, recipient };
 }
 async function assertLease(
@@ -993,9 +1057,10 @@ async function readTurn(
 async function readOutbox(
   scope: TenantScope,
   turnId: string,
+  lock = false,
 ): Promise<OutboxRow | undefined> {
   return (
-    await sql<OutboxRow>`SELECT * FROM loan.response_outbox WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turnId}::uuid`.execute(
+    await sql<OutboxRow>`SELECT * FROM loan.response_outbox WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turnId}::uuid ${lock ? sql`FOR UPDATE` : sql``}`.execute(
       tenantDatabase(scope),
     )
   ).rows[0];
@@ -1052,6 +1117,8 @@ async function persistSent(
   );
 }
 function result(turn: TurnRow): LoanResponseResult {
+  if (!TERMINAL.has(turn.status))
+    throw failure("LOAN_RESPONSE_LEASE_LOST", true);
   return {
     turnId: turn.turn_id,
     responseStatus: turn.status as LoanResponseResult["responseStatus"],

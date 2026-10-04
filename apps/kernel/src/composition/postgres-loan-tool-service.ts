@@ -36,6 +36,11 @@ import {
 import { readLoanDocumentInScope } from "./postgres-loan-document-read-service.js";
 import { validateLoanTurnOutput } from "../loan-tools/registry.js";
 import { readLibraryDocumentForSend } from "./postgres-loan-library-service.js";
+import {
+  assertLoanContextDependencies,
+  readLoanContextDependencies,
+  type LoanContextProvenance,
+} from "./postgres-loan-context-dependencies.js";
 
 type Contact = LoanWorkspaceData["contacts"][number];
 type Lead = LoanWorkspaceData["applications"][number];
@@ -177,7 +182,7 @@ export class PostgresLoanToolService {
           throw conflict("LOAN_TOOL_REPLAY_CONFLICT", false);
         return replay.rows[0].result;
       }
-      const state = await readState(scope, context);
+      const state = await readState(scope, actor, context);
       const lease = await sql<{
         context_json: unknown;
         model_output: unknown;
@@ -370,8 +375,31 @@ export class PostgresLoanToolService {
           revision = updated.rows[0]!.revision;
         }
       }
+      const provenanceUpdates: LoanContextProvenance[] = [];
+      if (!rejection)
+        for (const action of output.proposedActions)
+          if (
+            action.tool === "update_contact_details" ||
+            action.tool === "update_lead_details"
+          )
+            for (const change of plan.changes.get(action.id) ?? [])
+              provenanceUpdates.push({
+                entity_type: change.entity,
+                record_id: change.recordId,
+                field_name: change.field,
+                source: action.evidenceAttachmentIds.length
+                  ? "DOCUMENT_EXTRACTION"
+                  : "CUSTOMER_MESSAGE",
+                evidence_message_ids: action.evidenceMessageIds,
+                evidence_attachment_ids: action.evidenceAttachmentIds,
+              });
+      const { fingerprint: dependencyFingerprint } =
+        await readLoanContextDependencies(scope, actor, context.identity, {
+          provenanceUpdates,
+        });
       const result: LoanToolExecutionResult = {
         results,
+        dependencyFingerprint,
         workspaceRevision: revision,
         summaryVersion:
           !rejection && plan.summary
@@ -757,6 +785,7 @@ export class PostgresLoanToolService {
 
 async function readState(
   scope: TenantScope,
+  actor: ActorContext,
   context: LoanContextPackage,
 ): Promise<State> {
   const db = tenantDatabase(scope),
@@ -766,8 +795,15 @@ async function readState(
   }>`SELECT revision::text FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
     db,
   );
-  if (workspace.rows[0]?.revision !== context.sources.workspaceRevision)
+  const currentWorkspace = workspace.rows[0];
+  if (!currentWorkspace) throw conflict("LOAN_CONTEXT_STALE_SCOPE", false);
+  if (
+    !context.sources.dependencyFingerprint &&
+    currentWorkspace.revision !== context.sources.workspaceRevision
+  ) {
+    // Previously persisted turns keep their stricter legacy fence.
     throw conflict("LOAN_CONTEXT_SOURCE_CHANGED", true);
+  }
   const build = await sql<{
     sources: unknown;
     trace: unknown;
@@ -840,9 +876,16 @@ async function readState(
   const previousSummary = summary.rows[0] ?? null;
   if ((previousSummary?.version ?? null) !== context.sources.summaryVersion)
     throw conflict("LOAN_CONTEXT_SOURCE_CHANGED", true);
+  if (context.sources.dependencyFingerprint)
+    await assertLoanContextDependencies(
+      scope,
+      actor,
+      id,
+      context.sources.dependencyFingerprint,
+    );
   return {
     ...row,
-    revision: workspace.rows[0].revision,
+    revision: currentWorkspace.revision,
     summaryVersion: previousSummary?.version ?? null,
     previousSummary,
   };

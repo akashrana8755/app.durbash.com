@@ -3,6 +3,7 @@ import { loadLocalLoanWhatsappServerConfig } from "../loan-whatsapp/local-server
 import { loadLoanStaffConfig } from "../loan-staff/config.js";
 import { loadLoanAiProviderConfig } from "../loan-ai-provider/config.js";
 import { loadLoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
+import { loadLoanWorkerConfig } from "../loan-server/worker-config.js";
 
 try {
   const config = loadLocalLoanWhatsappServerConfig();
@@ -11,6 +12,7 @@ try {
     config.server,
     config.whatsapp,
     {
+      workers: loadLoanWorkerConfig(),
       ...(staff
         ? {
             staff,
@@ -31,7 +33,7 @@ try {
   const shutdown = (): void => {
     if (stopping) return;
     stopping = true;
-    const deadline = setTimeout(() => process.exit(1), 35_000);
+    const deadline = setTimeout(() => process.exit(1), 180_000);
     deadline.unref();
     void application.close().then(
       () => clearTimeout(deadline),

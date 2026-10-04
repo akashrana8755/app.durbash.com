@@ -4,7 +4,7 @@ The production artifact supports staff sign-in, the loan workspace, RAG,
 WhatsApp Cloud messages, authenticated hosted Whap testing, AI responses/tools, document extraction, scheduled
 follow-ups and advisor queues. Features require explicit configuration; building
 or pushing the code does not enable messaging or deploy the application.
-The current artifact requires database schema **65**.
+The current artifact requires database schema **66**.
 
 ## Existing server layout
 
@@ -85,12 +85,12 @@ files or encryption keys.
 
 ```sh
 docker compose build api web
-docker compose stop api knowledge-worker
+docker compose stop api messaging-worker document-worker knowledge-worker
 bash database-init.sh
-docker compose up -d --wait api knowledge-worker web
+docker compose up -d --wait api messaging-worker document-worker knowledge-worker web
 ```
 
-The initializer applies all migrations through **65** and provisions existing
+The initializer applies all migrations through **66** and provisions existing
 workspace/service identities idempotently. It refuses conflicting identities
 and never creates demonstration customers. Do not run development seeds on the
 production database. Staff migrations are 0056–0057, AI settings 0058, profile
@@ -98,6 +98,11 @@ names 0059, Cloud configuration 0060, durable incoming messages/receipts 0061,
 resumable campaign launches 0062, and explicitly enrolled hosted simulator
 campaigns/leads with a durable inbox 0063. Migration 0064 preserves retired Cloud
 connections; 0065 adds template submission reservations and status-event processing.
+Migration 0066 adds ordered customer message workers, bounded queue recovery,
+shared provider budgets and explicit send-start fences. The API, messaging and
+document workers run separately; production response concurrency defaults to one.
+See [messaging worker operations](../../docs/runbooks/loan-message-workers.md)
+before changing concurrency or provider limits.
 
 Install the current inner web configuration with the web image and the additive
 `mailcow-app.conf` at the ingress path. Validate nginx before reloading:
@@ -154,7 +159,7 @@ Systemd logs are local evidence, not external alerts. See
 ## Rollback
 
 Never rewrite applied migrations or remove the live PostgreSQL volume. Current
-API/worker artifacts require exact schema **65**. An application-only rollback
+API/worker artifacts require exact schema **66**. An application-only rollback
 is safe only if the previous release supports the installed schema. Otherwise,
 restore the pre-upgrade database **and matching files/configuration** into a
 separate recovery target, validate security grants and application access, then

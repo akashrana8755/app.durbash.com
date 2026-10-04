@@ -549,6 +549,62 @@ describe("PostgreSQL loan context engine", () => {
     expect(JSON.stringify(rebuilt.llmRequest)).toContain("65000");
   });
 
+  it("keeps the same attested context when other leads and campaign delivery statistics change", async () => {
+    const fixture = await createFixture(3);
+    const service = contextService();
+    const before = await service.buildAdmission(
+      fixture.actor,
+      fixture.identity.admissionId,
+    );
+    await admin.query(
+      `UPDATE loan.contacts SET payload=jsonb_set(payload,'{city}','"Mumbai"'::jsonb) WHERE workspace_id=$1 AND id='contact-other'`,
+      [fixture.actor.workspaceId],
+    );
+    await admin.query(
+      `UPDATE loan.applications SET payload=jsonb_set(payload,'{amount}','900000'::jsonb) WHERE workspace_id=$1 AND id='lead-other'`,
+      [fixture.actor.workspaceId],
+    );
+    await admin.query(
+      `UPDATE loan.campaigns SET payload=jsonb_set(jsonb_set(payload,'{leads,0,delivery}','"Read"'::jsonb),'{leads,0,replied}','true'::jsonb) WHERE workspace_id=$1`,
+      [fixture.actor.workspaceId],
+    );
+    await admin.query(
+      `UPDATE loan.workspaces SET revision=revision+1 WHERE workspace_id=$1`,
+      [fixture.actor.workspaceId],
+    );
+    const after = await service.buildAdmission(
+      fixture.actor,
+      fixture.identity.admissionId,
+    );
+    expect(before.sources.dependencyFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(after.buildId).toBe(before.buildId);
+    expect(after.sources).toEqual(before.sources);
+  });
+
+  it("does not abandon retrieval because another customer's CRM changes during it", async () => {
+    const fixture = await createFixture(3);
+    const service = contextService({
+      search: async () => {
+        await admin.query(
+          `UPDATE loan.contacts SET payload=jsonb_set(payload,'{city}','"Mumbai"'::jsonb) WHERE workspace_id=$1 AND id='contact-other'`,
+          [fixture.actor.workspaceId],
+        );
+        await admin.query(
+          `UPDATE loan.workspaces SET revision=revision+1 WHERE workspace_id=$1`,
+          [fixture.actor.workspaceId],
+        );
+        return {
+          status: "EMPTY",
+          matches: [],
+          sourceFingerprint: "unrelated-edit",
+        };
+      },
+    });
+    await expect(
+      service.buildAdmission(fixture.actor, fixture.identity.admissionId),
+    ).resolves.toMatchObject({ disposition: "DEGRADED" });
+  });
+
   it("retries source changes detected by the final in-transaction knowledge fingerprint", async () => {
     const fixture = await createFixture(3);
     const checked: string[] = [];

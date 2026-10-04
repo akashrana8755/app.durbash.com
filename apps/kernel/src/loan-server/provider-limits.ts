@@ -5,6 +5,7 @@ import {
 import type { LoanResponseSender } from "../loan-response/contracts.js";
 import type { LoanWorkerConfig } from "./worker-config.js";
 import { sha256 } from "@durbash/shared";
+import { markLoanProviderDispatch } from "../loan-observability/provider-dispatch.js";
 
 type ProviderBudget = Pick<PostgresLoanProviderBudget, "reserve" | "block">;
 
@@ -51,20 +52,34 @@ export function createBudgetedOpenAiFetch(
     if (
       url !== "https://api.openai.com/v1/responses" ||
       typeof init?.body !== "string"
-    )
-      throw new Error("Unsupported budgeted provider request");
+    ) {
+      const error = new Error("Unsupported budgeted provider request");
+      markLoanProviderDispatch(error, false);
+      throw error;
+    }
     // Repairs and second rounds both use this fetch, so every physical request
     // consumes a reservation. OCR shares the same workspace-wide allowance.
-    await budget.reserve(
-      "openai",
-      { requests: 1, tokens: estimateLoanProviderTokens(init.body) },
-      {
-        windowMs: 60000,
-        requests: config.aiRequestsPerMinute,
-        tokens: config.aiTokensPerMinute,
-      },
-    );
-    const response = await request(input, init);
+    try {
+      await budget.reserve(
+        "openai",
+        { requests: 1, tokens: estimateLoanProviderTokens(init.body) },
+        {
+          windowMs: 60000,
+          requests: config.aiRequestsPerMinute,
+          tokens: config.aiTokensPerMinute,
+        },
+      );
+    } catch (error) {
+      markLoanProviderDispatch(error, false);
+      throw error;
+    }
+    let response: Response;
+    try {
+      response = await request(input, init);
+    } catch (error) {
+      markLoanProviderDispatch(error, true);
+      throw error;
+    }
     if (response.status === 429) {
       const raw = response.headers.get("retry-after");
       const seconds =
@@ -76,9 +91,23 @@ export function createBudgetedOpenAiFetch(
       const retryAfterMs = Number.isFinite(seconds)
         ? Math.max(1000, Math.min(300000, Math.ceil(seconds)))
         : 60000;
-      await budget.block("openai", retryAfterMs);
-      await response.body?.cancel();
-      throw providerThrottled(retryAfterMs);
+      try {
+        await budget.block("openai", retryAfterMs);
+      } catch (error) {
+        markLoanProviderDispatch(error, true, 429);
+        await response.body?.cancel().catch(() => {});
+        throw error;
+      }
+      try {
+        await response.body?.cancel();
+      } catch (error) {
+        markLoanProviderDispatch(error, true, 429);
+        throw error;
+      }
+      throw Object.assign(providerThrottled(retryAfterMs), {
+        providerAttempted: true,
+        httpStatus: 429,
+      });
     }
     return response;
   };

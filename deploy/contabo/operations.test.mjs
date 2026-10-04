@@ -293,6 +293,36 @@ test("both production proxies forward private messaging metrics through an exact
   }
 });
 
+test("production proxies expose minimal health and Owner diagnostics while blocking internal scrapes", () => {
+  for (const name of ["mailcow-app.conf", "web.conf"]) {
+    const configuration = readFileSync(
+      fileURLToPath(new URL(`./${name}`, import.meta.url)),
+      "utf8",
+    );
+    const health = configuration
+      .split("location = /health/public {")[1]
+      ?.split("\n  }")[0];
+    assert.ok(health, `${name}: exact public health route`);
+    assert.match(health, /limit_except GET \{ deny all; \}/u);
+    assert.match(health, /proxy_pass /u);
+    assert.match(health, /proxy_connect_timeout 3s;/u);
+    assert.match(configuration, /location \^~ \/internal\/ \{ return 404; \}/u);
+    const diagnostics = configuration
+      .split(
+        "location ~ ^/api/v1/loan-observability/(activity(/[0-9]+)?|summary)$ {",
+      )[1]
+      ?.split("\n  }")[0];
+    assert.ok(diagnostics, `${name}: bounded diagnostics routes`);
+    assert.match(diagnostics, /access_log off;/u);
+    assert.match(diagnostics, /limit_except GET \{ deny all; \}/u);
+    assert.match(diagnostics, /proxy_pass /u);
+    assert.doesNotMatch(
+      diagnostics,
+      /proxy_set_header (?:Cookie|Authorization) "";/u,
+    );
+  }
+});
+
 test("deployment schema matches the current messaging worker runtime", () => {
   const runtime = readFileSync(
     fileURLToPath(
@@ -303,7 +333,7 @@ test("deployment schema matches the current messaging worker runtime", () => {
     ),
     "utf8",
   );
-  assert.equal(REQUIRED_SCHEMA, 66);
+  assert.equal(REQUIRED_SCHEMA, 67);
   assert.match(
     runtime,
     new RegExp(`KERNEL_MIGRATION_VERSION = ${REQUIRED_SCHEMA};`, "u"),

@@ -36,6 +36,8 @@ DECLARE
         'loan.staff_update_member(uuid,text,text)',
         'loan.staff_update_profile(text,integer)',
         'loan.assert_current_actor(integer,text,text[])',
+        'loan.assert_observability_owner(integer)',
+        'loan.prune_observability(integer,text)',
         'loan.lock_context_knowledge(text,text)',
         'knowledge.next_publication_job_id(uuid,uuid)',
         'infra.claim_jobs(text,text,integer,interval)',
@@ -57,6 +59,12 @@ DECLARE
         'conversation.lock_twilio_sms_send_fence(uuid,uuid,uuid)'
     ]::text[];
 BEGIN
+    FOREACH v_name IN ARRAY ARRAY['loan.assert_observability_owner(integer)','loan.prune_observability(integer,text)'] LOOP
+        IF NOT pg_catalog.has_function_privilege('durbash_app',v_name,'EXECUTE')
+           OR pg_catalog.has_function_privilege('durbash_worker',v_name,'EXECUTE') THEN
+            RAISE EXCEPTION 'Scoped observability function % must be callable only by the application role',v_name;
+        END IF;
+    END LOOP;
     IF NOT pg_catalog.has_table_privilege('durbash_app','loan.whatsapp_cloud_retired_connections','SELECT')
        OR NOT pg_catalog.has_table_privilege('durbash_app','loan.whatsapp_cloud_retired_connections','INSERT')
        OR pg_catalog.has_table_privilege('durbash_app','loan.whatsapp_cloud_retired_connections','UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
@@ -354,7 +362,9 @@ BEGIN
         'loan.attachment_assignments',
         'loan.document_extraction_jobs',
         'loan.document_extraction_attempts',
-        'loan.document_extraction_retries'
+        'loan.document_extraction_retries',
+        'loan.activity_events',
+        'loan.provider_call_observations'
     ]
     LOOP
         IF pg_catalog.to_regclass(v_name) IS NULL THEN
@@ -1950,6 +1960,10 @@ BEGIN
     FOR v_grant IN
         SELECT *
         FROM (VALUES
+            ('loan.activity_events', 'durbash_app', ARRAY['INSERT', 'SELECT']::text[]),
+            ('loan.activity_events', 'durbash_worker', ARRAY[]::text[]),
+            ('loan.provider_call_observations', 'durbash_app', ARRAY['INSERT', 'SELECT']::text[]),
+            ('loan.provider_call_observations', 'durbash_worker', ARRAY[]::text[]),
             ('loan.whatsapp_cloud_retired_connections', 'durbash_app', ARRAY['INSERT', 'SELECT']::text[]),
             ('loan.whatsapp_cloud_retired_connections', 'durbash_worker', ARRAY[]::text[]),
             ('crm.contacts', 'durbash_app', ARRAY['SELECT']::text[]),
@@ -2280,6 +2294,10 @@ BEGIN
     FOR v_grant IN
         SELECT *
         FROM (VALUES
+            ('loan.activity_events', 'durbash_app', ARRAY[]::text[]),
+            ('loan.activity_events', 'durbash_worker', ARRAY[]::text[]),
+            ('loan.provider_call_observations', 'durbash_app', ARRAY[]::text[]),
+            ('loan.provider_call_observations', 'durbash_worker', ARRAY[]::text[]),
             ('knowledge.agent_knowledge_bases', 'durbash_app', ARRAY['UPDATE:revoked_at']::text[]),
             ('knowledge.agent_knowledge_bases', 'durbash_worker', ARRAY[]::text[]),
             (

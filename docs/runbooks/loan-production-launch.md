@@ -4,10 +4,16 @@ A Git push is a source checkpoint. Deployment, provider activation and starting
 customer campaigns are separate actions. This runbook prepares a reviewable
 release; do not run production changes until the owner approves deployment.
 
+Schema-67 message diagnostics and the optional private collector/scrape stack
+have a separate [observability runbook](loan-observability.md). Its prepared
+overlay and private Alertmanager email route require explicit activation
+and delivery evidence; existing host-monitor SMTP acceptance does not establish
+those additions as deployed.
+
 ## Release gates
 
 1. Capture the complete source in Git and record the release commit/image tags.
-   Build and test that commit with schema 66. Keep old images and configuration.
+   Build and test that commit with schema 67. Keep old images and configuration.
 2. Pass the deployment offline preflight and `docker compose config --quiet`.
    Configure production staff identity, distinct service principals, stable
    provider encryption keys, and writable private storage with mode 0700.
@@ -70,7 +76,7 @@ Use fictional records and consenting recipients under a new live-test campaign.
 
 | Area          | Required evidence                                                                                                                                                                           |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment    | API/worker JSON readiness, schema 66, correct release tags, bounded Messaging routes; no HTML 404; main website/mail login unchanged                                                        |
+| Deployment    | API/worker JSON readiness, schema 67, correct release tags, bounded Messaging routes; no HTML 404; main website/mail login unchanged                                                        |
 | Staff         | Owner signs in; invites Manager/two Advisors; assignment isolation, direct document/API denial, MFA, logout and suspension work; shared token rejected                                      |
 | AI            | Saved production model settings pass a synthetic test; one bounded response and OCR extraction succeed; provider quota/usage controls checked                                               |
 | Meta          | Credentials validated, HTTPS webhook verified/subscribed, approved templates imported; real inbound, reply and delivered/read receipts                                                      |

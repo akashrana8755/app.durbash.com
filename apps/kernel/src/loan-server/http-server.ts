@@ -74,8 +74,22 @@ import type { LoanWhatsappCloudService } from "../loan-whatsapp-cloud/contracts.
 import { registerCloudWebhookRoutes } from "../loan-whatsapp-cloud/webhook.js";
 import { registerLoanMessagingQueueRoutes } from "../loan-whatsapp/queue-routes.js";
 import { registerLoanMessagingMetricsRoutes } from "../loan-messaging/metrics-routes.js";
+import { registerLoanObservabilityRoutes } from "../loan-observability/routes.js";
+import { registerLoanOperationalRoutes } from "../loan-observability/operational-routes.js";
+import {
+  HttpMetricsCollector,
+  createHttpMetricsHooks,
+} from "../http/hardening/http-metrics.js";
 
 interface Dependencies {
+  readonly observabilityService?: Parameters<
+    typeof registerLoanObservabilityRoutes
+  >[1]["service"];
+  readonly operationalMetrics?: {
+    token: string;
+    snapshot: () => Promise<string> | string;
+  };
+  readonly runtimeRole?: string;
   readonly simulatorService?: Parameters<
     typeof registerLoanSimulatorRoutes
   >[1]["service"];
@@ -138,7 +152,10 @@ export async function createLoanHttpServer(
   let authenticationAttempts = 0;
   const logger: FastifyBaseLogger = pino({
     level: "info",
-    base: { service: "durbash-loan-server" },
+    base: {
+      service: "durbash-loan-server",
+      runtimeRole: dependencies.runtimeRole ?? "combined",
+    },
     redact: [
       "req.headers.authorization",
       "req.headers.cookie",
@@ -155,6 +172,7 @@ export async function createLoanHttpServer(
       "verifyToken",
       "req.body.accessToken",
       "req.body.appSecret",
+      "metricsToken",
     ],
     serializers: {
       err: (error: { name?: string; code?: string }) => ({
@@ -191,6 +209,13 @@ export async function createLoanHttpServer(
     forceCloseConnections: "idle",
   });
   app.setValidatorCompiler(TypeBoxValidatorCompiler);
+  const httpMetrics = new HttpMetricsCollector();
+  const metricHooks = createHttpMetricsHooks(httpMetrics);
+  app.addHook("onRoute", metricHooks.onRoute);
+  app.addHook("onRequest", metricHooks.onRequest);
+  app.addHook("onResponse", metricHooks.onResponse);
+  app.addHook("onTimeout", metricHooks.onTimeout);
+  app.addHook("onRequestAbort", metricHooks.onRequestAbort);
   app.decorateRequest("actor", null);
   app.decorateRequest(
     "durbashRequestId",
@@ -276,6 +301,13 @@ export async function createLoanHttpServer(
   app.addHook("onRequestAbort", generationAdmission.onRequestAbort);
   installErrorHandler(app);
   registerHealthRoutes(app, dependencies);
+  registerLoanOperationalRoutes(app, {
+    ...dependencies,
+    httpMetrics,
+    ...(dependencies.operationalMetrics
+      ? { metrics: dependencies.operationalMetrics }
+      : {}),
+  });
   const rateLimiter = new PrincipalRateLimiter({
     windowMs: 60_000,
     readLimit: 600,
@@ -399,6 +431,11 @@ export async function createLoanHttpServer(
   if (dependencies.messagingMetricsService)
     registerLoanMessagingMetricsRoutes(app, {
       service: dependencies.messagingMetricsService,
+      authenticate,
+    });
+  if (dependencies.observabilityService)
+    registerLoanObservabilityRoutes(app, {
+      service: dependencies.observabilityService,
       authenticate,
     });
   if (dependencies.cloudWebhook)

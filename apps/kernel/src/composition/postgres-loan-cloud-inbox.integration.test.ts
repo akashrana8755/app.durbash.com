@@ -19,6 +19,8 @@ import {
 import { loadTestConfig } from "../testing/test-environment.js";
 import type { VerifiedWhatsappMessage } from "../loan-whatsapp/webhook.js";
 import type { LoanWhatsappIncomingHandler } from "../loan-whatsapp/incoming-handler.js";
+import { createLoanTelemetry } from "../loan-observability/telemetry.js";
+import type { LoanTelemetryEvent } from "../loan-observability/contracts.js";
 import {
   PostgresLoanCloudInbox,
   type CloudReceipt,
@@ -927,6 +929,18 @@ describe("durable WhatsApp Cloud inbox", () => {
 
   it("resolves response outbox receipts through the original admission and ignores another account", async () => {
     const actor = await fixture();
+    const events: LoanTelemetryEvent[] = [];
+    const telemetry = createLoanTelemetry({
+      serviceRole: "messaging-worker",
+      sink: {
+        record(event) {
+          events.push(event);
+        },
+        observeProviderCall() {},
+        async flush() {},
+      },
+    });
+    const observedInbox = new PostgresLoanCloudInbox(uow, { telemetry });
     const providerMessageId = `wamid.${randomUUID()}`;
     const original = await makeOutgoing(actor, providerMessageId, "RESPONSE");
     await inbox.receipts(actor, [
@@ -936,7 +950,23 @@ describe("durable WhatsApp Cloud inbox", () => {
         accountId: `meta:${randomUUID()}`,
       },
     ]);
-    await inbox.applyReceipts(actor);
+    await observedInbox.applyReceipts(actor);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      stage: "delivery",
+      outcome: "succeeded",
+      correlation: {
+        workspaceId: actor.workspaceId,
+        accountId,
+        providerMessageId,
+        contactId: "contact",
+        campaignId: "campaign",
+        leadId: "lead",
+      },
+    });
+    expect(events[0]?.correlation.traceId).toMatch(/^[a-f0-9]{32}$/u);
+    await observedInbox.applyReceipts(actor);
+    expect(events).toHaveLength(1);
     const received = await admin.query<{
       account_id: string;
       applied: boolean;

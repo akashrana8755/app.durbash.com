@@ -10,6 +10,11 @@ import {
   type MessagingFailuresPage,
 } from "./messaging-api";
 import "./MessagingPage.css";
+import {
+  MessagingDiagnostics,
+  type DiagnosticCampaign,
+  type DiagnosticContact,
+} from "./MessagingDiagnostics";
 
 const number = (value: number) => value.toLocaleString("en-IN");
 const age = (seconds: number) =>
@@ -25,12 +30,26 @@ const received = (value: string) =>
     timeZone: "Asia/Kolkata",
   });
 
-export function MessagingPage() {
+export function MessagingPage({
+  campaigns = [],
+  contacts = [],
+}: {
+  campaigns?: DiagnosticCampaign[];
+  contacts?: DiagnosticContact[];
+}) {
   const staff = useStaff();
-  return staff?.session.user.role === "OWNER" ? <OwnerMessagingPage /> : null;
+  return staff?.session.user.role === "OWNER" ? (
+    <OwnerMessagingPage campaigns={campaigns} contacts={contacts} />
+  ) : null;
 }
 
-function OwnerMessagingPage() {
+function OwnerMessagingPage({
+  campaigns,
+  contacts,
+}: {
+  campaigns: DiagnosticCampaign[];
+  contacts: DiagnosticContact[];
+}) {
   const [health, setHealth] = useState<MessagingHealth | null>(null);
   const [failures, setFailures] = useState<MessagingFailuresPage | null>(null);
   const [after, setAfter] = useState<string | null>(null);
@@ -129,7 +148,7 @@ function OwnerMessagingPage() {
       <PageHeader
         eyebrow="SETTINGS"
         title="Messaging"
-        description="See waiting messages, processing capacity, and conversations that need attention."
+        description="Trace message processing, review AI usage, and resolve conversations that need attention."
         action={
           <button
             className="ln-button-secondary"
@@ -141,6 +160,11 @@ function OwnerMessagingPage() {
             Refresh
           </button>
         }
+      />
+      <MessagingDiagnostics
+        campaigns={campaigns}
+        contacts={contacts}
+        refreshVersion={reload}
       />
       {loading && !health && (
         <p role="status" className="ln-muted">

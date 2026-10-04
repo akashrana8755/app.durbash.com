@@ -27,7 +27,7 @@ Preflight checks the release file set, complete migration chain and current
 runtime schema requirement, production origin, OIDC URLs, separate SERVICE UUIDs,
 feature flag combinations, pinned models, canonical 32-byte wrapping keys,
 database URL-safe passwords, and private storage. The current schema requirement
-is 66. `private-files` must already exist, owned by container UID 1000 with mode
+is 67. `private-files` must already exist, owned by container UID 1000 with mode
 0700; the helper never creates or changes it. Online mode additionally runs a
 bounded read-only database query for schema and least-privilege active SERVICE
 memberships, and tests access to the mounted directory as UID 1000 without writing
@@ -174,8 +174,28 @@ alone does not trigger a new alert. Without a hook, every check still appears in
 the journal and the report clearly says external alerts remain unconfigured.
 A first run without warnings or errors does not send an alert; the provider
 backup warning is reported once and deduplicated while unchanged. A local timer cannot notify when the
-whole VPS is down; an independent external availability monitor remains a future
-operator choice.
+whole VPS is down. UptimeRobot is selected for independent availability monitoring;
+account sign-in and monitor/notification acceptance remain pending.
+
+## Private observability overlay
+
+The [observability stack](../observability/README.md) supplements this host monitor
+with process scrapes, traces, Grafana and private Alertmanager email routing.
+Persist both base and overlay paths in `COMPOSE_FILE` in the protected deployment
+`.env` after activation so default Compose lifecycle commands include monitoring.
+The operational helper deliberately supplies the base file and checks its
+expected application services. Its healthy report does not prove Grafana,
+collector, Prometheus, Tempo or Alertmanager health.
+
+Production monitoring configuration uses the absolute
+`DURBASH_OBSERVABILITY_CONFIG_DIR` and stable secret files under
+`/opt/durbash-loan/monitoring-secrets`. Keep that directory at mode 0700 and exactly
+`metrics-token` and `smtp-password` files at mode 0644, individually mounted read-only.
+Alertmanager uses `mail.durbash.com:587` with verified STARTTLS and
+`alert@durbash.com` as authentication account, sender and recipient. It has no
+public port; only its notification-egress bridge permits outbound SMTP. Grafana
+access uses an SSH tunnel to host loopback port 3300. Record successful alert and
+recovery delivery separately from the existing host-hook acceptance.
 
 ## Local verification
 

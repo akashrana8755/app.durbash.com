@@ -1,0 +1,20 @@
+[Unit]
+Description=Durbash independent public readiness check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=durbash-monitor
+Group=durbash-monitor
+WorkingDirectory=/opt/durbash-monitor
+EnvironmentFile=/etc/durbash-monitor/uptime.env
+ExecStart=/usr/bin/node /opt/durbash-monitor/deploy/observability/external-uptime.mjs
+StateDirectory=durbash-external-uptime
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=45
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

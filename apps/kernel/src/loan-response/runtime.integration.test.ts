@@ -43,6 +43,11 @@ import type {
   LoanResponseTools,
 } from "./contracts.js";
 import type { LoanTurnOutput } from "../loan-tools/contracts.js";
+import {
+  createLoanTelemetry,
+  loanTraceId,
+} from "../loan-observability/telemetry.js";
+import type { LoanTelemetryEvent } from "../loan-observability/contracts.js";
 
 const config = loadTestConfig();
 const admin = new pg.Client({
@@ -387,6 +392,79 @@ describe("AI library document delivery", () => {
 });
 
 describe("durable loan response runtime", () => {
+  it("correlates real context, RAG, tool and send stages without making telemetry persistence part of delivery", async () => {
+    const actor = await active();
+    const identity = await incoming(actor);
+    const events: LoanTelemetryEvent[] = [];
+    const telemetry = createLoanTelemetry({
+      serviceRole: "messaging-worker",
+      sink: {
+        record(event) {
+          events.push(event);
+          throw new Error("telemetry database unavailable");
+        },
+        observeProviderCall() {},
+        async flush() {},
+      },
+    });
+    const observedContext = new PostgresLoanContextService(
+      uow,
+      {
+        search: async () => ({
+          status: "EMPTY",
+          matches: [],
+          sourceFingerprint: "empty",
+        }),
+      },
+      clock,
+      ids,
+      { enableTools: true },
+      telemetry,
+    );
+    const tools = new PostgresLoanToolService(
+      uow,
+      clock,
+      ids,
+      undefined,
+      telemetry,
+    );
+    const sendText = vi.fn(async () => ({ providerMessageId: randomUUID() }));
+    const service = new PostgresLoanResponseService(
+      uow,
+      observedContext,
+      tools,
+      { generate: async (current) => output(current) },
+      { sendText },
+      clock,
+      ids,
+      undefined,
+      undefined,
+      telemetry,
+    );
+    const result = await service.build(actor, identity);
+    expect(result.responseStatus).toBe("SENT");
+    expect(sendText).toHaveBeenCalledTimes(1);
+    expect(new Set(events.map((event) => event.stage))).toEqual(
+      new Set(["context", "rag", "llm", "tools", "send", "delivery"]),
+    );
+    expect(
+      events.every(
+        (event) => event.correlation.traceId === loanTraceId(actor.traceId),
+      ),
+    ).toBe(true);
+    expect(
+      events.every(
+        (event) =>
+          event.correlation.turnId === result.turnId &&
+          event.correlation.contactId === "customer",
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("home loan");
+    expect(events.filter((event) => event.stage === "delivery")).toMatchObject([
+      { outcome: "succeeded" },
+    ]);
+  });
+
   it("runs four customer pipelines concurrently with isolated CRM, summaries and ordered messages", async () => {
     const actor = await fixture();
     const snapshot = await workspace.load(actor);

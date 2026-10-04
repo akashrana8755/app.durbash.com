@@ -1,3 +1,5 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
+import { noopLoanTelemetry } from "../loan-observability/telemetry.js";
 import { sql } from "kysely";
 
 import { tenantDatabase } from "@durbash/infra/postgres";
@@ -51,6 +53,7 @@ export class PostgresLoanContextService {
       inputTokenLimit: 32_000,
       knowledgeTokenLimit: 2_500,
     },
+    private readonly telemetry: LoanTelemetrySink = noopLoanTelemetry,
   ) {}
 
   getCampaignKnowledgeLinks(actor: ActorContext, campaignId: string) {
@@ -89,6 +92,23 @@ export class PostgresLoanContextService {
     actor: ActorContext,
     identity: LoanContextIdentity,
   ): Promise<LoanContextPackage> {
+    return this.telemetry.run(
+      {
+        workspaceId: actor.workspaceId,
+        traceId: actor.traceId,
+        contactId: identity.contactId,
+        campaignId: identity.campaignId,
+        leadId: identity.leadId,
+      },
+      "context",
+      () => this.buildContext(actor, identity),
+    );
+  }
+
+  private async buildContext(
+    actor: ActorContext,
+    identity: LoanContextIdentity,
+  ): Promise<LoanContextPackage> {
     requirePermission(actor, "loan:read");
     validateIdentity(actor, identity);
     const snapshot = await this.unitOfWork.withActor(actor, (scope) =>
@@ -97,7 +117,11 @@ export class PostgresLoanContextService {
     const knowledge: LoanContextKnowledgeResult = shouldRetrieveLoanKnowledge(
       snapshot,
     )
-      ? await this.knowledge.search(actor, snapshot)
+      ? await this.telemetry.run(
+          { workspaceId: actor.workspaceId, traceId: actor.traceId },
+          "rag",
+          () => this.knowledge.search(actor, snapshot),
+        )
       : { status: "SKIPPED", matches: [], sourceFingerprint: "not-required" };
     if (
       knowledge.status !== "SKIPPED" &&

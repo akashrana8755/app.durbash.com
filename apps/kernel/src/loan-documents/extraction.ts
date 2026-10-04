@@ -1,3 +1,4 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
 import { createHash } from "node:crypto";
 import type { LoanDocumentExtractionConfig } from "./extraction-config.js";
 import { NativePdfLoanDocumentExtractor } from "./extraction-native.js";
@@ -17,7 +18,10 @@ export { OpenAiLoanDocumentExtractor } from "./extraction-openai.js";
  * request. Scans combine OCR/classification. No public URL or Files API upload is used. */
 export function createLoanDocumentExtractor(
   config: LoanDocumentExtractionConfig = {},
-  dependencies: { readonly fetch?: typeof globalThis.fetch } = {},
+  dependencies: {
+    readonly fetch?: typeof globalThis.fetch;
+    readonly telemetry?: LoanTelemetrySink;
+  } = {},
 ): LoanDocumentExtractor {
   if (config.managedOpenai)
     throw new Error(
@@ -49,7 +53,11 @@ export function createLoanDocumentExtractor(
       if (input.mimeType === "application/pdf") {
         const inspection = await native.inspect(input);
         if (!inspection.requiresOcr) {
-          if (cloud) return cloud.structureExisting(inspection.result);
+          if (cloud)
+            return cloud.structureExisting(
+              inspection.result,
+              "document-classification",
+            );
           return {
             ...inspection.result,
             documentData: unclassifiedLoanDocumentData(inspection.result.pages),

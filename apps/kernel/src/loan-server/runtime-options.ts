@@ -6,6 +6,7 @@ import { loadLoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
 import type { createLoanApplication } from "./application.js";
 import type { LoanServerConfig } from "./config.js";
 import { loadLoanWorkerConfig } from "./worker-config.js";
+import { loadLoanObservabilityConfig } from "../loan-observability/config.js";
 
 /** Production OCR and authenticated simulation are independent of Meta sending. */
 export function loadLoanRuntimeOptions(
@@ -44,6 +45,7 @@ export function loadLoanRuntimeOptions(
       "Hosted simulation requires staff, automation identity, response model and private files",
     );
   return {
+    observability: loadLoanObservabilityConfig(env),
     workers: loadLoanWorkerConfig(env),
     ...(simulator ? { simulator: true } : {}),
     ...(staff

@@ -4,7 +4,7 @@ The production artifact supports staff sign-in, the loan workspace, RAG,
 WhatsApp Cloud messages, authenticated hosted Whap testing, AI responses/tools, document extraction, scheduled
 follow-ups and advisor queues. Features require explicit configuration; building
 or pushing the code does not enable messaging or deploy the application.
-The current artifact requires database schema **66**.
+The current artifact requires database schema **67**.
 
 ## Existing server layout
 
@@ -90,7 +90,7 @@ bash database-init.sh
 docker compose up -d --wait api messaging-worker document-worker knowledge-worker web
 ```
 
-The initializer applies all migrations through **66** and provisions existing
+The initializer applies all migrations through **67** and provisions existing
 workspace/service identities idempotently. It refuses conflicting identities
 and never creates demonstration customers. Do not run development seeds on the
 production database. Staff migrations are 0056–0057, AI settings 0058, profile
@@ -103,6 +103,30 @@ shared provider budgets and explicit send-start fences. The API, messaging and
 document workers run separately; production response concurrency defaults to one.
 See [messaging worker operations](../../docs/runbooks/loan-message-workers.md)
 before changing concurrency or provider limits.
+
+Migration 0067 adds stable message traces and tenant-scoped diagnostic events,
+actual provider usage observations and bounded retention. See
+[observability setup](../observability/README.md) before activating the optional
+collector, Grafana stack or independent uptime probe.
+
+For the approved monitoring activation, copy `compose.observability.yaml` beside
+the stack's base Compose file and persist
+`COMPOSE_FILE=/opt/durbash-loan/compose.yaml:/opt/durbash-loan/compose.observability.yaml`
+in the protected `.env`. Later default Compose operations then retain the overlay.
+Configuration paths use the absolute `DURBASH_OBSERVABILITY_CONFIG_DIR`, default
+`/opt/durbash-loan/source/deploy/observability`; source-directory changes must not
+move the stable `/opt/durbash-loan/monitoring-secrets` directory. Keep that directory
+0700 with only `metrics-token` and `smtp-password` regular files at mode 0644,
+mounted individually read-only for container readability. Keep `.env` at mode 0600.
+
+The overlay adds private Alertmanager `v0.34.1`, with verified STARTTLS email via
+`mail.durbash.com:587` using `alert@durbash.com` as login, sender and recipient.
+Only Alertmanager joins the extra notification-egress network. Grafana and
+Collector remain on host loopback ports 3300 and 4318; use an authorized SSH tunnel for
+Grafana rather than adding a public domain. The operational helper intentionally
+checks the base application's expected services, so separately verify all
+monitoring services, scrapes, traces and alert/recovery delivery. UptimeRobot is
+selected for independent uptime, with sign-in and activation still pending.
 
 Install the current inner web configuration with the web image and the additive
 `mailcow-app.conf` at the ingress path. Validate nginx before reloading:
@@ -159,7 +183,7 @@ Systemd logs are local evidence, not external alerts. See
 ## Rollback
 
 Never rewrite applied migrations or remove the live PostgreSQL volume. Current
-API/worker artifacts require exact schema **66**. An application-only rollback
+API/worker artifacts require exact schema **67**. An application-only rollback
 is safe only if the previous release supports the installed schema. Otherwise,
 restore the pre-upgrade database **and matching files/configuration** into a
 separate recovery target, validate security grants and application access, then

@@ -1,3 +1,5 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
+import { noopLoanTelemetry } from "../loan-observability/telemetry.js";
 import {
   applicationFailure,
   type RequestId,
@@ -20,6 +22,7 @@ export class LoanWhatsappIncomingHandler {
     private readonly documents?: {
       processAdmission(actor: ActorContext, admissionId: string): Promise<void>;
     },
+    private readonly telemetry: LoanTelemetrySink = noopLoanTelemetry,
   ) {}
 
   async receive(
@@ -32,6 +35,21 @@ export class LoanWhatsappIncomingHandler {
       requestId,
       traceId,
     );
+    return this.telemetry.withCorrelation(
+      {
+        workspaceId: actor.workspaceId,
+        traceId: actor.traceId,
+        accountId: message.accountId,
+        providerMessageId: message.providerMessageId,
+      },
+      () => this.receiveAdmitted(actor, message),
+    );
+  }
+
+  private async receiveAdmitted(
+    actor: ActorContext,
+    message: VerifiedWhatsappMessage,
+  ) {
     const admitted = await this.service.admit(actor, message);
     if (message.media !== undefined) {
       if (this.documents === undefined)
@@ -50,6 +68,19 @@ export class LoanWhatsappIncomingHandler {
       admitted.status === "SUPPRESSED" ||
       admitted.status === "COMPLETED"
     ) {
+      if (admitted.status === "SUPPRESSED")
+        this.telemetry.record({
+          correlation: {
+            workspaceId: actor.workspaceId,
+            traceId: actor.traceId,
+            accountId: message.accountId,
+            providerMessageId: message.providerMessageId,
+          },
+          stage: "context",
+          outcome: "suppressed",
+          occurredAt: new Date().toISOString(),
+          errorCode: `LOAN_ADMISSION_${admitted.reason ?? "SUPPRESSED"}`,
+        });
       return {
         admissionId: admitted.admissionId,
         status: admitted.status,
@@ -82,7 +113,18 @@ export class LoanWhatsappIncomingHandler {
       });
     }
     try {
-      const result = await this.context.build(actor, identity);
+      const result = await this.telemetry.withCorrelation(
+        {
+          workspaceId: actor.workspaceId,
+          traceId: actor.traceId,
+          accountId: message.accountId,
+          providerMessageId: message.providerMessageId,
+          contactId: identity.contactId,
+          campaignId: identity.campaignId,
+          leadId: identity.leadId,
+        },
+        () => this.context.build(actor, identity),
+      );
       const disposition =
         result && typeof result === "object" && "disposition" in result
           ? result.disposition

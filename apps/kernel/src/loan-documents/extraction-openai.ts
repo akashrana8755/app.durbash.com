@@ -1,3 +1,11 @@
+import type {
+  LoanTelemetrySink,
+  LoanProviderCallObservation,
+} from "../loan-observability/contracts.js";
+import {
+  noopLoanTelemetry,
+  observeLoanResponsesRequest,
+} from "../loan-observability/telemetry.js";
 import { createHash } from "node:crypto";
 import { OPENAI_STATELESS_RESPONSES_MODELS } from "@durbash/llm";
 import { Type, type Static } from "@sinclair/typebox";
@@ -86,7 +94,10 @@ export class OpenAiLoanDocumentExtractor implements LoanDocumentExtractor {
     private readonly config: NonNullable<
       LoanDocumentExtractionConfig["openai"]
     >,
-    dependencies: { readonly fetch?: typeof globalThis.fetch } = {},
+    private readonly dependencies: {
+      readonly fetch?: typeof globalThis.fetch;
+      readonly telemetry?: LoanTelemetrySink;
+    } = {},
   ) {
     if (
       !/^[^\s]{20,4096}$/u.test(config.apiKey) ||
@@ -161,6 +172,7 @@ export class OpenAiLoanDocumentExtractor implements LoanDocumentExtractor {
         ],
         OPENAI_DOCUMENT_EXTRACTION_SCHEMA,
         `${EXTRACTION_PROMPT}\n${STRUCTURED_DOCUMENT_PROMPT}`,
+        "document-extraction",
       ),
     );
     if (
@@ -201,6 +213,8 @@ export class OpenAiLoanDocumentExtractor implements LoanDocumentExtractor {
   /** Classify already-readable pages once; preserve the parser's original text. */
   async structureExisting(
     result: LoanDocumentExtractionResult,
+    purpose:
+      "document-classification" | "document-structure" = "document-structure",
   ): Promise<LoanDocumentExtractionResult> {
     boundExtractionResult(result);
     const wire = await this.requestStructured(
@@ -217,6 +231,7 @@ export class OpenAiLoanDocumentExtractor implements LoanDocumentExtractor {
       ],
       providerSchema(LoanDocumentDataWireSchema),
       STRUCTURED_DOCUMENT_PROMPT,
+      purpose,
     );
     const { documentData, rejected } = deriveOrReview(wire, result.pages);
     return boundExtractionResult({
@@ -237,62 +252,78 @@ export class OpenAiLoanDocumentExtractor implements LoanDocumentExtractor {
     content: readonly unknown[],
     schema: unknown,
     instructions: string,
+    purpose: LoanProviderCallObservation["purpose"],
   ): Promise<unknown> {
     const signal = AbortSignal.timeout(this.config.timeoutMs);
     try {
-      const response = await this.request(
-        "https://api.openai.com/v1/responses",
-        {
-          method: "POST",
-          redirect: "error",
-          signal,
-          headers: {
-            Authorization: `Bearer ${this.config.apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: this.config.model,
-            store: false,
-            stream: false,
-            tools: [],
-            max_output_tokens: 16000,
-            instructions,
-            input: [{ role: "user", content }],
-            text: {
-              format: {
-                type: "json_schema",
-                name: "loan_document_extraction",
-                strict: true,
-                schema,
-              },
+      const body = await observeLoanResponsesRequest(
+        this.dependencies.telemetry ?? noopLoanTelemetry,
+        { model: this.config.model, purpose },
+        () =>
+          this.request("https://api.openai.com/v1/responses", {
+            method: "POST",
+            redirect: "error",
+            signal,
+            headers: {
+              Authorization: `Bearer ${this.config.apiKey}`,
+              "Content-Type": "application/json",
             },
+            body: JSON.stringify({
+              model: this.config.model,
+              store: false,
+              stream: false,
+              tools: [],
+              max_output_tokens: 16000,
+              instructions,
+              input: [{ role: "user", content }],
+              text: {
+                format: {
+                  type: "json_schema",
+                  name: "loan_document_extraction",
+                  strict: true,
+                  schema,
+                },
+              },
+            }),
           }),
+        async (response) => {
+          if (!response.ok) {
+            await response.body?.cancel().catch(() => {});
+            if (response.status === 401 || response.status === 403)
+              throw new LoanDocumentExtractionError(
+                "EXTRACTION_PROVIDER_AUTH",
+                false,
+                false,
+              );
+            if (response.status === 429)
+              throw new LoanDocumentExtractionError(
+                "EXTRACTION_RATE_LIMITED",
+                true,
+              );
+            if (response.status >= 500)
+              throw new LoanDocumentExtractionError(
+                "EXTRACTION_PROVIDER_UNAVAILABLE",
+                true,
+              );
+            if (response.status === 408)
+              throw new LoanDocumentExtractionError("EXTRACTION_TIMEOUT", true);
+            throw new LoanDocumentExtractionError(
+              "EXTRACTION_PROVIDER_REJECTED",
+            );
+          }
+          return boundedJson(response);
         },
       );
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
-        if (response.status === 401 || response.status === 403)
-          throw new LoanDocumentExtractionError(
-            "EXTRACTION_PROVIDER_AUTH",
-            false,
-            false,
-          );
-        if (response.status === 429)
-          throw new LoanDocumentExtractionError(
-            "EXTRACTION_RATE_LIMITED",
-            true,
-          );
-        if (response.status >= 500)
-          throw new LoanDocumentExtractionError(
-            "EXTRACTION_PROVIDER_UNAVAILABLE",
-            true,
-          );
-        if (response.status === 408)
-          throw new LoanDocumentExtractionError("EXTRACTION_TIMEOUT", true);
-        throw new LoanDocumentExtractionError("EXTRACTION_PROVIDER_REJECTED");
-      }
-      return decodeEnvelope(await boundedJson(response));
+      return decodeEnvelope(body);
     } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        typeof error.code === "string" &&
+        error.code.startsWith("LOAN_PROVIDER_")
+      )
+        throw error;
       if (error instanceof LoanDocumentExtractionError) throw error;
       if (signal.aborted)
         throw new LoanDocumentExtractionError("EXTRACTION_TIMEOUT", true);

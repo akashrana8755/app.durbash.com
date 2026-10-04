@@ -1,3 +1,5 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
+import { noopLoanTelemetry } from "../loan-observability/telemetry.js";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
 import {
@@ -109,6 +111,7 @@ export class PostgresLoanResponseService {
       PostgresLoanLibraryService,
       "loadForSendInScope"
     >,
+    private readonly telemetry: LoanTelemetrySink = noopLoanTelemetry,
   ) {}
 
   async build(
@@ -121,208 +124,250 @@ export class PostgresLoanResponseService {
     const token = this.ids.next();
     let turn = await this.claim(actor, identity, token);
     if (TERMINAL.has(turn.status)) return result(turn);
-    try {
-      if (!turn.context_json) {
-        const context = await this.context.build(actor, identity);
-        turn = await this.mutate(actor, turn.turn_id, token, async (scope) => {
-          await sql`UPDATE loan.response_turns SET context_json=${JSON.stringify(context)}::jsonb,updated_at=clock_timestamp()
+    return this.telemetry.withCorrelation(
+      {
+        workspaceId: actor.workspaceId,
+        traceId: actor.traceId,
+        contactId: identity.contactId,
+        campaignId: identity.campaignId,
+        leadId: identity.leadId,
+        turnId: turn.turn_id,
+      },
+      async () => {
+        try {
+          if (!turn.context_json) {
+            const context = await this.context.build(actor, identity);
+            turn = await this.mutate(
+              actor,
+              turn.turn_id,
+              token,
+              async (scope) => {
+                await sql`UPDATE loan.response_turns SET context_json=${JSON.stringify(context)}::jsonb,updated_at=clock_timestamp()
             WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-            tenantDatabase(scope),
-          );
-        });
-      }
-      const context = turn.context_json!;
-      if (context.disposition === "BLOCKED")
-        return await this.suppress(actor, turn, token, "CONTEXT_BLOCKED");
+                  tenantDatabase(scope),
+                );
+              },
+            );
+          }
+          const context = turn.context_json!;
+          if (context.disposition === "BLOCKED")
+            return await this.suppress(actor, turn, token, "CONTEXT_BLOCKED");
 
-      if (!turn.model_output) {
-        // Clarification is deliberately side-effect free, independent of a model's proposal.
-        const raw =
-          context.disposition === "NEEDS_CLARIFICATION"
-            ? clarification(identity.inboundMessageId)
-            : await this.model.generate(context);
-        const output = validateLoanTurnOutput(raw);
-        validateOutputEvidence(context, output);
-        turn = await this.mutate(actor, turn.turn_id, token, async (scope) => {
-          await sql`UPDATE loan.response_turns SET model_output=${JSON.stringify(output)}::jsonb,status='MODEL_READY',updated_at=clock_timestamp()
+          if (!turn.model_output) {
+            // Clarification is deliberately side-effect free, independent of a model's proposal.
+            const raw =
+              context.disposition === "NEEDS_CLARIFICATION"
+                ? clarification(identity.inboundMessageId)
+                : await this.telemetry.run(
+                    { workspaceId: actor.workspaceId, traceId: actor.traceId },
+                    "llm",
+                    () => this.model.generate(context),
+                  );
+            const output = validateLoanTurnOutput(raw);
+            validateOutputEvidence(context, output);
+            turn = await this.mutate(
+              actor,
+              turn.turn_id,
+              token,
+              async (scope) => {
+                await sql`UPDATE loan.response_turns SET model_output=${JSON.stringify(output)}::jsonb,status='MODEL_READY',updated_at=clock_timestamp()
             WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-            tenantDatabase(scope),
-          );
-        });
-      }
-      if (!turn.tool_result) {
-        const applied =
-          context.disposition === "NEEDS_CLARIFICATION"
-            ? {
-                results: [],
-                workspaceRevision: context.sources.workspaceRevision,
-                dependencyFingerprint: context.sources.dependencyFingerprint,
-                summaryVersion: context.sources.summaryVersion,
-                suppressReply: false,
-              }
-            : await this.tools.execute(
+                  tenantDatabase(scope),
+                );
+              },
+            );
+          }
+          if (!turn.tool_result) {
+            const applied =
+              context.disposition === "NEEDS_CLARIFICATION"
+                ? {
+                    results: [],
+                    workspaceRevision: context.sources.workspaceRevision,
+                    dependencyFingerprint:
+                      context.sources.dependencyFingerprint,
+                    summaryVersion: context.sources.summaryVersion,
+                    suppressReply: false,
+                  }
+                : await this.tools.execute(
+                    actor,
+                    context,
+                    turn.model_output!,
+                    turn.turn_id,
+                    token,
+                  );
+            turn = await this.mutate(
+              actor,
+              turn.turn_id,
+              token,
+              async (scope) => {
+                await sql`UPDATE loan.response_turns SET tool_result=${JSON.stringify(applied)}::jsonb,status='ACTIONS_DONE',updated_at=clock_timestamp()
+            WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
+                  tenantDatabase(scope),
+                );
+              },
+            );
+          }
+          const firstEffects = turn.tool_result!;
+          const initialHandoff = handoffReceiptId(turn);
+          if (initialHandoff)
+            return await this.send(actor, turn, token, initialHandoff);
+          // Rejected batches have no business effects and may be corrected. Successful
+          // terminal actions must never resume automation; handoff permits only its receipt.
+          if (
+            firstEffects.suppressReply &&
+            !firstEffects.results.some((entry) => entry.status === "REJECTED")
+          )
+            return await this.suppress(
+              actor,
+              turn,
+              token,
+              "TOOL_REPLY_WITHHELD",
+            );
+
+          if (needsContinuation(firstEffects)) {
+            validatedCustomerDocumentReads(
+              context,
+              turn.model_output!,
+              firstEffects,
+            );
+            if (!turn.continuation_context) {
+              if (!(await this.canContinue(actor, turn, token)))
+                return await this.suppress(
+                  actor,
+                  turn,
+                  token,
+                  "CONTINUATION_STATE_CHANGED",
+                );
+              const refreshed = await this.context.build(actor, identity);
+              if (
+                refreshed.disposition === "BLOCKED" ||
+                refreshed.disposition === "NEEDS_CLARIFICATION"
+              )
+                return await this.suppress(
+                  actor,
+                  turn,
+                  token,
+                  "CONTINUATION_CONTEXT_BLOCKED",
+                );
+              // Only our own committed changes can advance this turn's snapshot.
+              // A concurrent operator edit must not silently rebase a saved proposal.
+              if (
+                (firstEffects.dependencyFingerprint
+                  ? refreshed.sources.dependencyFingerprint !==
+                    firstEffects.dependencyFingerprint
+                  : refreshed.sources.workspaceRevision !==
+                    firstEffects.workspaceRevision) ||
+                refreshed.sources.summaryVersion !== firstEffects.summaryVersion
+              )
+                throw failure("LOAN_CONTEXT_SOURCE_CHANGED", true);
+              turn = await this.mutate(
                 actor,
-                context,
-                turn.model_output!,
                 turn.turn_id,
                 token,
-              );
-        turn = await this.mutate(actor, turn.turn_id, token, async (scope) => {
-          await sql`UPDATE loan.response_turns SET tool_result=${JSON.stringify(applied)}::jsonb,status='ACTIONS_DONE',updated_at=clock_timestamp()
-            WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-            tenantDatabase(scope),
-          );
-        });
-      }
-      const firstEffects = turn.tool_result!;
-      const initialHandoff = handoffReceiptId(turn);
-      if (initialHandoff)
-        return await this.send(actor, turn, token, initialHandoff);
-      // Rejected batches have no business effects and may be corrected. Successful
-      // terminal actions must never resume automation; handoff permits only its receipt.
-      if (
-        firstEffects.suppressReply &&
-        !firstEffects.results.some((entry) => entry.status === "REJECTED")
-      )
-        return await this.suppress(actor, turn, token, "TOOL_REPLY_WITHHELD");
-
-      if (needsContinuation(firstEffects)) {
-        validatedCustomerDocumentReads(
-          context,
-          turn.model_output!,
-          firstEffects,
-        );
-        if (!turn.continuation_context) {
-          if (!(await this.canContinue(actor, turn, token)))
-            return await this.suppress(
-              actor,
-              turn,
-              token,
-              "CONTINUATION_STATE_CHANGED",
-            );
-          const refreshed = await this.context.build(actor, identity);
-          if (
-            refreshed.disposition === "BLOCKED" ||
-            refreshed.disposition === "NEEDS_CLARIFICATION"
-          )
-            return await this.suppress(
-              actor,
-              turn,
-              token,
-              "CONTINUATION_CONTEXT_BLOCKED",
-            );
-          // Only our own committed changes can advance this turn's snapshot.
-          // A concurrent operator edit must not silently rebase a saved proposal.
-          if (
-            (firstEffects.dependencyFingerprint
-              ? refreshed.sources.dependencyFingerprint !==
-                firstEffects.dependencyFingerprint
-              : refreshed.sources.workspaceRevision !==
-                firstEffects.workspaceRevision) ||
-            refreshed.sources.summaryVersion !== firstEffects.summaryVersion
-          )
-            throw failure("LOAN_CONTEXT_SOURCE_CHANGED", true);
-          turn = await this.mutate(
-            actor,
-            turn.turn_id,
-            token,
-            async (scope) => {
-              await sql`UPDATE loan.response_turns SET continuation_context=${JSON.stringify(refreshed)}::jsonb,
+                async (scope) => {
+                  await sql`UPDATE loan.response_turns SET continuation_context=${JSON.stringify(refreshed)}::jsonb,
               continuation_execution_id=${this.ids.next()}::uuid,
               continuation_reason=${firstEffects.results.some((entry) => entry.status === "REJECTED") ? "TOOL_REJECTED" : "TOOL_RESULTS_REQUIRED"},
               updated_at=clock_timestamp()
               WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-                tenantDatabase(scope),
+                    tenantDatabase(scope),
+                  );
+                },
               );
-            },
-          );
-        }
-        if (!turn.continuation_output) {
-          if (!(await this.canContinue(actor, turn, token)))
+            }
+            if (!turn.continuation_output) {
+              if (!(await this.canContinue(actor, turn, token)))
+                return await this.suppress(
+                  actor,
+                  turn,
+                  token,
+                  "CONTINUATION_STATE_CHANGED",
+                );
+              const raw = await this.telemetry.run(
+                { workspaceId: actor.workspaceId, traceId: actor.traceId },
+                "llm",
+                () =>
+                  this.model.generate(turn.continuation_context!, {
+                    round: 2,
+                    previousOutput: turn.model_output!,
+                    toolResult: firstEffects,
+                  }),
+              );
+              const output = validateLoanTurnOutput(raw);
+              validateOutputEvidence(turn.continuation_context!, output);
+              turn = await this.mutate(
+                actor,
+                turn.turn_id,
+                token,
+                async (scope) => {
+                  await sql`UPDATE loan.response_turns SET continuation_output=${JSON.stringify(output)}::jsonb,updated_at=clock_timestamp()
+              WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
+                    tenantDatabase(scope),
+                  );
+                },
+              );
+            }
+            if (!turn.continuation_result) {
+              const applied = await this.tools.execute(
+                actor,
+                turn.continuation_context!,
+                turn.continuation_output!,
+                turn.continuation_execution_id!,
+                token,
+                { turnId: turn.turn_id, round: 2 },
+              );
+              turn = await this.mutate(
+                actor,
+                turn.turn_id,
+                token,
+                async (scope) => {
+                  await sql`UPDATE loan.response_turns SET continuation_result=${JSON.stringify(applied)}::jsonb,updated_at=clock_timestamp()
+              WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
+                    tenantDatabase(scope),
+                  );
+                },
+              );
+            }
+          }
+          const effects = currentEffects(turn);
+          const finalHandoff = handoffReceiptId(turn);
+          if (finalHandoff)
+            return await this.send(actor, turn, token, finalHandoff);
+          if (
+            effects.suppressReply ||
+            effects.results.some((entry) => entry.status !== "APPLIED")
+          ) {
             return await this.suppress(
               actor,
               turn,
               token,
-              "CONTINUATION_STATE_CHANGED",
+              turn.continuation_result
+                ? "CONTINUATION_TOOL_REPLY_WITHHELD"
+                : "TOOL_REPLY_WITHHELD",
             );
-          const raw = await this.model.generate(turn.continuation_context!, {
-            round: 2,
-            previousOutput: turn.model_output!,
-            toolResult: firstEffects,
-          });
-          const output = validateLoanTurnOutput(raw);
-          validateOutputEvidence(turn.continuation_context!, output);
-          turn = await this.mutate(
-            actor,
-            turn.turn_id,
-            token,
-            async (scope) => {
-              await sql`UPDATE loan.response_turns SET continuation_output=${JSON.stringify(output)}::jsonb,updated_at=clock_timestamp()
-              WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-                tenantDatabase(scope),
-              );
-            },
-          );
+          }
+          return await this.send(actor, turn, token);
+        } catch (error) {
+          if (isFailureCode(error, "LOAN_CONTEXT_SOURCE_CHANGED")) {
+            const recovered = await this.recoverSourceChange(
+              actor,
+              turn.turn_id,
+              token,
+            );
+            if (TERMINAL.has(recovered.status)) return result(recovered);
+            throw error;
+          }
+          if (isFailureCode(error, "LOAN_CONTEXT_STALE_SCOPE"))
+            return this.suppress(actor, turn, token, "STALE_CAMPAIGN_BINDING");
+          await this.recordProcessingFailure(actor, turn.turn_id, token, error);
+          throw error;
+        } finally {
+          // Provider/model calls never hold a pool transaction. The committed send-start
+          // boundary protects replay even if the process dies before recording delivery.
+          await this.release(actor, turn.turn_id, identity.contactId, token);
         }
-        if (!turn.continuation_result) {
-          const applied = await this.tools.execute(
-            actor,
-            turn.continuation_context!,
-            turn.continuation_output!,
-            turn.continuation_execution_id!,
-            token,
-            { turnId: turn.turn_id, round: 2 },
-          );
-          turn = await this.mutate(
-            actor,
-            turn.turn_id,
-            token,
-            async (scope) => {
-              await sql`UPDATE loan.response_turns SET continuation_result=${JSON.stringify(applied)}::jsonb,updated_at=clock_timestamp()
-              WHERE workspace_id=${scope.workspaceId}::uuid AND turn_id=${turn.turn_id}::uuid`.execute(
-                tenantDatabase(scope),
-              );
-            },
-          );
-        }
-      }
-      const effects = currentEffects(turn);
-      const finalHandoff = handoffReceiptId(turn);
-      if (finalHandoff)
-        return await this.send(actor, turn, token, finalHandoff);
-      if (
-        effects.suppressReply ||
-        effects.results.some((entry) => entry.status !== "APPLIED")
-      ) {
-        return await this.suppress(
-          actor,
-          turn,
-          token,
-          turn.continuation_result
-            ? "CONTINUATION_TOOL_REPLY_WITHHELD"
-            : "TOOL_REPLY_WITHHELD",
-        );
-      }
-      return await this.send(actor, turn, token);
-    } catch (error) {
-      if (isFailureCode(error, "LOAN_CONTEXT_SOURCE_CHANGED")) {
-        const recovered = await this.recoverSourceChange(
-          actor,
-          turn.turn_id,
-          token,
-        );
-        if (TERMINAL.has(recovered.status)) return result(recovered);
-        throw error;
-      }
-      if (isFailureCode(error, "LOAN_CONTEXT_STALE_SCOPE"))
-        return this.suppress(actor, turn, token, "STALE_CAMPAIGN_BINDING");
-      await this.recordProcessingFailure(actor, turn.turn_id, token, error);
-      throw error;
-    } finally {
-      // Provider/model calls never hold a pool transaction. The committed send-start
-      // boundary protects replay even if the process dies before recording delivery.
-      await this.release(actor, turn.turn_id, identity.contactId, token);
-    }
+      },
+    );
   }
 
   private async recordProcessingFailure(
@@ -660,6 +705,37 @@ export class PostgresLoanResponseService {
     });
   }
   private async send(
+    actor: ActorContext,
+    turn: TurnRow,
+    token: string,
+    handoffMessageId?: string,
+  ): Promise<LoanResponseResult> {
+    const scope = {
+      workspaceId: actor.workspaceId,
+      traceId: actor.traceId,
+      contactId: turn.contact_id,
+      campaignId: currentContext(turn).identity.campaignId,
+      leadId: currentContext(turn).identity.leadId,
+      turnId: turn.turn_id,
+    };
+    const result = await this.telemetry.run(scope, "send", () =>
+      this.dispatch(actor, turn, token, handoffMessageId),
+    );
+    this.telemetry.record({
+      correlation: scope,
+      stage: "delivery",
+      outcome:
+        result.responseStatus === "SENT"
+          ? "succeeded"
+          : result.responseStatus === "UNKNOWN"
+            ? "unknown"
+            : "suppressed",
+      occurredAt: new Date().toISOString(),
+    });
+    return result;
+  }
+
+  private async dispatch(
     actor: ActorContext,
     turn: TurnRow,
     token: string,

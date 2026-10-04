@@ -22,6 +22,10 @@ import {
   validateLoanDocumentData,
   validateStoredLoanDocumentData,
 } from "../loan-documents/structured-facts.js";
+import type {
+  LoanTelemetrySink,
+  LoanTelemetryCorrelation,
+} from "../loan-observability/contracts.js";
 
 export interface LoanExtractionJobRow {
   job_id: string;
@@ -115,6 +119,7 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
     private readonly options: {
       leaseMs?: number;
       retryDelayMs?: number;
+      telemetry?: LoanTelemetrySink;
       resolveExtractor?: (
         actor: ActorContext,
       ) => Promise<LoanDocumentExtractionEngine>;
@@ -203,16 +208,24 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
                 }
               })
             : null;
-          const raw =
-            previous && this.extractor.structureExisting
-              ? await this.extractor.structureExisting(previous)
-              : await this.extractor.extract({
-                  bytes,
-                  mimeType: file.mime_type,
-                  fileName: file.original_filename,
-                  sha256: job.source_sha256,
-                });
-          const result = validateResult(raw);
+          const extract = async () =>
+            validateResult(
+              previous && this.extractor.structureExisting
+                ? await this.extractor.structureExisting(previous)
+                : await this.extractor.extract({
+                    bytes,
+                    mimeType: file.mime_type,
+                    fileName: file.original_filename,
+                    sha256: job.source_sha256,
+                  }),
+            );
+          const result = this.options.telemetry
+            ? await this.options.telemetry.run(
+                await this.documentCorrelation(actor, job),
+                "document",
+                extract,
+              )
+            : await extract();
           const review =
             result.needsReview === true ||
             result.documentData?.status === "NEEDS_REVIEW" ||
@@ -363,8 +376,44 @@ export class PostgresLoanDocumentExtractionService implements LoanDocumentExtrac
       {
         leaseMs: this.leaseMs,
         retryDelayMs: this.retryDelayMs,
+        ...(this.options.telemetry
+          ? { telemetry: this.options.telemetry }
+          : {}),
       },
     );
+  }
+
+  private async documentCorrelation(
+    actor: ActorContext,
+    job: LoanExtractionJobRow,
+  ): Promise<LoanTelemetryCorrelation> {
+    const base: LoanTelemetryCorrelation = {
+      workspaceId: actor.workspaceId,
+      traceId: actor.traceId,
+      contactId: job.contact_id,
+      leadId: job.lead_id,
+      campaignId: job.campaign_id,
+      jobId: job.job_id,
+      attempt: job.attempts,
+    };
+    try {
+      const attribution = await this.unitOfWork.withActor(
+        actor,
+        async (scope) =>
+          (
+            await sql<{
+              traceId: string;
+              accountId: string;
+              providerMessageId: string;
+            }>`SELECT i.trace_id AS "traceId",i.account_id AS "accountId",i.provider_message_id AS "providerMessageId" FROM loan.whatsapp_admissions a JOIN loan.whatsapp_cloud_inbox i ON i.workspace_id=a.workspace_id AND i.account_id=a.account_id AND i.provider_message_id=a.provider_message_id WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.inbound_message_id=${job.inbound_message_id} LIMIT 1`.execute(
+              tenantDatabase(scope),
+            )
+          ).rows[0],
+      );
+      return attribution ? { ...base, ...attribution } : base;
+    } catch {
+      return base;
+    }
   }
 
   private discover(actor: ActorContext): Promise<number> {

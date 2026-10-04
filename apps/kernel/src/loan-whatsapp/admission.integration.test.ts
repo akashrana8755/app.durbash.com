@@ -33,6 +33,8 @@ import { PostgresLoanContextKnowledgeProvider } from "../composition/postgres-lo
 import { PostgresLoanWhatsappService } from "../composition/postgres-loan-whatsapp-service.js";
 import { PostgresLoanCloudInbox } from "../composition/postgres-loan-cloud-inbox.js";
 import { providerThrottled } from "../composition/postgres-loan-provider-budget.js";
+import { createLoanTelemetry } from "../loan-observability/telemetry.js";
+import type { LoanTelemetryEvent } from "../loan-observability/contracts.js";
 import { LoanWhatsappIncomingHandler } from "./incoming-handler.js";
 import type { VerifiedWhatsappMessage } from "./webhook.js";
 import type { LoanWhatsappAdmittedIdentity } from "./contracts.js";
@@ -422,6 +424,99 @@ describe("durable WhatsApp admission and single active participation", () => {
     expect(
       (await workspace.listMessages(actor, { contactId: "customer" })).messages,
     ).toHaveLength(2);
+  });
+
+  it("preserves the receipt trace across duplicate webhooks and worker retry request IDs", async () => {
+    const actor = await fixture();
+    await service.activate(actor, activation("campaign-a", "0"));
+    const events: LoanTelemetryEvent[] = [];
+    const telemetry = createLoanTelemetry({
+      serviceRole: "messaging-worker",
+      sink: {
+        record(event) {
+          events.push(event);
+        },
+        observeProviderCall() {},
+        async flush() {},
+      },
+    });
+    const inbox = new PostgresLoanCloudInbox(uow, {
+      telemetry,
+      admit: (scope, current, input) =>
+        service.admitInScope(scope, current, input),
+    });
+    const incoming = message();
+    await inbox.enqueue(actor, [incoming]);
+    await inbox.enqueue({ ...actor, traceId: traceId(randomUUID()) }, [
+      incoming,
+    ]);
+    await admin.query(
+      "UPDATE loan.whatsapp_cloud_inbox SET received_at=clock_timestamp()-interval '2 seconds' WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    let attempt = 0;
+    const handler = new LoanWhatsappIncomingHandler(
+      service,
+      {
+        build: async (current, identity) =>
+          telemetry.run(
+            {
+              workspaceId: current.workspaceId,
+              traceId: current.traceId,
+              contactId: identity.contactId,
+            },
+            "context",
+            async () => {
+              if (++attempt === 1) throw providerThrottled(1);
+              return { disposition: "READY" };
+            },
+          ),
+      },
+      async (_account, request, trace) => ({
+        ...actor,
+        requestId: request,
+        traceId: trace,
+      }),
+      undefined,
+      telemetry,
+    );
+    await inbox.tick({ ...actor, traceId: traceId(randomUUID()) }, handler);
+    await admin.query(
+      "UPDATE loan.whatsapp_cloud_inbox SET available_at=clock_timestamp()-interval '1 second' WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    await inbox.tick({ ...actor, traceId: traceId(randomUUID()) }, handler);
+    expect(attempt).toBe(2);
+    const saved = await admin.query<{ trace_id: string; state: string }>(
+      "SELECT trace_id,state FROM loan.whatsapp_cloud_inbox WHERE workspace_id=$1",
+      [actor.workspaceId],
+    );
+    expect(saved.rows).toHaveLength(1);
+    expect(saved.rows[0]?.state).toBe("DONE");
+    expect(saved.rows[0]?.trace_id).toMatch(/^[a-f0-9]{32}$/u);
+    expect(new Set(events.map((event) => event.correlation.traceId))).toEqual(
+      new Set([saved.rows[0]?.trace_id]),
+    );
+    expect(
+      events
+        .filter((event) => event.stage === "queue")
+        .map((event) => event.outcome),
+    ).toEqual(["started", "paused", "started", "succeeded"]);
+    expect(
+      events.find(
+        (event) => event.stage === "queue" && event.outcome === "started",
+      )?.durationMs,
+    ).toBeGreaterThanOrEqual(1900);
+    expect(telemetry.snapshot().stageDurations["queue"]?.count).toBe(2);
+    expect(
+      events.find((event) => event.stage === "context")?.correlation,
+    ).toMatchObject({
+      providerMessageId: incoming.providerMessageId,
+      contactId: "customer",
+      campaignId: "campaign-a",
+      leadId: "lead-a",
+    });
+    expect(JSON.stringify(events)).not.toContain(incoming.text);
   });
 
   it("retains unknown senders for review without an admission or duplicate retry work", async () => {

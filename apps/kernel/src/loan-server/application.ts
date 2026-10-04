@@ -92,6 +92,16 @@ import {
 import { listenForLoanWork } from "./queue-notifications.js";
 import { PostgresLoanProviderBudget } from "../composition/postgres-loan-provider-budget.js";
 import { PostgresLoanMessagingMetricsService } from "../composition/postgres-loan-messaging-metrics-service.js";
+import { PostgresLoanObservabilityService } from "../composition/postgres-loan-observability-service.js";
+import {
+  loadLoanObservabilityConfig,
+  type LoanObservabilityConfig,
+} from "../loan-observability/config.js";
+import {
+  createLoanTelemetry,
+  type LoanTelemetryRuntime,
+} from "../loan-observability/telemetry.js";
+import { telemetryPrometheus } from "../loan-observability/metrics.js";
 import {
   createBudgetedOpenAiFetch,
   withLoanSendBudget,
@@ -110,6 +120,7 @@ export async function createLoanApplication(
     whatsappCloud?: LoanWhatsappCloudConfig;
     simulator?: boolean;
     workers?: LoanWorkerConfig;
+    observability?: LoanObservabilityConfig;
   } = {},
 ) {
   const workers = options.workers ?? loadLoanWorkerConfig({});
@@ -188,6 +199,7 @@ export async function createLoanApplication(
     maximum: KERNEL_MIGRATION_VERSION,
   };
   const lifecycle = new RuntimeLifecycle();
+  let observabilityRuntime: LoanTelemetryRuntime | undefined;
   try {
     await database.assertRuntimeRole("durbash_app");
     await database.assertMigrationCompatibility(migrationCompatibility);
@@ -224,6 +236,28 @@ export async function createLoanApplication(
         traceId(ids.next()),
         "API_KEY",
       );
+    const observability =
+      options.observability ?? loadLoanObservabilityConfig({});
+    let telemetryWarnings = 0;
+    let telemetryWarningsSinceLog = 0;
+    let lastTelemetryWarningAt = 0;
+    let telemetryWarning: (code: string) => void = () => {};
+    const observabilityService = observability.enabled
+      ? new PostgresLoanObservabilityService(unitOfWork, automationActor, {
+          onError: (code) => telemetryWarning(code),
+        })
+      : undefined;
+    const telemetry = observabilityService
+      ? createLoanTelemetry({
+          sink: observabilityService,
+          serviceRole: workers.role,
+          pricing: observability.pricing,
+          ...(observability.endpoint
+            ? { endpoint: observability.endpoint }
+            : {}),
+        })
+      : undefined;
+    observabilityRuntime = telemetry;
     const cloudService =
       options.whatsappCloud && options.staff
         ? new PostgresLoanWhatsappCloudService(
@@ -246,6 +280,7 @@ export async function createLoanApplication(
     const cloudInbox =
       cloudService || whatsapp
         ? new PostgresLoanCloudInbox(unitOfWork, {
+            ...(telemetry ? { telemetry } : {}),
             admit: (scope, actor, message) =>
               whatsappService.admitInScope(scope, actor, message),
           })
@@ -333,6 +368,7 @@ export async function createLoanApplication(
         knowledgeTokenLimit: 2_500,
         enableTools: options.response !== undefined,
       },
+      telemetry,
     );
     const routing =
       cloudService || simulatorService
@@ -397,6 +433,7 @@ export async function createLoanApplication(
             clock,
             libraryService,
             routing,
+            telemetry,
           );
     const followUpService =
       outboundService === undefined
@@ -420,21 +457,25 @@ export async function createLoanApplication(
             documentFileStore,
             createLoanDocumentExtractor(
               options.extraction.managedOpenai ? {} : options.extraction,
-              { fetch: providerFetch },
+              { fetch: providerFetch, ...(telemetry ? { telemetry } : {}) },
             ),
             clock,
             aiProviderService &&
               (options.extraction.openai || options.extraction.managedOpenai)
               ? {
+                  ...(telemetry ? { telemetry } : {}),
                   resolveExtractor: async (actor) =>
                     createManagedLoanDocumentExtractor(
                       await aiProviderService.resolveForRuntime(actor),
                       options.extraction!.managedOpenai?.timeoutMs ??
                         options.extraction!.openai!.timeoutMs,
-                      { fetch: providerFetch },
+                      {
+                        fetch: providerFetch,
+                        ...(telemetry ? { telemetry } : {}),
+                      },
                     ),
                 }
-              : {},
+              : { ...(telemetry ? { telemetry } : {}) },
           );
     const verifyKnowledge =
       contextService.verifyKnowledgeInScope.bind(contextService);
@@ -443,6 +484,7 @@ export async function createLoanApplication(
       clock,
       ids,
       verifyKnowledge,
+      telemetry,
     );
     const responseService =
       options.response === undefined || messagingSender === undefined
@@ -456,16 +498,21 @@ export async function createLoanApplication(
                 ? createManagedLoanResponseModel(
                     resolveAiCredentials,
                     options.response.timeoutMs,
-                    { fetch: providerFetch },
+                    {
+                      fetch: providerFetch,
+                      ...(telemetry ? { telemetry } : {}),
+                    },
                   )
                 : createLoanResponseModel(options.response, {
                     fetch: providerFetch,
+                    ...(telemetry ? { telemetry } : {}),
                   })),
             messagingSender,
             clock,
             ids,
             verifyKnowledge,
             libraryService,
+            telemetry,
           );
     const whatsappHandler =
       messagingSender === undefined
@@ -504,6 +551,7 @@ export async function createLoanApplication(
               );
             },
             documentService,
+            telemetry,
           );
     const outboundChannel =
       whatsapp || (simulatorService && !options.whatsappCloud?.allowLive)
@@ -515,6 +563,45 @@ export async function createLoanApplication(
       clock,
     );
     const http = await createLoanHttpServer({
+      runtimeRole: workers.role,
+      ...(observabilityService ? { observabilityService } : {}),
+      ...(observability.metricsToken
+        ? {
+            operationalMetrics: {
+              token: observability.metricsToken,
+              snapshot: async () => {
+                let snapshot = telemetry
+                  ? telemetryPrometheus(telemetry.snapshot())
+                  : "";
+                snapshot += `# TYPE durbash_telemetry_warnings_total counter\ndurbash_telemetry_warnings_total ${telemetryWarnings}\n`;
+                if (cloudInbox) {
+                  const queue = await cloudInbox.readMetrics(
+                    await automationActor(),
+                  );
+                  for (const [name, value] of Object.entries(queue)) {
+                    const names: Record<string, string> = {
+                      pending: "pending",
+                      processing: "processing",
+                      deadLetter: "dead_letter",
+                      unknown: "unknown",
+                      oldestPendingAgeSeconds: "oldest_pending_age_seconds",
+                      activePartitions: "active_partitions",
+                    };
+                    if (
+                      names[name] &&
+                      typeof value === "number" &&
+                      Number.isFinite(value)
+                    )
+                      snapshot += `# TYPE durbash_queue_${names[name]} gauge\ndurbash_queue_${names[name]} ${Math.max(0, value)}\n`;
+                  }
+                }
+                if (inboundWorker)
+                  snapshot += `# TYPE durbash_worker_active gauge\ndurbash_worker_active ${inboundWorker.snapshot().active}\n# TYPE durbash_worker_concurrency gauge\ndurbash_worker_concurrency ${workers.responseConcurrency}\n`;
+                return snapshot;
+              },
+            },
+          }
+        : {}),
       ...(staffService && staffRepository && staffAccessService
         ? { staffService, staffRepository, staffAccessService }
         : { authenticator: new LoanAccessKeyAuthenticator(config) }),
@@ -633,6 +720,33 @@ export async function createLoanApplication(
       migrationCompatibility,
       lifecycle,
     });
+    telemetryWarning = (code) => {
+      telemetryWarnings++;
+      telemetryWarningsSinceLog++;
+      if (Date.now() - lastTelemetryWarningAt < 30_000) return;
+      http.log.warn(
+        {
+          code,
+          warnings: telemetryWarningsSinceLog,
+          event_name: "loan.telemetry.unavailable",
+        },
+        "Monitoring observations need attention; message processing continues",
+      );
+      lastTelemetryWarningAt = Date.now();
+      telemetryWarningsSinceLog = 0;
+    };
+    let retentionRun: Promise<unknown> | undefined;
+    const retentionTimer =
+      observabilityService && ["api", "combined"].includes(workers.role)
+        ? setInterval(() => {
+            if (retentionRun || !lifecycle.readiness().acceptingRequests)
+              return;
+            retentionRun = observabilityService.prune().finally(() => {
+              retentionRun = undefined;
+            });
+          }, 600_000)
+        : undefined;
+    retentionTimer?.unref();
     lifecycle.markReady();
     let launchRun: Promise<void> | undefined;
     const launchTimer =
@@ -864,6 +978,7 @@ export async function createLoanApplication(
           if (templateStatusTimer !== undefined)
             clearInterval(templateStatusTimer);
           if (simulatorTimer !== undefined) clearInterval(simulatorTimer);
+          if (retentionTimer !== undefined) clearInterval(retentionTimer);
           try {
             await http.close();
             await launchRun;
@@ -875,7 +990,9 @@ export async function createLoanApplication(
             await metricsRun;
             await templateStatusRun;
             await simulatorRun;
+            await retentionRun;
           } finally {
+            await telemetry?.shutdown();
             await database.destroy();
           }
           lifecycle.markStopped();
@@ -884,6 +1001,7 @@ export async function createLoanApplication(
       },
     };
   } catch (error) {
+    await observabilityRuntime?.shutdown();
     await database.destroy();
     throw error;
   }

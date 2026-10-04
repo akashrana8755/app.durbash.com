@@ -1,0 +1,34 @@
+groups:
+  - name: durbash
+    rules:
+      - alert: DurbashWorkerUnavailable
+        expr: up{job=~"durbash-.*"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "A Durbash API or worker cannot be scraped" }
+      - alert: DurbashQueueDelayed
+        expr: durbash_queue_oldest_pending_age_seconds{job="durbash-messaging-worker"} > 300
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          { summary: "Customer messages have waited over five minutes" }
+      - alert: DurbashFailedMessages
+        expr: durbash_queue_dead_letter{job="durbash-messaging-worker"} > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          { summary: "Review failed messages in Settings > Messaging" }
+      - alert: DurbashUncertainDelivery
+        expr: durbash_queue_unknown{job="durbash-messaging-worker"} > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          {
+            summary: "Reconcile uncertain delivery before retrying; never resend automatically",
+          }
+      - alert: DurbashProviderThrottling
+        expr: sum(increase(durbash_ai_calls_total{status="throttled"}[5m])) > 5
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          { summary: "The AI provider is repeatedly throttling requests" }

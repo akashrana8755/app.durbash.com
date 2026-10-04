@@ -4,6 +4,7 @@ import { loadLoanStaffConfig } from "../loan-staff/config.js";
 import { loadLoanAiProviderConfig } from "../loan-ai-provider/config.js";
 import { loadLoanWhatsappCloudConfig } from "../loan-whatsapp-cloud/config.js";
 import { loadLoanWorkerConfig } from "../loan-server/worker-config.js";
+import { loadLoanObservabilityConfig } from "../loan-observability/config.js";
 
 try {
   const config = loadLocalLoanWhatsappServerConfig();
@@ -12,6 +13,7 @@ try {
     config.server,
     config.whatsapp,
     {
+      observability: loadLoanObservabilityConfig(),
       workers: loadLoanWorkerConfig(),
       ...(staff
         ? {

@@ -1,3 +1,8 @@
+import {
+  createLoanTelemetry,
+  observeLoanResponsesRequest,
+} from "../loan-observability/telemetry.js";
+import type { LoanProviderCallObservation } from "../loan-observability/contracts.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PostgresLoanProviderBudget } from "../composition/postgres-loan-provider-budget.js";
 import { providerThrottled } from "../composition/postgres-loan-provider-budget.js";
@@ -47,6 +52,11 @@ const proposal = {
 function completed(value: unknown) {
   return Response.json({
     status: "completed",
+    usage: {
+      input_tokens: 100,
+      output_tokens: 20,
+      input_tokens_details: { cached_tokens: 25 },
+    },
     output: [
       {
         type: "message",
@@ -66,11 +76,229 @@ function budget() {
       .mockResolvedValue(undefined),
   };
 }
+function observeRequest(request: typeof fetch, url = endpoint) {
+  const calls: LoanProviderCallObservation[] = [];
+  const telemetry = createLoanTelemetry({
+    serviceRole: "messaging-worker",
+    sink: {
+      record() {},
+      observeProviderCall(call) {
+        calls.push(call);
+      },
+      async flush() {},
+    },
+  });
+  return {
+    calls,
+    telemetry,
+    invoke: () =>
+      telemetry.withCorrelation(
+        {
+          workspaceId: "workspace",
+          traceId: "11111111111141118111111111111111",
+        },
+        () =>
+          observeLoanResponsesRequest(
+            telemetry,
+            { model: "test-model", purpose: "reply" },
+            () => request(url, { body: "{}" }),
+            (response) => response.json(),
+          ),
+      ),
+  };
+}
 afterEach(() => vi.useRealTimers());
 
 describe("shared provider reservations", () => {
+  it.each([
+    ["mutable", new Error("private database outage")],
+    ["frozen", Object.freeze(new Error("private database outage"))],
+  ] as const)(
+    "preserves the original %s reservation error and records no physical request",
+    async (_kind, error) => {
+      const allowance = budget();
+      allowance.reserve.mockRejectedValueOnce(error);
+      const ownProperties = Object.getOwnPropertyNames(error);
+      const network = vi.fn<typeof fetch>();
+      const observed = observeRequest(
+        createBudgetedOpenAiFetch(allowance, config, network),
+      );
+      await expect(observed.invoke()).rejects.toBe(error);
+      expect(Object.getOwnPropertyNames(error)).toEqual(ownProperties);
+      expect(network).not.toHaveBeenCalled();
+      expect(observed.calls).toHaveLength(1);
+      expect(observed.calls[0]).toMatchObject({
+        attempted: false,
+        status: "failed",
+        usage: null,
+        estimatedCostUsd: null,
+      });
+      expect(observed.calls[0]?.httpStatus).toBeUndefined();
+      expect(observed.telemetry.snapshot()).toMatchObject({
+        providerCalls: {},
+        quotaDeniedCalls: 1,
+        usageMissingCalls: 0,
+        unpricedCalls: 0,
+      });
+      expect(JSON.stringify(observed.calls)).not.toContain(
+        "private database outage",
+      );
+    },
+  );
+
+  it.each([
+    [
+      "frozen database error",
+      Object.freeze(new Error("private block failure")),
+    ],
+    ["frozen legacy preflight flag", Object.freeze(providerThrottled(200))],
+  ] as const)(
+    "retains physical429 evidence when writing shared backoff fails with a %s",
+    async (_kind, error) => {
+      const allowance = budget();
+      allowance.block.mockRejectedValueOnce(error);
+      const ownProperties = Object.getOwnPropertyNames(error);
+      const response = new Response("private provider rate-limit response", {
+        status: 429,
+        headers: { "retry-after": "2" },
+      });
+      const network = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
+      const observed = observeRequest(
+        createBudgetedOpenAiFetch(allowance, config, network),
+      );
+      await expect(observed.invoke()).rejects.toBe(error);
+      expect(Object.getOwnPropertyNames(error)).toEqual(ownProperties);
+      expect(network).toHaveBeenCalledTimes(1);
+      expect(allowance.block).toHaveBeenCalledWith("openai", 2000);
+      expect(response.bodyUsed).toBe(true);
+      expect(observed.calls).toHaveLength(1);
+      expect(observed.calls[0]).toMatchObject({
+        attempted: true,
+        httpStatus: 429,
+        status: "throttled",
+        usage: null,
+        estimatedCostUsd: null,
+      });
+      expect(observed.telemetry.snapshot()).toMatchObject({
+        providerCalls: { "reply:throttled": 1 },
+        quotaDeniedCalls: 0,
+        usageMissingCalls: 1,
+        unpricedCalls: 1,
+      });
+      expect(JSON.stringify(observed.calls)).not.toMatch(
+        /private block failure|private provider rate-limit response/u,
+      );
+    },
+  );
+
+  it("rejects unsupported provider inputs without recording a physical attempt", async () => {
+    const allowance = budget();
+    const network = vi.fn<typeof fetch>();
+    const observed = observeRequest(
+      createBudgetedOpenAiFetch(allowance, config, network),
+      "https://example.com",
+    );
+    await expect(observed.invoke()).rejects.toThrow(
+      "Unsupported budgeted provider request",
+    );
+    expect(network).not.toHaveBeenCalled();
+    expect(allowance.reserve).not.toHaveBeenCalled();
+    expect(observed.calls[0]).toMatchObject({
+      attempted: false,
+      status: "failed",
+      usage: null,
+    });
+  });
+
+  it("replaces stale preflight evidence when a later physical request rejects with the same frozen error", async () => {
+    const error = Object.freeze(new Error("shared failure instance"));
+    const allowance = budget();
+    allowance.reserve.mockRejectedValueOnce(error);
+    const network = vi.fn<typeof fetch>().mockRejectedValue(error);
+    const observed = observeRequest(
+      createBudgetedOpenAiFetch(allowance, config, network),
+    );
+    await expect(observed.invoke()).rejects.toBe(error);
+    await expect(observed.invoke()).rejects.toBe(error);
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(observed.calls).toMatchObject([
+      { attempted: false, status: "failed" },
+      { attempted: true, status: "unknown" },
+    ]);
+    expect(observed.telemetry.snapshot()).toMatchObject({
+      quotaDeniedCalls: 1,
+      providerCalls: { "reply:unknown": 1 },
+    });
+  });
+
+  it("retains a physical429 when body cleanup fails after successful shared backoff", async () => {
+    const error: Error = Object.freeze(
+      new Error("private response cleanup failure"),
+    );
+    const allowance = budget();
+    const response = new Response(
+      new ReadableStream({
+        cancel() {
+          throw error;
+        },
+      }),
+      { status: 429 },
+    );
+    const network = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
+    const observed = observeRequest(
+      createBudgetedOpenAiFetch(allowance, config, network),
+    );
+    await expect(observed.invoke()).rejects.toBe(error);
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(allowance.block).toHaveBeenCalledTimes(1);
+    expect(observed.calls[0]).toMatchObject({
+      attempted: true,
+      httpStatus: 429,
+      status: "throttled",
+      usage: null,
+    });
+  });
+
+  it("keeps the original backoff write error when response cleanup also fails", async () => {
+    const error = Object.freeze(new Error("private database failure"));
+    const allowance = budget();
+    allowance.block.mockRejectedValueOnce(error);
+    const response = new Response(
+      new ReadableStream({
+        cancel() {
+          throw new Error("cleanup failure");
+        },
+      }),
+      { status: 429 },
+    );
+    const observed = observeRequest(
+      createBudgetedOpenAiFetch(allowance, config, async () => response),
+    );
+    await expect(observed.invoke()).rejects.toBe(error);
+    expect(observed.calls[0]).toMatchObject({
+      attempted: true,
+      httpStatus: 429,
+      status: "throttled",
+    });
+  });
+
   it("reserves every physical model request including repair and post-tool continuation", async () => {
     const allowance = budget();
+    const calls: LoanProviderCallObservation[] = [];
+    const telemetry = createLoanTelemetry({
+      serviceRole: "test",
+      sink: {
+        record() {},
+        observeProviderCall(call) {
+          calls.push(call);
+        },
+        async flush() {},
+      },
+    });
+    const scope = {
+      workspaceId: "workspace",
+      traceId: "11111111111141118111111111111111",
+    };
     const network = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
@@ -85,8 +313,9 @@ describe("shared provider reservations", () => {
       model: "gpt-4.1-mini-2025-04-14",
       timeoutMs: 1000,
       fetch: createBudgetedOpenAiFetch(allowance, config, network),
+      telemetry,
     });
-    await adapter.generate(context);
+    await telemetry.withCorrelation(scope, () => adapter.generate(context));
     const continuation: LoanResponseContinuation = {
       round: 2,
       previousOutput: {
@@ -116,7 +345,38 @@ describe("shared provider reservations", () => {
         suppressReply: false,
       },
     };
-    await adapter.generate(context, continuation);
+    await telemetry.withCorrelation(scope, () =>
+      adapter.generate(context, continuation),
+    );
+    expect(
+      calls.map(({ purpose, businessRound, repairAttempt, usage }) => ({
+        purpose,
+        businessRound,
+        repairAttempt,
+        usage,
+      })),
+    ).toEqual([
+      {
+        purpose: "reply",
+        businessRound: 1,
+        repairAttempt: 0,
+        usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 25 },
+      },
+      {
+        purpose: "repair",
+        businessRound: 1,
+        repairAttempt: 1,
+        usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 25 },
+      },
+      {
+        purpose: "continuation",
+        businessRound: 2,
+        repairAttempt: 0,
+        usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 25 },
+      },
+    ]);
+    expect(new Set(calls.map((call) => call.physicalCallId)).size).toBe(3);
+    expect(telemetry.snapshot().inputTokens).toBe(300);
     expect(network).toHaveBeenCalledTimes(3);
     expect(allowance.reserve).toHaveBeenCalledTimes(3);
     for (const [index, call] of network.mock.calls.entries()) {

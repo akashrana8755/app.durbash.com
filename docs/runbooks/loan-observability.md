@@ -1,0 +1,252 @@
+# Loan messaging diagnostics and observability
+
+This release prepares loan-specific diagnostics at schema 67. Implementing the
+code and configuration does not activate a collector, deploy production or
+establish independent uptime monitoring. The Contabo overlay now prepares private
+Alertmanager routing to `alert@durbash.com`; record startup and actual notification
+delivery separately when performed. The existing Contabo host monitor and its
+previous SMTP acceptance remain separate from the new observability stack.
+
+## What is enabled by default
+
+`LOAN_OBSERVABILITY_ENABLED=true` enables manual instrumentation and bounded
+PostgreSQL diagnostics when the migrated application starts. API, messaging and
+document processes participate. Remote trace export, protected metric scraping
+and model cost estimation need explicit settings; their defaults are empty.
+
+| Setting                      | Default | Purpose                                                                                                                |
+| ---------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `LOAN_OBSERVABILITY_ENABLED` | `true`  | Record safe stage events and provider observations. Set `false` to disable this recording and the diagnostics service. |
+| `LOAN_OTLP_TRACES_ENDPOINT`  | Empty   | Optional HTTP(S) endpoint ending exactly in `/v1/traces`, without credentials, query or fragment.                      |
+| `LOAN_METRICS_TOKEN`         | Empty   | Separate 32–128 character URL-safe bearer credential for `/internal/metrics`. The route is absent without it.          |
+| `LOAN_AI_PRICING_JSON`       | Empty   | Explicit per-model USD rates for estimating the cost of calls with known actual usage.                                 |
+
+Keep settings in the protected local `env.json` or production environment file,
+not in Git, chat, screenshots, browser URLs or command-line arguments. A metrics
+credential is independent of the staff/operator token and OpenAI key.
+
+The [local runtime](local-loan-runtime.md) reads configuration from
+`~/Library/Application Support/DurbashLocal/env.json`; keep its parent directory
+0700 and configuration 0600. After backing up configuration and the database,
+install the release dependencies and apply migration 67 before restarting the
+affected application processes. Restart backend, messaging worker and document
+worker individually. Preserve Whap and its UI while doing this: Whap's in-memory
+display history is cleared on simulator restart. The launcher continues to force
+Whap transport and disable live WhatsApp Cloud sending.
+
+For optional local traces, set the endpoint to
+`http://127.0.0.1:4318/v1/traces` after preparing the collector. The local stack
+template scrapes ports 3319, 3320 and 3321. Starting the application does not start
+monitoring containers. See the [stack setup](../../deploy/observability/README.md)
+for secret permissions, networking and the optional Contabo overlay.
+
+## Production monitoring activation
+
+The production overlay uses an absolute configuration directory:
+`DURBASH_OBSERVABILITY_CONFIG_DIR=/opt/durbash-loan/source/deploy/observability`.
+Its config mounts do not depend on the first Compose file's relative directory.
+An operator-maintained `/opt/durbash-loan/observability` symlink can be selected
+instead by setting that variable explicitly. Keep credentials outside either
+source directory.
+
+Use `/opt/durbash-loan/monitoring-secrets` with directory mode 0700 and exactly
+two regular files, `metrics-token` and `smtp-password`, each mode 0644. Individual
+read-only mounts expose only the required file to each non-root container; host
+users cannot traverse the private directory. The metrics token must match the
+application setting. Provision the SMTP password privately from the existing
+protected SMTP configuration. The application `.env` remains mode 0600.
+
+Persist the following file selection in `/opt/durbash-loan/.env` after monitoring
+activation:
+
+```dotenv
+COMPOSE_FILE=/opt/durbash-loan/compose.yaml:/opt/durbash-loan/compose.observability.yaml
+```
+
+This keeps later default Compose operations aware of the monitoring services.
+The existing read-only operational helper explicitly uses the base file and
+checks expected application services; monitor overlay health separately.
+
+Production Prometheus forwards rules to private Alertmanager `v0.34.1`.
+Alertmanager authenticates to `mail.durbash.com:587` over certificate-verified
+STARTTLS, sends from `alert@durbash.com` to `alert@durbash.com`, and sends resolved
+notifications. It has no published host port; only Alertmanager joins an extra
+bridge for notification egress. Verify a harmless alert and recovery through this
+route before recording notification acceptance. The standalone local stack has
+no email routing.
+
+Grafana and Collector publish only loopback ports 3300 and 4318. Use an authorized
+SSH tunnel to port 3300 and the private `durbash-owner` Grafana login. A public
+Grafana domain is unnecessary. Tempo, Prometheus and Alertmanager remain private.
+See the [deployment setup](../../deploy/observability/README.md) for the exact
+environment paths and lifecycle commands.
+
+UptimeRobot is selected for independent external uptime; account sign-in is
+pending. Its monitor and notifications are not activated until configuration and
+acceptance are recorded. Target `/health/public`, verify backend-ready JSON and
+test alert/recovery notifications. The supplied separate-host probe is an
+alternative, and no independent host is established by adding its files.
+
+## Owner workflow
+
+Open **Account menu → Settings → Messaging** as an Owner. The page combines the
+existing queue health/recovery controls with message activity, a selected
+message's timeline and AI request observations. API authorization rechecks the
+current staff membership and Owner role; a previously valid session cannot retain
+this access after role revocation.
+
+Activity supports period, channel, campaign, contact and status filters, with
+newest-first pagination. Its period uses India calendar days
+(`Asia/Kolkata`): today, seven days or thirty days. The usage/outcome summary is
+workspace-wide for the selected period, independent of the other activity
+filters. Data refreshes every 15 seconds while the page is visible.
+
+The timeline correlates receipt, queue, context preparation, knowledge retrieval,
+AI, tools, sending, delivery and document analysis using a stable receipt trace
+ID. A duplicate receipt retains its trace. Timeline and call detail are bounded
+to 500 events and 100 observations per trace; a truncation flag indicates more
+records exist. Older work can show coarse timestamps from existing records with
+a historical/unmeasured indicator. Missing older observations cannot reconstruct
+actual token use or precise stage durations.
+
+Read outcomes carefully:
+
+- **AI paused** means a human handover/control decision, rather than processing
+  failure. **Skipped** means a reply was deliberately suppressed.
+- **Reply sent** means the provider accepted the send. Delivered/read receipts,
+  when available, are separate; acceptance alone does not prove customer receipt.
+- **Uncertain delivery** requires reconciliation. The existing recovery controls
+  never blindly resend a request that might already have reached the provider.
+- Reply latency measures durable inbound receipt to accepted send, including
+  queue time. AI latency measures individual physical provider requests.
+- Reply success is `sent / (sent + failed + unknown)`. Pauses, suppression,
+  completed work without a reply and in-flight messages are excluded. It is not
+  a WhatsApp delivery/read rate.
+
+The read-only Owner APIs are `/api/v1/loan-observability/activity`,
+`/api/v1/loan-observability/activity/:inboxId` and
+`/api/v1/loan-observability/summary`. Responses are not cached. Existing Messaging
+retry/reconciliation APIs retain their existing authorization and audit rules.
+
+## Count physical AI requests, not messages
+
+A normal response can use one physical model request. A required continuation
+after tool execution is a second business round. Each round can make one format
+repair, so two rounds can produce four physical requests before later retries or
+context rebuilds. A tool batch itself does not call the model. Clarification and
+cached replay paths can use zero requests. Worker retries and source changes can
+add requests; one customer message is not a fixed billing unit.
+
+Document observations are counted separately by classification, extraction or
+structure purpose. Native PDF text extraction itself uses no OpenAI request.
+Structuring readable text, or analyzing a scanned PDF/image, can invoke the
+model; bounded extraction retries can add physical requests. These observations
+share the originating message trace when available.
+
+Local budget denial before dispatch is recorded as **not attempted**, with no
+provider token usage or cost. It is excluded from physical call totals. A real
+HTTP 429 received after dispatch is an attempted, throttled provider request.
+Format-invalid output still consumed a physical request and may have valid
+usage; provider success does not imply that the overall reply completed.
+
+Usage is taken from the actual provider response: input, output and cached input
+tokens. Cached input is a subset of input. If counters are missing, invalid, or
+unavailable after a timeout/crash, usage is `null`/not recorded rather than zero.
+Prompt-size estimates and quota reservations are not actual billed usage. Known
+token totals are accompanied by coverage counts for calls with unknown usage.
+
+Pricing must be explicitly configured for the exact model identifier, with all
+three numeric fields: `inputPerMillionUsd`, `outputPerMillionUsd` and
+`cachedInputPerMillionUsd`. Obtain rates from the provider and record when they
+were verified; there are no built-in current prices. The estimate is:
+
+```text
+((input - cachedInput) × inputRate
+ + cachedInput × cachedInputRate
+ + output × outputRate) / 1,000,000
+```
+
+The workspace estimate is the partial sum of calls with known usage and
+configured prices, with priced/unpriced coverage displayed. It is unavailable
+when no calls can be priced. Rates are applied when observations are recorded;
+changing configuration does not reprice historical records. Estimates are not a
+provider invoice and exclude other fees, taxes and exchange rates.
+
+## Privacy, retention and diagnostic limits
+
+Diagnostics store allowed technical identifiers, stage/outcome, safe error
+codes, timestamps, durations, model/purpose and numeric usage/cost. They do not
+store message bodies, prompts, customer names/phones, CRM values, uploaded text,
+raw provider responses, credentials or authorization headers. Internal
+correlation identifiers still require protected access. Owner-only APIs, tenant
+RLS and explicit privileges restrict the diagnostic tables.
+
+Writes are asynchronous, use independent short transactions and have a bounded
+2,000-item process buffer with batches of 100. An unavailable database, full
+buffer, process crash or exporter failure can lose diagnostic records. Fixed
+warning codes report failures without private payloads. Diagnostic failures do
+not delay or fail the business operation; this is operational evidence, not an
+exact billing ledger or substitute for the application's transactional audit.
+
+The API/combined process runs tenant-scoped maintenance every ten minutes. Each
+invocation removes at most 5,000 stage events and 5,000 provider observations
+recorded over thirty days ago. Maintenance failure leaves old diagnostics for a
+later attempt; it never deletes transcripts, admissions, CRM or document records.
+The optional Prometheus and Tempo templates retain approximately fourteen days
+(Prometheus also has a 1 GB cap). Their volumes and diagnostic database backups
+need their own access/retention policy.
+
+Manual OpenTelemetry spans contain the same safe technical metadata. Automatic
+request/body instrumentation is not enabled. Export is bounded and optional;
+process metric counters reset on restart, whereas persisted Owner summaries can
+span restarts. Sparse telemetry is displayed as missing, not invented evidence.
+
+## Readiness, metrics and acceptance
+
+`GET /health/public` returns only `{"status":"ready"}` with HTTP 200 or
+`{"status":"not_ready"}` with HTTP 503. It checks API lifecycle and database
+schema/role readiness. It does not test OpenAI credentials, WhatsApp delivery,
+worker progress or a campaign. Keep detailed `/health/ready` internal.
+
+`/internal/metrics` requires the separate bearer token. Keep it on a private
+network; the ingress denies public access. Use this loan endpoint rather than the
+generic kernel `/metrics` route. The exporter uses fixed stage/purpose/status
+dimensions, without customer/trace/workspace/model labels.
+
+Before recording activation as accepted:
+
+1. Verify schema 67, readiness and Owner-only API denial for other roles.
+2. Use a fictional Whap customer to inspect a new trace through reply, tools,
+   continuation/repair when applicable and document analysis. Check pause and
+   uncertain-delivery presentation without resending uncertain work.
+3. Confirm nullable usage and price coverage. Compare known provider usage rather
+   than estimated context size; do not expect missing history to be backfilled.
+4. For the optional stack, verify each scrape target, trace arrival, private
+   Grafana access and a harmless collector outage that leaves messaging working.
+5. Test actual Alertmanager email delivery and recovery, plus the selected
+   independent public-readiness monitor. Prepared rules and routing alone do not
+   establish delivered notifications.
+
+Use the [production launch gates](loan-production-launch.md) before deployment or
+customer activation. Independent uptime configuration and Alertmanager startup
+and delivery remain operator setup until their acceptance evidence is recorded.
+
+## Local acceptance — 4 October 2026
+
+The local application was migrated to schema 67 and the Owner diagnostics page
+was verified with the existing Auth0 staff sign-in. A real Whap/OpenAI smoke test
+recorded a reply in approximately 7.1 seconds, with 15 events across eight stages
+and one physical provider request. Its reported usage was 8,988 input and 597
+output tokens; the configured local rate snapshot produced an estimated
+US$0.0045504. Replaying the same receipt left one admission, one turn and one
+reply. This is a fictional simulator acceptance test, not live Meta delivery or
+complete OCR/RAG/follow-up acceptance.
+
+Build, typechecks, architecture checks, 1,264 kernel and 380 harness unit tests,
+seven observability SQL integration tests, two staff integration tests and the
+database catalog audit passed. Stack configuration parsing was validated, but no
+Docker daemon was available for collector/Grafana scrape/ingestion acceptance.
+At this local acceptance, the optional monitoring stack and independent uptime
+were unactivated. Subsequent production monitoring startup and email delivery
+must be recorded in a separate release acceptance; the local test does not prove
+either. UptimeRobot sign-in remains pending.

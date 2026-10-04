@@ -1,3 +1,4 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
 import { applicationFailure } from "@durbash/shared";
 import type { LoanResponseModel } from "../loan-response/contracts.js";
 import { OpenAiLoanResponseModel } from "../loan-response/model.js";
@@ -14,7 +15,10 @@ export type LoanAiCredentialResolver = () => Promise<
 export function createManagedLoanResponseModel(
   resolve: LoanAiCredentialResolver,
   timeoutMs: number,
-  dependencies: { fetch?: typeof globalThis.fetch } = {},
+  dependencies: {
+    fetch?: typeof globalThis.fetch;
+    telemetry?: LoanTelemetrySink;
+  } = {},
 ): LoanResponseModel {
   return {
     async generate(context, continuation) {
@@ -42,7 +46,10 @@ export function createManagedLoanResponseModel(
 export function createManagedLoanDocumentExtractor(
   settings: LoanAiRuntimeCredentials | undefined,
   timeoutMs: number,
-  dependencies: { fetch?: typeof globalThis.fetch } = {},
+  dependencies: {
+    fetch?: typeof globalThis.fetch;
+    telemetry?: LoanTelemetrySink;
+  } = {},
 ): LoanDocumentExtractionEngine {
   return createLoanDocumentExtractor(
     settings

@@ -1,3 +1,9 @@
+import type {
+  LoanTelemetrySink,
+  LoanTelemetryCorrelation,
+  LoanTelemetryEvent,
+} from "../loan-observability/contracts.js";
+import { noopLoanTelemetry } from "../loan-observability/telemetry.js";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { tenantDatabase } from "@durbash/infra/postgres";
@@ -40,6 +46,8 @@ export interface LoanInboundQueueFailure {
   receiptSequence: string;
 }
 interface ClaimedInbound {
+  trace_id: string;
+  received_at: Date;
   message: VerifiedWhatsappMessage;
   attempts: number;
   max_attempts: number;
@@ -62,6 +70,7 @@ export class PostgresLoanCloudInbox {
   private readonly retryBaseMs: number;
   private readonly retryMaxMs: number;
   private readonly random: () => number;
+  private readonly telemetry: LoanTelemetrySink;
   private readonly admit:
     | ((
         scope: TenantScope,
@@ -77,6 +86,7 @@ export class PostgresLoanCloudInbox {
       retryBaseMs?: number;
       retryMaxMs?: number;
       random?: () => number;
+      telemetry?: LoanTelemetrySink;
       admit?: (
         scope: TenantScope,
         actor: ActorContext,
@@ -89,6 +99,7 @@ export class PostgresLoanCloudInbox {
     this.retryBaseMs = options.retryBaseMs ?? 10_000;
     this.retryMaxMs = options.retryMaxMs ?? 300_000;
     this.random = options.random ?? Math.random;
+    this.telemetry = options.telemetry ?? noopLoanTelemetry;
     this.admit = options.admit;
     if (
       !Number.isInteger(this.leaseMs) ||
@@ -109,6 +120,8 @@ export class PostgresLoanCloudInbox {
     messages: readonly VerifiedWhatsappMessage[],
     accepted = true,
   ) {
+    const received: LoanTelemetryEvent[] = [];
+    const started = Date.now();
     await this.unitOfWork.withActor(actor, async (scope) => {
       const db = tenantDatabase(scope);
       // Admission writes take the workspace lock before any partition lock;
@@ -155,7 +168,8 @@ export class PostgresLoanCloudInbox {
         const result = await sql<{
           payload_hash: string;
           state: LoanInboundQueueState;
-        }>`INSERT INTO loan.whatsapp_cloud_inbox(workspace_id,account_id,provider_message_id,payload_hash,message,state,last_error_code,max_attempts) VALUES(${scope.workspaceId}::uuid,${message.accountId},${message.providerMessageId},${message.payloadHash},${JSON.stringify(message)}::jsonb,${dispatch ? "PENDING" : "IGNORED"},${dispatch ? null : rejection},${this.maxAttempts}) ON CONFLICT(workspace_id,account_id,provider_message_id) DO UPDATE SET provider_message_id=excluded.provider_message_id RETURNING payload_hash,state`.execute(
+          trace_id: string;
+        }>`INSERT INTO loan.whatsapp_cloud_inbox(workspace_id,account_id,provider_message_id,payload_hash,message,state,last_error_code,max_attempts) VALUES(${scope.workspaceId}::uuid,${message.accountId},${message.providerMessageId},${message.payloadHash},${JSON.stringify(message)}::jsonb,${dispatch ? "PENDING" : "IGNORED"},${dispatch ? null : rejection},${this.maxAttempts}) ON CONFLICT(workspace_id,account_id,provider_message_id) DO UPDATE SET provider_message_id=excluded.provider_message_id RETURNING payload_hash,state,trace_id`.execute(
           db,
         );
         if (result.rows[0]?.payload_hash !== message.payloadHash)
@@ -165,6 +179,10 @@ export class PostgresLoanCloudInbox {
             retryable: false,
             safeMessage: "Conflicting provider event",
           });
+        let receiptOutcome: LoanTelemetryEvent["outcome"] = dispatch
+          ? "succeeded"
+          : "suppressed";
+        let receiptErrorCode: string | undefined;
         if (dispatch && result.rows[0]?.state !== "IGNORED" && this.admit) {
           try {
             await this.admit(scope, actor, message);
@@ -178,6 +196,8 @@ export class PostgresLoanCloudInbox {
               error.retryable
             )
               throw error;
+            receiptOutcome = "failed";
+            receiptErrorCode = error.code;
             await sql`UPDATE loan.whatsapp_cloud_inbox SET state='DEAD_LETTER',last_error_code=${error.code},completed_at=clock_timestamp()
               WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${message.accountId} AND provider_message_id=${message.providerMessageId}
                 AND lease_token IS NULL AND state IN ('PENDING','DEAD_LETTER')`.execute(
@@ -185,12 +205,26 @@ export class PostgresLoanCloudInbox {
             );
           }
         }
+        received.push({
+          correlation: {
+            workspaceId: actor.workspaceId,
+            traceId: result.rows[0].trace_id,
+            accountId: message.accountId,
+            providerMessageId: message.providerMessageId,
+          },
+          stage: "receipt",
+          outcome: receiptOutcome,
+          occurredAt: new Date().toISOString(),
+          durationMs: Date.now() - started,
+          ...(receiptErrorCode ? { errorCode: receiptErrorCode } : {}),
+        });
       }
       if (messages.length)
         await sql`SELECT pg_notify('loan_inbound_ready',${scope.workspaceId})`.execute(
           db,
         );
     });
+    for (const event of received) this.telemetry.record(event);
   }
   async receipts(actor: ActorContext, receipts: readonly CloudReceipt[]) {
     await this.unitOfWork.withActor(actor, async (scope) => {
@@ -225,7 +259,7 @@ export class PostgresLoanCloudInbox {
         FROM partition_claim p,candidate c WHERE i.workspace_id=p.workspace_id AND i.partition_key=p.partition_key
           AND i.account_id=c.account_id AND i.provider_message_id=c.provider_message_id
           AND i.state IN ('PENDING','PROCESSING') AND i.available_at<=clock_timestamp()
-        RETURNING i.message,i.attempts,i.max_attempts,i.partition_key,i.receipt_sequence::text,i.state`.execute(
+        RETURNING i.message,i.attempts,i.max_attempts,i.partition_key,i.receipt_sequence::text,i.state,i.trace_id,i.received_at`.execute(
         db,
       );
       if (row.rows[0]) return { item: row.rows[0], claimed: true };
@@ -242,6 +276,21 @@ export class PostgresLoanCloudInbox {
     const item = claim.item;
     if (!item) return { claimed: claim.claimed, completed: false };
     const message = item.message;
+    const correlation: LoanTelemetryCorrelation = {
+      workspaceId: actor.workspaceId,
+      traceId: item.trace_id,
+      accountId: message.accountId,
+      providerMessageId: message.providerMessageId,
+      attempt: item.attempts,
+    };
+    const started = Date.now();
+    this.telemetry.record({
+      correlation,
+      stage: "queue",
+      outcome: "started",
+      occurredAt: new Date().toISOString(),
+      durationMs: Math.max(0, Date.now() - item.received_at.getTime()),
+    });
     let state: LoanInboundQueueState =
         item.state === "DEAD_LETTER" ? "DEAD_LETTER" : "DONE",
       errorCode: string | null =
@@ -275,7 +324,9 @@ export class PostgresLoanCloudInbox {
       const result =
         item.state === "DEAD_LETTER"
           ? undefined
-          : await handler.receive(message, actor.requestId, actor.traceId);
+          : await this.telemetry.withCorrelation(correlation, () =>
+              handler.receive(message, actor.requestId, actor.traceId),
+            );
       if (result?.reason === "RESPONSE_DELIVERY_UNKNOWN") {
         state = "UNKNOWN";
         errorCode = "RESPONSE_DELIVERY_UNKNOWN";
@@ -316,6 +367,26 @@ export class PostgresLoanCloudInbox {
       );
       return result.rows.length > 0;
     });
+    if (committed)
+      this.telemetry.record({
+        correlation,
+        stage: "queue",
+        outcome:
+          state === "DONE"
+            ? "succeeded"
+            : state === "UNKNOWN"
+              ? "unknown"
+              : state === "PENDING"
+                ? throttled
+                  ? "paused"
+                  : "retry"
+                : state === "IGNORED"
+                  ? "suppressed"
+                  : "failed",
+        occurredAt: new Date().toISOString(),
+        durationMs: Date.now() - started,
+        ...(errorCode ? { errorCode } : {}),
+      });
     return {
       claimed: true,
       completed: committed && (state === "DONE" || state === "IGNORED"),
@@ -434,6 +505,7 @@ export class PostgresLoanCloudInbox {
     });
   }
   async applyReceipts(actor: ActorContext) {
+    const observations: LoanTelemetryEvent[] = [];
     await this.unitOfWork.withActor(actor, async (scope) => {
       const db = tenantDatabase(scope);
       await sql`SELECT revision FROM loan.workspaces WHERE workspace_id=${scope.workspaceId}::uuid FOR UPDATE`.execute(
@@ -455,11 +527,34 @@ export class PostgresLoanCloudInbox {
           campaign_id: string;
           contact_id: string;
           kind: string;
-        }>`SELECT outbound_message_id AS message_id,campaign_id,contact_id,kind FROM loan.outbound_commands WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${receipt.account_id} AND provider_message_id=${receipt.provider_message_id} UNION ALL SELECT o.outbound_message_id,a.campaign_id,t.contact_id,'RESPONSE' AS kind FROM loan.response_outbox o JOIN loan.response_turns t ON t.workspace_id=o.workspace_id AND t.turn_id=o.turn_id JOIN loan.whatsapp_admissions a ON a.workspace_id=t.workspace_id AND a.admission_id=t.admission_id WHERE o.workspace_id=${scope.workspaceId}::uuid AND o.account_id=${receipt.account_id} AND o.provider_message_id=${receipt.provider_message_id}`.execute(
+          lead_id: string;
+          trace_id: string;
+        }>`SELECT outbound_message_id AS message_id,campaign_id,contact_id,kind,lead_id,replace(command_id::text,'-','') AS trace_id FROM loan.outbound_commands WHERE workspace_id=${scope.workspaceId}::uuid AND account_id=${receipt.account_id} AND provider_message_id=${receipt.provider_message_id}
+          UNION ALL SELECT o.outbound_message_id,a.campaign_id,t.contact_id,'RESPONSE' AS kind,a.lead_id,COALESCE(i.trace_id,replace(t.turn_id::text,'-','')) AS trace_id
+          FROM loan.response_outbox o JOIN loan.response_turns t ON t.workspace_id=o.workspace_id AND t.turn_id=o.turn_id JOIN loan.whatsapp_admissions a ON a.workspace_id=t.workspace_id AND a.admission_id=t.admission_id
+          LEFT JOIN loan.whatsapp_cloud_inbox i ON i.workspace_id=a.workspace_id AND i.account_id=a.account_id AND i.provider_message_id=a.provider_message_id
+          WHERE o.workspace_id=${scope.workspaceId}::uuid AND o.account_id=${receipt.account_id} AND o.provider_message_id=${receipt.provider_message_id}`.execute(
           db,
         );
         if (!targets.rows.length) continue;
         for (const target of targets.rows) {
+          observations.push({
+            correlation: {
+              workspaceId: actor.workspaceId,
+              traceId: target.trace_id,
+              accountId: receipt.account_id,
+              providerMessageId: receipt.provider_message_id,
+              contactId: target.contact_id,
+              campaignId: target.campaign_id,
+              leadId: target.lead_id,
+            },
+            stage: "delivery",
+            outcome: receipt.status === "failed" ? "failed" : "succeeded",
+            occurredAt: receipt.occurred_at.toISOString(),
+            ...(receipt.status === "failed"
+              ? { errorCode: "LOAN_DELIVERY_FAILED" }
+              : {}),
+          });
           // Receipt state overlays the immutable transcript when it is read.
           if (target.kind === "LAUNCH" && receipt.status !== "sent") {
             const label =
@@ -483,6 +578,7 @@ export class PostgresLoanCloudInbox {
           db,
         );
     });
+    for (const event of observations) this.telemetry.record(event);
   }
 }
 

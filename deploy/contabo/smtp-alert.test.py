@@ -232,6 +232,11 @@ class SMTPAlertTests(unittest.TestCase):
             ("backupMode", "unverified private text"),
             ("metrics", {"customerEmail": "private@example.com"}),
             ("metrics", {"inboxPending": True}),
+            ("metrics", {"probeReady": 1}),
+            ("metrics", {"probeReady": "private customer text"}),
+            ("metrics", {"consecutiveFailures": 1.1}),
+            ("metrics", {"consecutiveFailures": True}),
+            ("metrics", {"probeDurationMs": -1}),
             ("metrics", {"inboxPending": 1.1}),
             ("metrics", {"inboxPending": -1}),
             ("metrics", {"inboxPending": alert.MAX_SAFE_INTEGER + 1}),
@@ -349,6 +354,7 @@ class SMTPAlertTests(unittest.TestCase):
               databaseJson: () => new Proxy({}, {get: (_target, key) => ({
                 simulatorPending: 2, simulatorOldestSeconds: 301,
                 simulatorRetrying: 1, simulatorFailed: 1,
+                inboxDeadLetter: 2, inboxUnknown: 1,
               }[key] ?? 0)}),
             }
           ).report);
@@ -368,7 +374,61 @@ class SMTPAlertTests(unittest.TestCase):
                 self.assertIn("simulatorOldestSeconds", self.smtp.message.get_content())
                 self.assertIn("simulatorRetrying", self.smtp.message.get_content())
                 self.assertIn("simulatorFailed", self.smtp.message.get_content())
+                self.assertIn("inboxDeadLetter: 2", self.smtp.message.get_content())
+                self.assertIn("inboxUnknown: 1", self.smtp.message.get_content())
+                self.assertIn(alert.ISSUE_TEXT["service_messaging-worker"], self.smtp.message.get_content())
+                self.assertIn(alert.ISSUE_TEXT["service_document-worker"], self.smtp.message.get_content())
+                self.assertIn("never automatically resend", self.smtp.message.get_content())
+                self.assertTrue({"service_messaging-worker", "service_document-worker", "inboxDeadLetter", "inboxUnknown"} <= {
+                    entry["code"] for entry in report["issues"]
+                })
         self.assertIn("backup_provider_managed", self.smtp.message.get_content())
+
+    def test_actual_independent_probe_down_and_recovery_reports_are_compatible(self):
+        # Exercise the actual report producer; fetch is fake and the SMTP client
+        # remains mocked. No host configuration, hook, timer or network is used.
+        javascript = r"""
+          const {checkPublicReadiness, uptimeTransition} = await import('../observability/external-uptime.mjs');
+          const now = Date.parse('2026-10-04T12:00:00.000Z');
+          const fail = await checkPublicReadiness('https://example.com/health/public', {
+            now: () => now,
+            fetch: async () => new Response('{"status":"not_ready"}', {
+              status: 503, headers: {'content-type': 'application/json'},
+            }),
+          });
+          let next;
+          for (let attempt = 0; attempt < 3; attempt++) next = uptimeTransition(next?.state, fail, now);
+          const down = next.report;
+          const ready = await checkPublicReadiness('https://example.com/health/public', {
+            now: () => now + 1000,
+            fetch: async () => new Response('{"status":"ready"}', {
+              headers: {'content-type': 'application/json'},
+            }),
+          });
+          const recovered = uptimeTransition(next.state, ready, now + 1000).report;
+          process.stdout.write(JSON.stringify([down, recovered]));
+        """
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", javascript],
+            cwd=Path(__file__).parent, capture_output=True, check=True, timeout=10,
+        )
+        down, recovered = json.loads(result.stdout)
+        self.assertEqual(down["metrics"]["consecutiveFailures"], 3)
+        self.assertFalse(down["metrics"]["probeReady"])
+        self.assertTrue(recovered["metrics"]["probeReady"])
+        down["issues"][0]["message"] = "private customer text and secret endpoint"
+        for report, subject in ((down, "ERROR"), (recovered, "RECOVERY")):
+            with self.subTest(subject=subject):
+                self.smtp.ehlo_responses = [250, 250]
+                self.assertEqual(self.invoke(report=report), (0, "", ""))
+                self.assertEqual(str(self.smtp.message["Subject"]), "Durbash monitor: " + subject)
+                body = self.smtp.message.get_content()
+                self.assertIn("probeReady: " + json.dumps(report["metrics"]["probeReady"]), body)
+                self.assertIn("probeDurationMs: 0", body)
+                self.assertNotIn("private customer text", body)
+                self.assertNotIn("secret endpoint", body)
+                if not report["ok"]:
+                    self.assertIn(alert.ISSUE_TEXT["external_uptime"], body)
 
     def test_invalid_cli_never_echoes_arguments(self):
         for arguments in (

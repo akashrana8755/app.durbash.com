@@ -333,7 +333,9 @@ function LoanWorkspace({
           id="loan-main"
           className={`ln-main ${page === "Inbox" ? "ln-main-inbox" : ""}`}
         >
-          {page === "Settings" && <SettingsPage />}
+          {page === "Settings" && (
+            <SettingsPage campaigns={data.campaigns} contacts={data.contacts} />
+          )}
           {page === "Profile" && <ProfilePage />}
           {page === "Dashboard" && <DashboardPage {...props} />}
           {page === "Daily work" && <DailyWorkPage {...props} />}

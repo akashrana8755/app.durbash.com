@@ -1,3 +1,5 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
+import { noopLoanTelemetry } from "../loan-observability/telemetry.js";
 import {
   assertStaffLead,
   lockStaffAccess,
@@ -143,6 +145,7 @@ export class PostgresLoanOutboundService {
         campaignId: string,
       ): Promise<string>;
     },
+    private readonly telemetry: LoanTelemetrySink = noopLoanTelemetry,
   ) {}
 
   async launch(
@@ -628,6 +631,40 @@ export class PostgresLoanOutboundService {
   }
 
   private async send(
+    actor: ActorContext,
+    input: Command,
+  ): Promise<LoanOutboundResult> {
+    const scope = {
+      workspaceId: actor.workspaceId,
+      traceId: input.commandId,
+      contactId: input.contactId,
+      campaignId: input.campaignId,
+      leadId: input.leadId,
+      jobId: input.commandId,
+    };
+    const result = await this.telemetry.run(scope, "send", () =>
+      this.dispatch(actor, input),
+    );
+    this.telemetry.record({
+      correlation: {
+        ...scope,
+        ...(result.providerMessageId
+          ? { providerMessageId: result.providerMessageId }
+          : {}),
+      },
+      stage: "delivery",
+      outcome:
+        result.status === "SENT"
+          ? "succeeded"
+          : result.status === "UNKNOWN"
+            ? "unknown"
+            : "suppressed",
+      occurredAt: new Date().toISOString(),
+    });
+    return result;
+  }
+
+  private async dispatch(
     actor: ActorContext,
     input: Command,
   ): Promise<LoanOutboundResult> {

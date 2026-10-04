@@ -40,6 +40,10 @@ on 3321 handles extraction independently. All listeners are loopback-only. See
 budgets, recovery and the Owner's **Settings → Messaging** monitor. Native Whap
 now uses the same durable ordered inbox as production WhatsApp.
 
+See [loan messaging diagnostics](loan-observability.md) for schema-67 stage
+timelines, actual AI usage and optional private metrics/trace setup. Application
+startup does not start the optional monitoring containers.
+
 Keep the same application code in both environments. Database contents,
 credentials, files and channel settings remain separate. After synchronizing
 code, apply any new migrations to the existing local database before restarting

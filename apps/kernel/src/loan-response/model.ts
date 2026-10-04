@@ -1,3 +1,8 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
+import {
+  noopLoanTelemetry,
+  observeLoanResponsesRequest,
+} from "../loan-observability/telemetry.js";
 import { OPENAI_STATELESS_RESPONSES_MODELS } from "@durbash/llm";
 import { applicationFailure } from "@durbash/shared";
 import { Type, type TSchema } from "@sinclair/typebox";
@@ -827,11 +832,13 @@ export class OpenAiLoanResponseModel implements LoanResponseModel {
   readonly #model: string;
   readonly #timeoutMs: number;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #telemetry: LoanTelemetrySink;
   constructor(options: {
     apiKey: string;
     model: string;
     timeoutMs: number;
     fetch?: typeof globalThis.fetch;
+    telemetry?: LoanTelemetrySink;
   }) {
     if (
       !/^[^\s]{20,4096}$/u.test(options.apiKey) ||
@@ -847,6 +854,7 @@ export class OpenAiLoanResponseModel implements LoanResponseModel {
     this.#model = options.model;
     this.#timeoutMs = options.timeoutMs;
     this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#telemetry = options.telemetry ?? noopLoanTelemetry;
   }
   async generate(
     context: LoanContextPackage,
@@ -865,41 +873,50 @@ export class OpenAiLoanResponseModel implements LoanResponseModel {
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         if (signal.aborted) throw modelFailure("UNAVAILABLE");
-        const response = await this.#fetch(
-          "https://api.openai.com/v1/responses",
+        const body = await observeLoanResponsesRequest(
+          this.#telemetry,
           {
-            method: "POST",
-            redirect: "error",
-            signal,
-            headers: {
-              Authorization: `Bearer ${this.#apiKey}`,
-              "Content-Type": "application/json",
-              Accept: "application/json",
-            },
-            body: JSON.stringify({
-              model: this.#model,
-              store: false,
-              stream: false,
-              max_output_tokens: 8192,
-              tools: [],
-              input,
-              text: {
-                format: {
-                  type: "json_schema",
-                  name: "loan_turn_proposal",
-                  strict: true,
-                  schema,
-                },
+            model: this.#model,
+            purpose:
+              attempt > 0 ? "repair" : continuation ? "continuation" : "reply",
+            businessRound: continuation ? 2 : 1,
+            repairAttempt: attempt,
+          },
+          () =>
+            this.#fetch("https://api.openai.com/v1/responses", {
+              method: "POST",
+              redirect: "error",
+              signal,
+              headers: {
+                Authorization: `Bearer ${this.#apiKey}`,
+                "Content-Type": "application/json",
+                Accept: "application/json",
               },
+              body: JSON.stringify({
+                model: this.#model,
+                store: false,
+                stream: false,
+                max_output_tokens: 8192,
+                tools: [],
+                input,
+                text: {
+                  format: {
+                    type: "json_schema",
+                    name: "loan_turn_proposal",
+                    strict: true,
+                    schema,
+                  },
+                },
+              }),
             }),
+          async (response) => {
+            if (!response.ok) {
+              await response.body?.cancel();
+              throw modelFailure("PROVIDER_FAILED");
+            }
+            return JSON.parse(await readBounded(response)) as unknown;
           },
         );
-        if (!response.ok) {
-          await response.body?.cancel();
-          throw modelFailure("PROVIDER_FAILED");
-        }
-        const raw = await readBounded(response);
-        const body: unknown = JSON.parse(raw);
         if (
           !record(body) ||
           body["status"] !== "completed" ||

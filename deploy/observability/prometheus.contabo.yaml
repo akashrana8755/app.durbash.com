@@ -1,0 +1,26 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    application: durbash
+    environment: production
+rule_files: ["/etc/prometheus/alerts.yaml"]
+alerting:
+  alertmanagers:
+    - static_configs: [{ targets: ["alertmanager:9093"] }]
+scrape_configs:
+  - job_name: durbash-api
+    metrics_path: /internal/metrics
+    authorization:
+      { type: Bearer, credentials_file: /run/secrets/metrics-token }
+    static_configs: [{ targets: ["api:3000"] }]
+  - job_name: durbash-messaging-worker
+    metrics_path: /internal/metrics
+    authorization:
+      { type: Bearer, credentials_file: /run/secrets/metrics-token }
+    static_configs: [{ targets: ["messaging-worker:3000"] }]
+  - job_name: durbash-document-worker
+    metrics_path: /internal/metrics
+    authorization:
+      { type: Bearer, credentials_file: /run/secrets/metrics-token }
+    static_configs: [{ targets: ["document-worker:3000"] }]

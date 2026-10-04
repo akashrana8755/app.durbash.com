@@ -1,0 +1,80 @@
+name: durbash-observability
+services:
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.159.0
+    command: ["--config=/etc/otel/config.yaml"]
+    restart: unless-stopped
+    volumes: ["./collector.yaml:/etc/otel/config.yaml:ro"]
+    ports: ["127.0.0.1:4318:4318"]
+    networks: [monitoring]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "2" }
+  tempo:
+    image: grafana/tempo:2.10.7
+    command: ["-config.file=/etc/tempo.yaml"]
+    restart: unless-stopped
+    volumes: ["./tempo.yaml:/etc/tempo.yaml:ro", "tempo_data:/var/tempo"]
+    networks: [monitoring]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    logging: *logging
+  prometheus:
+    image: prom/prometheus:v3.13.3
+    command:
+      [
+        "--config.file=/etc/prometheus/prometheus.yaml",
+        "--storage.tsdb.retention.time=14d",
+        "--storage.tsdb.retention.size=1GB",
+      ]
+    restart: unless-stopped
+    volumes:
+      [
+        "./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro",
+        "./alerts.yaml:/etc/prometheus/alerts.yaml:ro",
+        "./secrets/metrics-token:/run/secrets/metrics-token:ro",
+        "prometheus_data:/prometheus",
+      ]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [monitoring]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    logging: *logging
+  grafana:
+    image: grafana/grafana:13.1.6
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: durbash-owner
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set a strong private Grafana password}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports: ["127.0.0.1:3300:3000"]
+    volumes:
+      [
+        "grafana_data:/var/lib/grafana",
+        "./grafana/provisioning:/etc/grafana/provisioning:ro",
+        "./grafana/dashboards:/var/lib/grafana/dashboards:ro",
+      ]
+    networks: [monitoring]
+    read_only: true
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    logging: *logging
+networks:
+  monitoring: {}
+volumes:
+  tempo_data: {}
+  prometheus_data: {}
+  grafana_data: {}

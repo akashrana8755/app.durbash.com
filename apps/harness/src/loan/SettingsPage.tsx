@@ -5,7 +5,13 @@ import { MessagingPage } from "./MessagingPage";
 import { loanPageHref, useLoanLocation } from "./navigation";
 import "./AIProviderPage.css";
 
-export function SettingsPage() {
+export function SettingsPage({
+  campaigns = [],
+  contacts = [],
+}: {
+  campaigns?: { id: string; name: string }[];
+  contacts?: { id: string; name: string }[];
+}) {
   const staff = useStaff();
   const { params } = useLoanLocation();
   const tab = params.get("tab");
@@ -44,7 +50,7 @@ export function SettingsPage() {
         </a>
       </nav>
       {messaging ? (
-        <MessagingPage />
+        <MessagingPage campaigns={campaigns} contacts={contacts} />
       ) : provider ? (
         <AIProviderPage />
       ) : connections ? (

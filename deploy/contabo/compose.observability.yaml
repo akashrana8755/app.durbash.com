@@ -1,0 +1,107 @@
+# Optional production overlay; never started by the ordinary deployment.
+# Absolute paths also work when the first compose file is /opt/durbash-loan/compose.yaml.
+# Keep monitoring-secrets 0700. Mount individual 0644 secret files read-only so
+# each non-root container can read its file without host users traversing the directory.
+services:
+  api:
+    networks: [monitoring]
+  messaging-worker:
+    networks: [monitoring]
+  document-worker:
+    networks: [monitoring]
+  collector:
+    extends:
+      file: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/compose.yaml
+      service: collector
+    volumes:
+      - type: bind
+        source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/collector.yaml
+        target: /etc/otel/config.yaml
+        read_only: true
+        bind: { create_host_path: false }
+  tempo:
+    extends:
+      file: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/compose.yaml
+      service: tempo
+    volumes:
+      - type: bind
+        source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/tempo.yaml
+        target: /etc/tempo.yaml
+        read_only: true
+        bind: { create_host_path: false }
+  prometheus:
+    extends:
+      file: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/compose.yaml
+      service: prometheus
+    volumes:
+      - type: bind
+        source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/prometheus.contabo.yaml
+        target: /etc/prometheus/prometheus.yaml
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/alerts.yaml
+        target: /etc/prometheus/alerts.yaml
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${DURBASH_METRICS_TOKEN_FILE:-/opt/durbash-loan/monitoring-secrets/metrics-token}
+        target: /run/secrets/metrics-token
+        read_only: true
+        bind: { create_host_path: false }
+  alertmanager:
+    image: prom/alertmanager:v0.34.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yaml
+      - --storage.path=/alertmanager
+      - --data.retention=120h
+      - --cluster.listen-address=
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/alertmanager.yaml
+        target: /etc/alertmanager/alertmanager.yaml
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${ALERTMANAGER_SMTP_PASSWORD_FILE:-/opt/durbash-loan/monitoring-secrets/smtp-password}
+        target: /run/secrets/smtp-password
+        read_only: true
+        bind: { create_host_path: false }
+      - alertmanager_data:/alertmanager
+    # Only this service joins an additional network for outbound SMTP.
+    networks: [monitoring, notification-egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 100
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "2" }
+  grafana:
+    extends:
+      file: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/compose.yaml
+      service: grafana
+    environment:
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - type: bind
+        source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/grafana/provisioning
+        target: /etc/grafana/provisioning
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${DURBASH_OBSERVABILITY_CONFIG_DIR:-/opt/durbash-loan/source/deploy/observability}/grafana/dashboards
+        target: /var/lib/grafana/dashboards
+        read_only: true
+        bind: { create_host_path: false }
+networks:
+  monitoring: { internal: true }
+  notification-egress: {}
+volumes:
+  tempo_data: {}
+  prometheus_data: {}
+  grafana_data: {}
+  alertmanager_data: {}

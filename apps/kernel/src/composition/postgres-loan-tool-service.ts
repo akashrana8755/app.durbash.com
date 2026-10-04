@@ -1,3 +1,5 @@
+import type { LoanTelemetrySink } from "../loan-observability/contracts.js";
+import { noopLoanTelemetry } from "../loan-observability/telemetry.js";
 import { Value } from "@sinclair/typebox/value";
 import { sql } from "kysely";
 import {
@@ -131,9 +133,40 @@ export class PostgresLoanToolService {
       context: LoanContextPackage,
       scope: TenantScope,
     ) => Promise<void>,
+    private readonly telemetry: LoanTelemetrySink = noopLoanTelemetry,
   ) {}
 
   async execute(
+    actor: ActorContext,
+    context: LoanContextPackage,
+    proposal: LoanTurnOutput,
+    executionId: string,
+    leaseToken: string,
+    options?: { turnId: string; round: 2 },
+  ): Promise<LoanToolExecutionResult> {
+    return this.telemetry.run(
+      {
+        workspaceId: actor.workspaceId,
+        traceId: actor.traceId,
+        contactId: context.identity.contactId,
+        campaignId: context.identity.campaignId,
+        leadId: context.identity.leadId,
+        turnId: options?.turnId ?? executionId,
+      },
+      "tools",
+      () =>
+        this.executeBatch(
+          actor,
+          context,
+          proposal,
+          executionId,
+          leaseToken,
+          options,
+        ),
+    );
+  }
+
+  private async executeBatch(
     actor: ActorContext,
     context: LoanContextPackage,
     proposal: LoanTurnOutput,

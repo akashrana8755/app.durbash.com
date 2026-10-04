@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { createLoanTelemetry } from "../loan-observability/telemetry.js";
+import type { LoanProviderCallObservation } from "../loan-observability/contracts.js";
 import {
   createLoanDocumentExtractor,
   LOAN_EXTRACTION_LIMITS,
@@ -65,6 +67,11 @@ function response(value: unknown = wire()): Response {
   }
   return Response.json({
     status: "completed",
+    usage: {
+      input_tokens: 500,
+      output_tokens: 100,
+      input_tokens_details: { cached_tokens: 0 },
+    },
     output: [
       {
         type: "message",
@@ -104,18 +111,16 @@ describe("reviewable document classification", () => {
     ],
   };
   it("retains grounded OCR text and raw fields when an unknown document type contains unsupported structured fields", async () => {
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(
-        response({
-          pages: [{ pageNumber: 1, text: pageText }],
-          fields: [
-            { label: "Monthly income", value: "INR 120,000", pageNumber: 1 },
-          ],
-          warnings: [],
-          documentData: rejected,
-        }),
-      );
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      response({
+        pages: [{ pageNumber: 1, text: pageText }],
+        fields: [
+          { label: "Monthly income", value: "INR 120,000", pageNumber: 1 },
+        ],
+        warnings: [],
+        documentData: rejected,
+      }),
+    );
     const result = await new OpenAiLoanDocumentExtractor(config, {
       fetch: request,
     }).extract(input());
@@ -147,18 +152,16 @@ describe("reviewable document classification", () => {
     ).toBe(true);
   });
   it("still rejects OCR literal fields that are not present in the transcription", async () => {
-    const request = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(
-        response({
-          pages: [{ pageNumber: 1, text: pageText }],
-          fields: [
-            { label: "Monthly income", value: "INR 999,999", pageNumber: 1 },
-          ],
-          warnings: [],
-          documentData: rejected,
-        }),
-      );
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      response({
+        pages: [{ pageNumber: 1, text: pageText }],
+        fields: [
+          { label: "Monthly income", value: "INR 999,999", pageNumber: 1 },
+        ],
+        warnings: [],
+        documentData: rejected,
+      }),
+    );
     await expect(
       new OpenAiLoanDocumentExtractor(config, { fetch: request }).extract(
         input(),
@@ -168,6 +171,100 @@ describe("reviewable document classification", () => {
 });
 
 describe("loan document native extraction", () => {
+  it("accounts separately for scan extraction, native classification and later structured extraction", async () => {
+    const calls: LoanProviderCallObservation[] = [];
+    const telemetry = createLoanTelemetry({
+      serviceRole: "document-worker",
+      sink: {
+        record() {},
+        observeProviderCall(call) {
+          calls.push(call);
+        },
+        async flush() {},
+      },
+    });
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response())
+      .mockImplementation(async () =>
+        response({
+          sections: [
+            {
+              documentType: "other",
+              status: "NEEDS_REVIEW",
+              pageNumbers: [1],
+              classificationEvidence: [],
+              fields: [],
+            },
+          ],
+        }),
+      );
+    const extractor = createLoanDocumentExtractor(
+      { openai: config },
+      { fetch: request, telemetry },
+    );
+    await telemetry.withCorrelation(
+      {
+        workspaceId: "workspace",
+        traceId: "11111111111141118111111111111111",
+        jobId: "extraction-job",
+      },
+      async () => {
+        const scan = await extractor.extract(input());
+        await extractor.structureExisting!(scan);
+        await extractor.extract(input(pdf([text]), "application/pdf"));
+      },
+    );
+    expect(calls.map((call) => call.purpose)).toEqual([
+      "document-extraction",
+      "document-structure",
+      "document-classification",
+    ]);
+    expect(
+      calls.every((call) => call.correlation?.jobId === "extraction-job"),
+    ).toBe(true);
+    expect(telemetry.snapshot()).toMatchObject({
+      inputTokens: 1500,
+      outputTokens: 300,
+      usageMissingCalls: 0,
+    });
+    expect(JSON.stringify(calls)).not.toContain("Rahul");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("retains usage from a billed OCR response even when local document validation rejects it", async () => {
+    const calls: LoanProviderCallObservation[] = [];
+    const telemetry = createLoanTelemetry({
+      serviceRole: "document-worker",
+      sink: {
+        record() {},
+        observeProviderCall(call) {
+          calls.push(call);
+        },
+        async flush() {},
+      },
+    });
+    const extractor = new OpenAiLoanDocumentExtractor(config, {
+      fetch: async () => response({ pages: [] }),
+      telemetry,
+    });
+    await expect(
+      telemetry.withCorrelation(
+        {
+          workspaceId: "workspace",
+          traceId: "11111111111141118111111111111111",
+        },
+        () => extractor.extract(input()),
+      ),
+    ).rejects.toMatchObject({ code: "EXTRACTION_INVALID_RESPONSE" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      usage: { inputTokens: 500, outputTokens: 100, cachedInputTokens: 0 },
+      attempted: true,
+      httpStatus: 200,
+    });
+  });
+
   it("keeps native page provenance without cloud configuration", async () => {
     const request = vi.fn<typeof fetch>();
     const bytes = pdf([text, "Loan purpose: Purchase a residential property"]);

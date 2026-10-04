@@ -39,14 +39,15 @@ QUEUE_METRICS = frozenset(
     "simulatorPending simulatorOldestSeconds simulatorRetrying simulatorFailed "
     "inboxRetrying launchPending launchOldestSeconds launchPartial launchRetrying "
     "followupDue followupOldestSeconds followupPaused followupUnknown "
-    "inboxPending inboxOldestSeconds admissionFailed outgoingPending "
+    "inboxPending inboxOldestSeconds inboxDeadLetter inboxUnknown admissionFailed outgoingPending "
     "outgoingOldestSeconds outgoingUnknown deliveryFailed extractionPending "
     "extractionOldestSeconds extractionFailed publicationPending "
     "publicationOldestSeconds publicationFailed receiptsPending "
     "receiptsOldestSeconds".split()
 )
-INTEGER_METRICS = QUEUE_METRICS | {"stackFreeBytes", "backupFreeBytes"}
-DECIMAL_METRICS = frozenset({"stackFreePercent", "backupFreePercent", "backupAgeHours"})
+INTEGER_METRICS = QUEUE_METRICS | {"stackFreeBytes", "backupFreeBytes", "consecutiveFailures"}
+DECIMAL_METRICS = frozenset({"stackFreePercent", "backupFreePercent", "backupAgeHours", "probeDurationMs"})
+BOOLEAN_METRICS = frozenset({"probeReady"})
 
 # Incoming issue.message is deliberately never copied into an email. These are
 # the fixed codes emitted by monitor.mjs; unknown fields and codes fail closed.
@@ -65,11 +66,14 @@ ISSUE_TEXT = {
     "queue_check": "Read-only queue aggregates could not be read.",
     "extraction_backlog": "Document extraction exceeded its age threshold.",
     "unknown_delivery": "Unknown delivery needs operator reconciliation; do not resend.",
+    "inboxDeadLetter": "A failed customer message is blocking later messages; review Settings > Messaging.",
+    "inboxUnknown": "Uncertain delivery is blocking later customer messages; reconcile before releasing, never automatically resend.",
+    "external_uptime": "The independent public API/database readiness probe failed repeatedly; check application availability, DNS and TLS.",
     "alert_hook_unconfigured": "An external alert hook is not configured.",
     "monitor_state_or_hook": "Monitor state persistence or alert delivery failed.",
     "invocation": "The monitor invocation was invalid.",
 }
-for _service in ("postgres", "api", "knowledge-worker", "web"):
+for _service in ("postgres", "api", "messaging-worker", "document-worker", "knowledge-worker", "web"):
     ISSUE_TEXT["service_" + _service] = "Required service is missing, stopped or unhealthy."
 for _metric in (
     "simulatorOldestSeconds",
@@ -188,8 +192,11 @@ def read_report(source):
     )
     datetime.datetime.strptime(checked_at, "%Y-%m-%dT%H:%M:%S.%fZ")
     metrics = report["metrics"]
-    require(isinstance(metrics, dict) and set(metrics) <= INTEGER_METRICS | DECIMAL_METRICS)
+    require(isinstance(metrics, dict) and set(metrics) <= INTEGER_METRICS | DECIMAL_METRICS | BOOLEAN_METRICS)
     for name, value in metrics.items():
+        if name in BOOLEAN_METRICS:
+            require(type(value) is bool)
+            continue
         require(type(value) in (int, float) and math.isfinite(value) and 0 <= value <= MAX_SAFE_INTEGER)
         if name in INTEGER_METRICS:
             require(type(value) is int)

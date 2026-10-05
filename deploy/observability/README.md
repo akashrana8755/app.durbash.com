@@ -6,6 +6,9 @@ private Grafana access and an SMTP alert/resolution test passed; mailbox deliver
 was not independently verified. See the
 [deployment evidence](../contabo/releases/20261004-observability-deployed.md) for
 the app release, monitoring revision record and remaining limits.
+The [5 October Grafana query fix](../contabo/releases/20261005-grafana-queries-fixed.md)
+records the subsequent configuration-only deployment and verified token/denial
+panel rendering.
 
 These services are not started by a base-only application deployment or local
 LaunchAgents. Configuration alone does not establish running services or

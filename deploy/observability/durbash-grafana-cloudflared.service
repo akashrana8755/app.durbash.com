@@ -1,0 +1,53 @@
+# Dedicated remotely managed Grafana tunnel. Configure the Access-protected
+# hostname in Cloudflare; this service deliberately retains host networking.
+[Unit]
+Description=Durbash Grafana Cloudflare Tunnel
+Documentation=https://developers.cloudflare.com/tunnel/reference/run-parameters/ https://systemd.io/CREDENTIALS/
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=notify
+NotifyAccess=main
+DynamicUser=yes
+LoadCredential=tunnel-token:/etc/durbash-cloudflared/tunnel-token
+UnsetEnvironment=TUNNEL_TOKEN TUNNEL_TOKEN_FILE
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20242 run --token-file %d/tunnel-token
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=120s
+TimeoutStopSec=45s
+UMask=0077
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=256M
+TasksMax=128
+LimitNOFILE=8192
+StandardOutput=journal
+StandardError=journal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+
+[Install]
+WantedBy=multi-user.target

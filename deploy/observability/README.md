@@ -199,8 +199,7 @@ separate `grafana-access` bridge so Docker can publish its host loopback port
 binding remains `127.0.0.1:3300`, without a public listener. Collector has no
 production host port: API and workers export to `collector:4318` over the internal
 network. The standalone local stack still publishes Collector on loopback port 4318.
-No public Grafana domain or DNS change is needed. Reach Grafana through an
-authorized SSH tunnel, for example:
+An SSH tunnel remains available for the local HTTP configuration, for example:
 
 ```sh
 ssh -N -L 3300:127.0.0.1:3300 operator@169.58.149.126
@@ -221,6 +220,89 @@ privately in
 with file mode 0600 and parent mode 0700. Do not copy that file into a release or
 source control. The provisioned dashboard refresh is 30 seconds; the earlier
 15-second value was unsupported by Grafana's refresh dropdown.
+
+## Protected Grafana hostname
+
+The approved custom hostname is `https://grafana.durbash.com`, protected by
+Cloudflare Access with Auth0 and an explicit allow policy for `akash@durbash.com`.
+Keep Grafana's own login enabled. Access does not inherit Durbash's database staff
+roles, and a successfully authenticated Auth0 user is not automatically an Owner.
+This repository change prepares the settings; record actual hostname/tunnel/login
+acceptance separately after installation.
+The [5 October preparation record](../contabo/releases/20261005-grafana-domain-prepared.md)
+records the installed but inactive connector service and pending Cloudflare/Owner steps.
+
+For that activation, set these non-secret values in the protected deployment
+`.env` and recreate only Grafana using the active immutable monitoring bundle:
+
+```dotenv
+GRAFANA_DOMAIN=grafana.durbash.com
+GRAFANA_ROOT_URL=https://grafana.durbash.com/
+GRAFANA_COOKIE_SECURE=true
+```
+
+Unset values preserve the existing HTTP loopback URL and non-secure local cookie
+behavior. With secure cookies enabled, use the external HTTPS hostname to sign in;
+an HTTP SSH tunnel is not the normal login path. The public URL setting does not
+change Grafana's HTTP origin listener or publish another host port. See
+[Grafana configuration](https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/).
+
+Run a dedicated server-side `cloudflared` connector under systemd on the VPS host,
+forwarding only `grafana.durbash.com` to `http://127.0.0.1:3300`. Create the Access
+application/policy before publishing the route. Enable **Protect with Access** on
+that hostname and require its Access application audience and team name, so
+`cloudflared` validates the Access JWT before proxying. Scope this check to the
+Grafana hostname rule, rather than a global ingress default. Reject unmatched
+hostnames. Use the existing Auth0 tenant with a separate Access integration/client;
+preserve Durbash's current application callbacks and credentials.
+
+The supplied [dedicated systemd unit](durbash-grafana-cloudflared.service) uses
+`DynamicUser` and `LoadCredential`, not a token environment variable. Store the
+source token outside the release at `/etc/durbash-cloudflared/tunnel-token`, a
+root-owned regular file at mode 0600 inside a root-owned directory at mode 0700.
+Systemd reads it as root and exposes a read-only runtime copy to the service;
+`--token-file %d/tunnel-token` names that copy without putting the value in command
+arguments. Any separate non-secret connector environment also belongs outside
+source; this template does not require one. Rotating the source token requires a
+connector restart to reload the credential.
+
+The unit drops capabilities, uses a read-only system/private temporary directory,
+and bounds memory, tasks and log rate. It retains the host network for the
+loopback origin, DNS and outbound Cloudflare connections. IPv4/IPv6, Unix sockets
+and Netlink interface discovery remain allowed. Its own metrics listener binds
+only `127.0.0.1:20242`; reserve that port or adapt it deliberately. This HTTP-only
+connector does not need ICMP/raw-socket capability. Automatic binary updates are
+disabled; update the verified installation through the operator's normal release
+process.
+
+Use systemd 252 or newer and a verified cloudflared release supporting token files
+(2025.4.0 or newer). Confirm `/usr/bin/cloudflared` is the installed executable.
+After the Access application and tunnel have been configured, validate on the
+Linux host before enabling the dedicated unit:
+
+```sh
+systemd-analyze verify /absolute/source/deploy/observability/durbash-grafana-cloudflared.service
+```
+
+Install that unit as `durbash-grafana-cloudflared.service` without replacing an
+unrelated existing `cloudflared.service`. Start it, verify connection/readiness and
+the access checks below, then enable it at boot. Inspect only ordinary logs;
+debug request-header logging can disclose access credentials. See
+[systemd credentials](https://systemd.io/CREDENTIALS/),
+[Cloudflare run parameters](https://developers.cloudflare.com/tunnel/reference/run-parameters/)
+and [Access origin validation](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access-settings).
+
+Zero Trust Free activation is currently awaiting the owner's checkout handoff.
+This unit is a prepared template, not evidence of an installed connector or
+activated protected hostname.
+
+Keep the existing loopback port 3300 binding and all other monitoring services private;
+no Mailcow ingress change or public origin port is needed. Verify an anonymous
+visitor reaches Access, another email is denied, and the allowed Owner can pass
+Auth0 then Grafana login and load the dashboard. Confirm direct VPS port 3300 is
+unreachable and Prometheus/Tempo/Collector/Alertmanager remain unexposed. Retain
+the previous Grafana environment/bundle for recovery; do not record activation
+from configuration validation alone.
 
 ## Independent public uptime — active
 

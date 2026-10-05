@@ -93,8 +93,20 @@ the notification smoke test separately.
 
 Grafana joins a dedicated `grafana-access` bridge to permit Docker's loopback
 publication on `127.0.0.1:3300`; an internal-only network cannot publish that port.
-Use an authorized SSH tunnel and the private `durbash-owner` Grafana login. A
-public Grafana domain is unnecessary. Production Collector, Tempo and Prometheus
+The local HTTP configuration uses an authorized SSH tunnel and the private
+`durbash-owner` Grafana login. The approved external option is
+`https://grafana.durbash.com` through a host-systemd Cloudflare Tunnel to that
+loopback listener, with Cloudflare Access using Auth0 and an explicit allow policy
+for `akash@durbash.com`. Keep Grafana's own login; Access does not inherit Durbash
+staff roles. The hostname must require Access JWT validation at the connector.
+The prepared dedicated unit uses `DynamicUser` and `LoadCredential`: its source
+token stays root-owned outside source control at mode 0600 in a 0700 directory,
+and systemd passes a service-only runtime copy through `--token-file`. Host
+networking remains available for DNS, outbound Cloudflare and loopback port 3300; the
+filesystem/capabilities remain restricted. Configure Grafana's HTTPS root URL and secure cookies for that
+deployment; the defaults preserve local HTTP use. See the
+[protected hostname procedure](../../deploy/observability/README.md#protected-grafana-hostname)
+and record actual access acceptance separately. Production Collector, Tempo and Prometheus
 remain internal, without published ports. Application processes export traces to
 `collector:4318` over the internal network. The standalone local stack retains
 Collector's loopback port 4318 publication. Alertmanager has no published port and uses

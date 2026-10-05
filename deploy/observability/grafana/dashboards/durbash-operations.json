@@ -221,6 +221,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Actual token usage / minute",
+      "description": "Provider-reported token usage per minute, averaged over five minutes. Cached input is a subset of input tokens; do not add it to input as extra usage.",
       "datasource": {
         "type": "prometheus",
         "uid": "durbash-prometheus"
@@ -234,8 +235,18 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (__name__) (rate({__name__=~\"durbash_ai_(input|output|cached_input)_tokens_total\"}[5m])) * 60",
-          "legendFormat": "{{purpose}} {{status}} {{stage}} {{outcome}}"
+          "expr": "sum(rate(durbash_ai_input_tokens_total[5m])) * 60",
+          "legendFormat": "Input tokens"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(durbash_ai_output_tokens_total[5m])) * 60",
+          "legendFormat": "Output tokens"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(durbash_ai_cached_input_tokens_total[5m])) * 60",
+          "legendFormat": "Cached input tokens"
         }
       ],
       "fieldConfig": {
@@ -255,6 +266,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Unknown usage and denied requests",
+      "description": "Rolling one-hour counts: calls without usable provider token usage, and dispatch attempts denied by the local quota gate before reaching the provider. Provider throttling is counted separately.",
       "datasource": {
         "type": "prometheus",
         "uid": "durbash-prometheus"
@@ -268,8 +280,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by(__name__) (increase({__name__=~\"durbash_ai_(usage_missing_calls|quota_denied_calls)_total\"}[1h]))",
-          "legendFormat": "{{purpose}} {{status}} {{stage}} {{outcome}}"
+          "expr": "sum(increase(durbash_ai_usage_missing_calls_total[1h]))",
+          "legendFormat": "Unknown usage (last hour)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(durbash_ai_quota_denied_calls_total[1h]))",
+          "legendFormat": "Denied requests (last hour)"
         }
       ],
       "fieldConfig": {

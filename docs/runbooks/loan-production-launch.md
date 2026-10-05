@@ -65,7 +65,12 @@ production-host delivery test were completed during the initial deployment. A lo
 single TEST delivery succeeded on 2026-09-28; the exact message was verified in
 the recipient inbox using read-only IMAP. Both protocols verified TLS certificates.
 The production monitor is installed and enabled; the deployment record contains
-the host verification. Keep Meta live sending disabled until the launch gates
+the host verification. Independent UptimeRobot monitor 804173821 is active as of
+5 October 2026 with an initial UP, a five-minute readiness keyword check and free
+email alerts to `akashrana8755@gmail.com`. Its built-in test submission was
+accepted; inbox delivery and incident/recovery behavior were not verified. See
+the [external uptime record](../../deploy/contabo/releases/20261005-external-uptime.md).
+Keep Meta live sending disabled until the launch gates
 and real messaging rehearsal pass. Application deployment and hosted simulator
 testing do not authorize real customer campaigns.
 

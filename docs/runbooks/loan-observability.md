@@ -8,8 +8,11 @@ verified. See the
 [production evidence](../../deploy/contabo/releases/20261004-observability-deployed.md)
 for the immutable application release and final monitoring revision record.
 
-Independent external uptime remains pending because the UptimeRobot account still
-requires sign-in. The existing Contabo host monitor and its prior SMTP acceptance
+UptimeRobot monitor 804173821 is active outside the VPS as of 5 October 2026, with
+an initial UP and free email notifications enabled. Its built-in test submission
+succeeded; inbox receipt and incident/recovery behavior were not verified. See the
+[external uptime record](../../deploy/contabo/releases/20261005-external-uptime.md).
+The existing Contabo host monitor and its prior SMTP acceptance
 remain separate from the new observability stack. Adding configuration alone does
 not deploy these services or establish delivered notifications.
 
@@ -99,11 +102,18 @@ only its separate notification-egress bridge for SMTP.
 See the [deployment setup](../../deploy/observability/README.md) for the exact
 environment paths and lifecycle commands.
 
-UptimeRobot is selected for independent external uptime; account sign-in is
-pending. Its monitor and notifications are not activated until configuration and
-acceptance are recorded. Target `/health/public`, verify backend-ready JSON and
-test alert/recovery notifications. The supplied separate-host probe is an
-alternative, and no independent host is established by adding its files.
+UptimeRobot monitor 804173821, **Durbash — Production readiness**, targets
+`https://app.durbash.com/health/public` outside the VPS. Its unauthenticated GET
+requires the exact case-sensitive substring `"status":"ready"`, checks every 300
+seconds, times out after 5 seconds and does not follow redirects. The saved
+free-plan healthy-code default is 2xx and 3xx; this is a keyword check, not an exact
+JSON parser or custom exact-200 status rule. A missing keyword starts an incident.
+The external dashboard confirmed Up with a 464 ms initial response and zero
+incidents. Free email alerts are enabled for `akashrana8755@gmail.com`; the built-in
+test was accepted at 2026-10-05T06:01:53Z. No paid seat was purchased. Inbox receipt
+was not verified, and no production outage or incident/recovery test was performed.
+The independent server SMTP destination remains `alert@durbash.com`. The supplied
+separate-host probe remains an alternative; it was not installed by this setup.
 
 ## Owner workflow
 
@@ -299,4 +309,7 @@ A database dump, private-file/catalog recovery snapshot and SHA256 evidence were
 captured under the release's `before-upgrade` directory, and the database RLS
 catalog audit passed. Production business counts were unchanged. Local Whap,
 provider/staff settings and application data were untouched. No Git push was
-performed. UptimeRobot sign-in and external monitor activation remain outstanding.
+performed. At this 4 October acceptance, UptimeRobot setup was outstanding. The
+[5 October external uptime record](../../deploy/contabo/releases/20261005-external-uptime.md)
+records its subsequently active monitor, accepted test submission and remaining
+notification evidence limits.

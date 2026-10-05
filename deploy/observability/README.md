@@ -15,20 +15,23 @@ for Owner diagnostics, actual usage semantics and privacy/retention limits.
 
 Local schema-67 diagnostics and a real Whap/OpenAI response were also accepted on
 4 October 2026; see the runbook's separate local evidence. Local Whap, provider,
-staff settings and application data were preserved. Independent external uptime
-remains pending: the UptimeRobot account still requires sign-in, and no monitor
-has been activated.
+staff settings and application data were preserved. UptimeRobot monitor 804173821
+is now active outside the VPS, with an initial UP result and free email
+notifications enabled. The built-in test submission succeeded; inbox receipt and
+incident/recovery behavior were not verified. See the
+[external uptime record](../contabo/releases/20261005-external-uptime.md).
 
 ## Components and boundaries
 
-| Component          | Configuration                                    | Access and retention                                                                                               |
-| ------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| Collector          | `collector.yaml`                                 | Production OTLP HTTP 4318 stays on the internal network; standalone local stack publishes host loopback port 4318. |
-| Tempo              | `tempo.yaml`                                     | Private Docker network; trace blocks retained for 336 hours, with persistent volume.                               |
-| Prometheus         | `prometheus.yaml` or `prometheus.contabo.yaml`   | Private Docker network; scrape/evaluate every 15 seconds, retain 14 days or up to 1 GB.                            |
-| Grafana            | `grafana/provisioning`, `grafana/dashboards`     | Host loopback port 3300; `durbash-owner` admin, required private password; anonymous access and signup disabled.   |
-| Alertmanager       | Contabo overlay and `alertmanager.yaml`          | Private port 9093 with no host publication; persistent notification state retained for 120 hours.                  |
-| Independent uptime | `external-uptime.mjs` and supplied systemd units | Another host/network; every minute, three consecutive failures before down notification.                           |
+| Component                | Configuration                                    | Access and retention                                                                                               |
+| ------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| Collector                | `collector.yaml`                                 | Production OTLP HTTP 4318 stays on the internal network; standalone local stack publishes host loopback port 4318. |
+| Tempo                    | `tempo.yaml`                                     | Private Docker network; trace blocks retained for 336 hours, with persistent volume.                               |
+| Prometheus               | `prometheus.yaml` or `prometheus.contabo.yaml`   | Private Docker network; scrape/evaluate every 15 seconds, retain 14 days or up to 1 GB.                            |
+| Grafana                  | `grafana/provisioning`, `grafana/dashboards`     | Host loopback port 3300; `durbash-owner` admin, required private password; anonymous access and signup disabled.   |
+| Alertmanager             | Contabo overlay and `alertmanager.yaml`          | Private port 9093 with no host publication; persistent notification state retained for 120 hours.                  |
+| Independent uptime       | UptimeRobot monitor 804173821                    | Active external keyword check every 300 seconds; free account email alerts enabled; test submission accepted.      |
+| Alternative uptime probe | `external-uptime.mjs` and supplied systemd units | Another host/network; every minute, three consecutive failures before down notification.                           |
 
 Provisioned Grafana data sources point to Prometheus and Tempo on the private
 network. The templates have persistent volumes and process memory/log bounds;
@@ -216,13 +219,23 @@ with file mode 0600 and parent mode 0700. Do not copy that file into a release o
 source control. The provisioned dashboard refresh is 30 seconds; the earlier
 15-second value was unsupported by Grafana's refresh dropdown.
 
-## Independent public uptime setup — pending
+## Independent public uptime — active
 
-UptimeRobot is the selected external service, but account sign-in is still pending.
-Do not record its monitor or notifications as activated. Configure an HTTPS
-monitor for `https://app.durbash.com/health/public` and verify a backend-ready
-response and alert/recovery delivery after sign-in. A generic HTTP 200 from the
-SPA does not establish backend readiness.
+UptimeRobot monitor 804173821, **Durbash — Production readiness**, was created
+on 5 October 2026 for `https://app.durbash.com/health/public`. It uses an
+unauthenticated GET every 300 seconds with a five-second timeout, redirects off,
+and a required exact case-sensitive substring `"status":"ready"`; a missing
+keyword starts an incident. The free-plan healthy-code default is 2xx and 3xx,
+rather than a custom exact-200 rule. The response keyword prevents an ordinary
+SPA page from passing the configured check.
+
+The external dashboard showed **Up**, a 464 ms initial response and zero incidents
+after the final save. The owner selected free email alerts to
+`akashrana8755@gmail.com`; the monitor saved with Akash Rana attached. A built-in
+test returned **Test notification sent** at 2026-10-05T06:01:53Z. Inbox receipt was
+not checked, and no production outage or incident/recovery notification test was
+performed. Server SMTP alerts remain addressed to `alert@durbash.com` separately.
+See the [saved settings and acceptance limits](../contabo/releases/20261005-external-uptime.md).
 
 The supplied separate-host probe remains an alternative when a managed uptime
 service is not used. Its preparation does not establish a second monitoring host.

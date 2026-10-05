@@ -127,8 +127,12 @@ use an authorized SSH tunnel rather than adding a public domain. Production
 Collector, Tempo and Prometheus remain internal with no published ports. API and
 workers export to `collector:4318` over the internal network. The operational helper intentionally
 checks the base application's expected services, so separately verify all
-monitoring services, scrapes, traces and alert/recovery delivery. UptimeRobot is
-selected for independent uptime, with sign-in and activation still pending.
+monitoring services, scrapes, traces and alert/recovery delivery. UptimeRobot
+monitor 804173821 is active as of 5 October 2026 for the public readiness keyword
+check, with an initial UP, free email alerts to `akashrana8755@gmail.com` and an
+accepted built-in test submission. Inbox receipt and incident/recovery behavior
+remain unverified. See the
+[external uptime evidence](releases/20261005-external-uptime.md).
 
 Install the current inner web configuration with the web image and the additive
 `mailcow-app.conf` at the ingress path. Validate nginx before reloading:

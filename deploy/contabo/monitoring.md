@@ -174,8 +174,12 @@ alone does not trigger a new alert. Without a hook, every check still appears in
 the journal and the report clearly says external alerts remain unconfigured.
 A first run without warnings or errors does not send an alert; the provider
 backup warning is reported once and deduplicated while unchanged. A local timer cannot notify when the
-whole VPS is down. UptimeRobot is selected for independent availability monitoring;
-account sign-in and monitor/notification acceptance remain pending.
+whole VPS is down. UptimeRobot monitor 804173821 is active as of 5 October 2026 for
+an independent external readiness keyword check every 300 seconds. Its first UP
+was confirmed, free email alerts to `akashrana8755@gmail.com` were enabled, and a
+built-in test submission was accepted. Inbox receipt and incident/recovery behavior
+remain unverified; see the
+[external uptime record](releases/20261005-external-uptime.md).
 
 ## Private observability overlay
 

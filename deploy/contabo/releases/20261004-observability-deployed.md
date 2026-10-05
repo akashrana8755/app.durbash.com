@@ -92,10 +92,12 @@ SMTP accepted a test alert addressed to `alert@durbash.com`, and its resolution
 was submitted. The recipient mailbox inbox was not independently verified, so
 this records SMTP acceptance rather than confirmed inbox delivery.
 
-## Outstanding acceptance
+## Outstanding acceptance at this deployment
 
-UptimeRobot still requires account sign-in. No independent external monitor is
-active yet. Complete the `/health/public` monitor and test external alert/recovery
-notifications before recording uptime coverage as finished. The same-host
-collector, scrape stack and timer cannot independently detect a complete VPS
-outage.
+At the 4 October deployment, UptimeRobot still required sign-in and no independent
+external monitor was active. The [5 October external uptime record](20261005-external-uptime.md)
+now records monitor 804173821 active with a first UP, free account email alerts and
+an accepted built-in test submission. Inbox receipt and incident/recovery behavior
+remain unverified. This later setup does not change the historical
+application or SMTP evidence above. The same-host collector, scrape stack and
+timer cannot independently detect a complete VPS outage.

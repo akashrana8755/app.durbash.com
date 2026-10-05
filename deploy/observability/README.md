@@ -9,6 +9,9 @@ the app release, monitoring revision record and remaining limits.
 The [5 October Grafana query fix](../contabo/releases/20261005-grafana-queries-fixed.md)
 records the subsequent configuration-only deployment and verified token/denial
 panel rendering.
+The [5 October protected Grafana hostname deployment](../contabo/releases/20261005-grafana-domain-deployed.md)
+records the active `https://grafana.durbash.com` route, successful Owner sign-in
+through Auth0 and Grafana, and the remaining access-test limits.
 
 These services are not started by a base-only application deployment or local
 LaunchAgents. Configuration alone does not establish running services or
@@ -26,15 +29,15 @@ incident/recovery behavior were not verified. See the
 
 ## Components and boundaries
 
-| Component                | Configuration                                    | Access and retention                                                                                               |
-| ------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| Collector                | `collector.yaml`                                 | Production OTLP HTTP 4318 stays on the internal network; standalone local stack publishes host loopback port 4318. |
-| Tempo                    | `tempo.yaml`                                     | Private Docker network; trace blocks retained for 336 hours, with persistent volume.                               |
-| Prometheus               | `prometheus.yaml` or `prometheus.contabo.yaml`   | Private Docker network; scrape/evaluate every 15 seconds, retain 14 days or up to 1 GB.                            |
-| Grafana                  | `grafana/provisioning`, `grafana/dashboards`     | Host loopback port 3300; `durbash-owner` admin, required private password; anonymous access and signup disabled.   |
-| Alertmanager             | Contabo overlay and `alertmanager.yaml`          | Private port 9093 with no host publication; persistent notification state retained for 120 hours.                  |
-| Independent uptime       | UptimeRobot monitor 804173821                    | Active external keyword check every 300 seconds; free account email alerts enabled; test submission accepted.      |
-| Alternative uptime probe | `external-uptime.mjs` and supplied systemd units | Another host/network; every minute, three consecutive failures before down notification.                           |
+| Component                | Configuration                                    | Access and retention                                                                                                  |
+| ------------------------ | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| Collector                | `collector.yaml`                                 | Production OTLP HTTP 4318 stays on the internal network; standalone local stack publishes host loopback port 4318.    |
+| Tempo                    | `tempo.yaml`                                     | Private Docker network; trace blocks retained for 336 hours, with persistent volume.                                  |
+| Prometheus               | `prometheus.yaml` or `prometheus.contabo.yaml`   | Private Docker network; scrape/evaluate every 15 seconds, retain 14 days or up to 1 GB.                               |
+| Grafana                  | `grafana/provisioning`, `grafana/dashboards`     | Loopback origin port 3300; Cloudflare Access protects `grafana.durbash.com`; separate `durbash-owner` login required. |
+| Alertmanager             | Contabo overlay and `alertmanager.yaml`          | Private port 9093 with no host publication; persistent notification state retained for 120 hours.                     |
+| Independent uptime       | UptimeRobot monitor 804173821                    | Active external keyword check every 300 seconds; free account email alerts enabled; test submission accepted.         |
+| Alternative uptime probe | `external-uptime.mjs` and supplied systemd units | Another host/network; every minute, three consecutive failures before down notification.                              |
 
 Provisioned Grafana data sources point to Prometheus and Tempo on the private
 network. The templates have persistent volumes and process memory/log bounds;
@@ -205,9 +208,11 @@ An SSH tunnel remains available for the local HTTP configuration, for example:
 ssh -N -L 3300:127.0.0.1:3300 operator@169.58.149.126
 ```
 
-Use the existing authorized SSH account in place of `operator`, then open
-`http://127.0.0.1:3300` and sign in as `durbash-owner` with the privately saved
-Grafana password. Keep the tunnel's local binding on loopback. Public ingress
+Use the existing authorized SSH account in place of `operator`. With the local
+HTTP configuration, open `http://127.0.0.1:3300` and sign in as `durbash-owner`
+with the privately saved Grafana password. The active production configuration
+uses the HTTPS hostname below and secure cookies; use that hostname for normal
+sign-in. Keep the SSH tunnel's local binding on loopback. Public ingress
 must deny `/internal/metrics` and detailed readiness, while routing
 `/health/public` to the API. Verify authenticated scrapes for all three processes;
 an HTTP 200 SPA fallback is not a metric endpoint. Keep the token out of curl
@@ -223,17 +228,19 @@ source control. The provisioned dashboard refresh is 30 seconds; the earlier
 
 ## Protected Grafana hostname
 
-The approved custom hostname is `https://grafana.durbash.com`, protected by
+The active custom hostname is `https://grafana.durbash.com`, protected by
 Cloudflare Access with Auth0 and an explicit allow policy for `akash@durbash.com`.
 Keep Grafana's own login enabled. Access does not inherit Durbash's database staff
 roles, and a successfully authenticated Auth0 user is not automatically an Owner.
-This repository change prepares the settings; record actual hostname/tunnel/login
-acceptance separately after installation.
-The [5 October preparation record](../contabo/releases/20261005-grafana-domain-prepared.md)
-records the installed but inactive connector service and pending Cloudflare/Owner steps.
+The [5 October deployment record](../contabo/releases/20261005-grafana-domain-deployed.md)
+records the active and enabled connector, successful verified Owner sign-in,
+dashboard rendering and origin isolation. The earlier
+[preparation record](../contabo/releases/20261005-grafana-domain-prepared.md)
+remains historical.
 
-For that activation, set these non-secret values in the protected deployment
-`.env` and recreate only Grafana using the active immutable monitoring bundle:
+The production deployment uses these non-secret values in its protected `.env`.
+For a subsequent approved change, recreate only Grafana using the selected
+immutable monitoring bundle:
 
 ```dotenv
 GRAFANA_DOMAIN=grafana.durbash.com
@@ -255,6 +262,16 @@ that hostname and require its Access application audience and team name, so
 Grafana hostname rule, rather than a global ingress default. Reject unmatched
 hostnames. Use the existing Auth0 tenant with a separate Access integration/client;
 preserve Durbash's current application callbacks and credentials.
+
+The active Access policy has a six-hour session duration and requires the Durbash
+Auth0 identity provider plus the string claim
+`https://durbash.com/claims/verified_email=verified`. The dedicated Auth0
+[Post Login Action](auth0-grafana-verified-email.js) applies only to client
+`Qlu9fHZBIqpWkE165yLsCzTdHoIES9t1`: it denies an unverified email and adds the
+claim to verified users' ID tokens. Cloudflare's native boolean claim comparison
+failed during setup, so the string marker is required. This marker complements
+the explicit Owner email allowlist. The integration uses Auth0's native tenant
+issuer; the unresolved `login.durbash.com` hostname is not its issuer.
 
 The supplied [dedicated systemd unit](durbash-grafana-cloudflared.service) uses
 `DynamicUser` and `LoadCredential`, not a token environment variable. Store the
@@ -292,9 +309,11 @@ debug request-header logging can disclose access credentials. See
 [Cloudflare run parameters](https://developers.cloudflare.com/tunnel/reference/run-parameters/)
 and [Access origin validation](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access-settings).
 
-Zero Trust Free activation is currently awaiting the owner's checkout handoff.
-This unit is a prepared template, not evidence of an installed connector or
-activated protected hostname.
+Zero Trust activation and the protected hostname are complete. The dedicated
+connector is active and enabled; its readiness showed four ready connections.
+The deployed evidence records successful verified Owner access. A live
+non-Owner denial, live unverified-user denial and reboot recovery have not been
+tested.
 
 Keep the existing loopback port 3300 binding and all other monitoring services private;
 no Mailcow ingress change or public origin port is needed. Verify an anonymous

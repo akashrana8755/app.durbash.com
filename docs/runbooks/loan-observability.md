@@ -7,6 +7,9 @@ passed. SMTP acceptance was observed; mailbox delivery was not independently
 verified. See the
 [production evidence](../../deploy/contabo/releases/20261004-observability-deployed.md)
 for the immutable application release and final monitoring revision record.
+The [5 October protected Grafana hostname deployment](../../deploy/contabo/releases/20261005-grafana-domain-deployed.md)
+records the active HTTPS route and successful verified Owner sign-in through
+Auth0 and Grafana.
 
 UptimeRobot monitor 804173821 is active outside the VPS as of 5 October 2026, with
 an initial UP and free email notifications enabled. Its built-in test submission
@@ -79,7 +82,7 @@ checks expected application services; monitor overlay health separately.
 Production Prometheus forwards rules to private Alertmanager `v0.34.1`.
 Alertmanager authenticates to `mail.durbash.com:587` over certificate-verified
 STARTTLS, sends from `alert@durbash.com` to `alert@durbash.com`, and sends resolved
-notifications. It has no published host port; only Alertmanager joins an extra
+notifications. It has no published host port; Alertmanager joins a separate
 bridge for notification egress. Verify a harmless alert and recovery through this
 route before recording notification acceptance. The standalone local stack has
 no email routing.
@@ -94,19 +97,30 @@ the notification smoke test separately.
 Grafana joins a dedicated `grafana-access` bridge to permit Docker's loopback
 publication on `127.0.0.1:3300`; an internal-only network cannot publish that port.
 The local HTTP configuration uses an authorized SSH tunnel and the private
-`durbash-owner` Grafana login. The approved external option is
+`durbash-owner` Grafana login. The active production sign-in URL is
 `https://grafana.durbash.com` through a host-systemd Cloudflare Tunnel to that
 loopback listener, with Cloudflare Access using Auth0 and an explicit allow policy
 for `akash@durbash.com`. Keep Grafana's own login; Access does not inherit Durbash
-staff roles. The hostname must require Access JWT validation at the connector.
-The prepared dedicated unit uses `DynamicUser` and `LoadCredential`: its source
+staff roles. The hostname requires Access JWT validation at the connector.
+Access sessions last six hours and require the Durbash Auth0 identity provider,
+the Owner email and the namespaced string claim
+`https://durbash.com/claims/verified_email=verified`. The dedicated
+[Auth0 Post Login Action](../../deploy/observability/auth0-grafana-verified-email.js)
+rejects an unverified email for its exact client and emits the verified marker.
+The working integration uses the native Auth0 tenant issuer because
+`login.durbash.com` was unresolved during setup.
+The dedicated unit is active and enabled, using `DynamicUser` and `LoadCredential`: its source
 token stays root-owned outside source control at mode 0600 in a 0700 directory,
 and systemd passes a service-only runtime copy through `--token-file`. Host
 networking remains available for DNS, outbound Cloudflare and loopback port 3300; the
-filesystem/capabilities remain restricted. Configure Grafana's HTTPS root URL and secure cookies for that
-deployment; the defaults preserve local HTTP use. See the
+filesystem/capabilities remain restricted. Production uses Grafana's HTTPS root
+URL and secure cookies; the defaults preserve local HTTP use. See the
 [protected hostname procedure](../../deploy/observability/README.md#protected-grafana-hostname)
-and record actual access acceptance separately. Production Collector, Tempo and Prometheus
+and [deployed evidence](../../deploy/contabo/releases/20261005-grafana-domain-deployed.md).
+Anonymous curl requests reached Access, the verified Owner passed both logins and
+all ten dashboard panels rendered without errors. Direct public VPS port 3300
+was unreachable from the operator's Mac. Live non-Owner and unverified-user
+denials and reboot recovery were not tested. Production Collector, Tempo and Prometheus
 remain internal, without published ports. Application processes export traces to
 `collector:4318` over the internal network. The standalone local stack retains
 Collector's loopback port 4318 publication. Alertmanager has no published port and uses
